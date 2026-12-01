@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
+import 'desktop_shell.dart';
 import 'health_screen.dart';
 import 'ws_client.dart';
 import 'ws_protocol.dart';
@@ -34,6 +35,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
   late final AlfredWsClient _client;
   final TextEditingController _composerController = TextEditingController();
   bool _hasDraft = false;
+  bool _showDetails = false;
 
   @override
   void initState() {
@@ -100,9 +102,10 @@ class _ThreadScreenState extends State<ThreadScreen> {
             status == ThreadConnectionStatus.disconnected ||
             status == ThreadConnectionStatus.error;
 
-        return Scaffold(
+        final bool wide = MediaQuery.sizeOf(context).width >= 720;
+        final Widget threadView = Scaffold(
           appBar: AppBar(
-            title: Text(agentName),
+            title: Text(agentName, overflow: TextOverflow.ellipsis),
             actions: <Widget>[
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -116,25 +119,70 @@ class _ThreadScreenState extends State<ThreadScreen> {
                     child: const Text('Reconnect'),
                   ),
                 ),
-              IconButton(
-                icon: const Icon(Icons.monitor_heart_outlined),
-                tooltip: 'Daemon health',
-                onPressed: _openHealthScreen,
-              ),
+              if (wide)
+                IconButton(
+                  icon: Icon(
+                    _showDetails
+                        ? Icons.view_sidebar
+                        : Icons.view_sidebar_outlined,
+                  ),
+                  tooltip: _showDetails
+                      ? 'Hide Thread details'
+                      : 'Show Thread details',
+                  isSelected: _showDetails,
+                  onPressed: () => setState(() {
+                    _showDetails = !_showDetails;
+                  }),
+                )
+              else
+                IconButton(
+                  icon: const Icon(Icons.monitor_heart_outlined),
+                  tooltip: 'Daemon health',
+                  onPressed: _openHealthScreen,
+                ),
             ],
           ),
-          body: Column(
+          body: Row(
             children: <Widget>[
-              if (_client.errorMessage != null)
-                _ErrorBanner(message: _client.errorMessage!),
-              if (_client.turnErrorMessage != null)
-                _ErrorBanner(
-                  message:
-                      '$agentName could not finish the last reply: ${_client.turnErrorMessage!}',
+              Expanded(
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 880),
+                    child: Column(
+                      children: <Widget>[
+                        if (_client.errorMessage != null)
+                          _ErrorBanner(message: _client.errorMessage!),
+                        if (_client.turnErrorMessage != null)
+                          _ErrorBanner(
+                            message:
+                                '$agentName could not finish the last reply: ${_client.turnErrorMessage!}',
+                          ),
+                        Expanded(child: _buildMessages(thread, status)),
+                        _buildComposer(agentName),
+                      ],
+                    ),
+                  ),
                 ),
-              Expanded(child: _buildMessages(thread, status)),
-              _buildComposer(agentName, status),
+              ),
+              if (wide && _showDetails) ...<Widget>[
+                const VerticalDivider(width: 1),
+                _ThreadDetails(
+                  agentName: agentName,
+                  thread: thread,
+                  connection: status,
+                ),
+              ],
             ],
+          ),
+        );
+        if (!wide) return threadView;
+        return DesktopShell(
+          agentName: agentName,
+          thread: threadView,
+          settings: HealthCheckScreen(
+            daemonBaseUri: widget.daemonBaseUri,
+            httpClient: widget.httpClient,
+            title: 'Settings',
           ),
         );
       },
@@ -175,7 +223,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
     );
   }
 
-  Widget _buildComposer(String agentName, ThreadConnectionStatus status) {
+  Widget _buildComposer(String agentName) {
     final bool canSubmit = _client.canSubmit;
     return SafeArea(
       top: false,
@@ -189,10 +237,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
                 enabled: canSubmit,
                 textInputAction: TextInputAction.send,
                 onSubmitted: (String _) => _handleSubmit(),
-                decoration: InputDecoration(
-                  hintText: 'Message $agentName...',
-                  border: const OutlineInputBorder(),
-                ),
+                decoration: InputDecoration(hintText: 'Message $agentName...'),
               ),
             ),
             const SizedBox(width: 12),
@@ -202,6 +247,62 @@ class _ThreadScreenState extends State<ThreadScreen> {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _ThreadDetails extends StatelessWidget {
+  const _ThreadDetails({
+    required this.agentName,
+    required this.thread,
+    required this.connection,
+  });
+
+  final String agentName;
+  final ThreadSnapshot? thread;
+  final ThreadConnectionStatus connection;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ThreadSnapshot? snapshot = thread;
+    return SizedBox(
+      width: 224,
+      child: ColoredBox(
+        color: theme.colorScheme.surfaceContainerLow,
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: <Widget>[
+            Text('Thread details', style: theme.textTheme.titleSmall),
+            const Divider(height: 24),
+            _detail(theme, 'Agent', agentName),
+            _detail(theme, 'Connection', connection.label),
+            if (snapshot != null) ...<Widget>[
+              _detail(theme, 'Thread ID', snapshot.id),
+              _detail(theme, 'Messages', '${snapshot.messages.length}'),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _detail(ThemeData theme, String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            label,
+            style: theme.textTheme.labelMedium?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(value, style: theme.textTheme.bodyMedium),
+        ],
       ),
     );
   }
@@ -241,7 +342,7 @@ class _StatusChip extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
         decoration: BoxDecoration(
           color: background,
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(4),
         ),
         child: Text(
           status.label,
@@ -306,7 +407,7 @@ class _MessageBubble extends StatelessWidget {
           child: DecoratedBox(
             decoration: BoxDecoration(
               color: background,
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(5),
             ),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),

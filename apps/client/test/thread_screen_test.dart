@@ -116,6 +116,103 @@ class _FakeWebSocketChannel extends StreamChannelMixin<Object?>
 }
 
 void main() {
+  testWidgets('desktop Settings preserves the live Thread and draft', (
+    WidgetTester tester,
+  ) async {
+    final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+    int connections = 0;
+    await tester.pumpWidget(
+      AlfredApp(
+        daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+        httpClient: MockClient((http.Request request) async {
+          expect(request.url.path, '/health');
+          return http.Response(
+            '{"ok":true,"service":"alfred-daemon","protocolVersion":1}',
+            200,
+          );
+        }),
+        webSocketChannelFactory: (Uri _) {
+          connections += 1;
+          return channel;
+        },
+      ),
+    );
+    await tester.pump();
+    channel.sendFromServer(
+      const DaemonSnapshotMessage(
+        protocolVersion: 1,
+        seq: 0,
+        thread: ThreadSnapshot(
+          id: 'main',
+          agentName: 'Main Agent Example',
+          status: ThreadStatus.idle,
+          messages: <ThreadMessage>[],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Settings'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'Keep this draft');
+    await tester.tap(find.byTooltip('Collapse navigation'));
+    await tester.pumpAndSettle();
+    expect(find.text('Settings'), findsNothing);
+
+    await tester.tap(find.byTooltip('Settings'));
+    await tester.pumpAndSettle();
+    expect(find.text('Daemon connected'), findsOneWidget);
+    expect(find.byType(TextField).hitTestable(), findsNothing);
+
+    await tester.tap(find.byTooltip('Main Agent Example'));
+    await tester.pumpAndSettle();
+    expect(find.text('Keep this draft'), findsOneWidget);
+    expect(find.text('Connected'), findsOneWidget);
+    expect(connections, 1);
+
+    await tester.tap(find.byTooltip('Expand navigation'));
+    await tester.pumpAndSettle();
+    expect(find.text('Settings'), findsOneWidget);
+  });
+
+  testWidgets('Thread details start closed and show the live Thread', (
+    WidgetTester tester,
+  ) async {
+    final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+    await tester.pumpWidget(
+      AlfredApp(
+        daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+        webSocketChannelFactory: (Uri _) => channel,
+      ),
+    );
+    await tester.pump();
+    channel.sendFromServer(
+      const DaemonSnapshotMessage(
+        protocolVersion: 1,
+        seq: 0,
+        thread: ThreadSnapshot(
+          id: 'main',
+          agentName: 'Alfred',
+          status: ThreadStatus.idle,
+          messages: <ThreadMessage>[],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Thread details'), findsNothing);
+    await tester.tap(find.byTooltip('Show Thread details'));
+    await tester.pumpAndSettle();
+    expect(find.text('Thread details'), findsOneWidget);
+    expect(find.text('main'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Collapse navigation'));
+    await tester.pumpAndSettle();
+    expect(find.text('Thread details'), findsOneWidget);
+    await tester.tap(find.byTooltip('Hide Thread details'));
+    await tester.pumpAndSettle();
+    expect(find.text('Thread details'), findsNothing);
+  });
+
   test('deriveWebSocketUri maps http/https base URIs to /ws', () {
     expect(
       deriveWebSocketUri(Uri.parse('http://127.0.0.1:4040')),
@@ -876,6 +973,10 @@ void main() {
   testWidgets('navigates to HealthCheckScreen from ThreadScreen AppBar', (
     WidgetTester tester,
   ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     late _FakeWebSocketChannel fakeChannel;
     final MockClient httpClient = MockClient((http.Request request) async {
       expect(request.url.path, '/health');

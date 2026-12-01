@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
+import 'alfred_theme.dart';
 import 'thread_screen.dart';
 import 'ws_client.dart';
 
@@ -28,9 +29,9 @@ class AlfredApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'Alfred',
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),
-      ),
+      debugShowCheckedModeBanner: false,
+      theme: alfredTheme(Brightness.light),
+      darkTheme: alfredTheme(Brightness.dark),
       home: ThreadScreen(
         daemonBaseUri: daemonBaseUri,
         httpClient: httpClient,

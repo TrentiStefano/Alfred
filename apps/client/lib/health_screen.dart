@@ -16,10 +16,12 @@ class HealthCheckScreen extends StatefulWidget {
     super.key,
     required this.daemonBaseUri,
     this.httpClient,
+    this.title = 'Alfred',
   });
 
   final Uri daemonBaseUri;
   final http.Client? httpClient;
+  final String title;
 
   @override
   State<HealthCheckScreen> createState() => _HealthCheckScreenState();
@@ -96,7 +98,7 @@ class _HealthCheckScreenState extends State<HealthCheckScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Alfred')),
+      appBar: AppBar(title: Text(widget.title)),
       body: Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
