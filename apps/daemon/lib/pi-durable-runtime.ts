@@ -66,6 +66,7 @@ export interface PiDurableAgentRuntimeOptions {
   sqlitePath: string;
   threadId?: string;
   agentDefinitionPath?: string;
+  modelSpec?: string;
   agentsDir?: string;
   models?: Models | (() => Models | Promise<Models>);
   model?: AgentModelRef;
@@ -304,7 +305,7 @@ export async function createPiDurableAgentRuntime(
   const configuredModel =
     options.model !== undefined
       ? { provider: options.model.provider, modelId: options.model.modelId }
-      : resolveModelRef(agentDef.model, currentModels);
+      : resolveModelRef(options.modelSpec ?? agentDef.model, currentModels);
 
   const agentChange: AgentChange = {
     instructions: agentDef.instructions.length > 0 ? agentDef.instructions : null,

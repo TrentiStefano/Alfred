@@ -55,20 +55,16 @@ async function submitPromptInUi(page: Page, prompt: string): Promise<void> {
   await textbox.waitFor({ state: "visible", timeout: 15_000 });
   await textbox.click();
   const editor = page.locator("textarea:focus, input:focus");
-  await editor.pressSequentially(prompt);
-  const sendButton = page.getByRole("button", { name: "Send" });
-  await sendButton.waitFor({ state: "visible", timeout: 10_000 });
-  try {
-    await sendButton.click({ timeout: 5000 });
-  } catch (error) {
-    const activeEditor = await editor.evaluate((input) => ({
-      className: input.className,
-      contentLength: (input as HTMLInputElement).value.length,
-    }));
-    throw new Error(`The Thread composer stayed disabled (${JSON.stringify(activeEditor)}).`, {
-      cause: error,
-    });
+  // Flutter can transfer focus from the semantics editor on the first keyboard event.
+  await editor.press("End");
+  await editor.pressSequentially(prompt, { delay: 75 });
+  if ((await editor.inputValue()) !== prompt) {
+    await editor.press("ControlOrMeta+a");
+    await editor.pressSequentially(prompt, { delay: 75 });
   }
+  assert.equal(await editor.inputValue(), prompt);
+  const sendButton = page.getByRole("button", { name: "Send" });
+  await sendButton.click({ timeout: 10_000 });
 }
 
 async function replayRequestOverWs(
@@ -215,7 +211,10 @@ async function runViewportScenario(
 
     // 2. Prompt 1: observe live incremental streaming (Streaming -> Connected).
     await submitPromptInUi(page, "Hello Alfred");
-    await daemon1.waitForEvent((ev) => ev.event === "stream_started" && ev.callCount === 1);
+    const firstPrompt = await daemon1.waitForEvent(
+      (ev) => ev.event === "stream_started" && ev.callCount === 1,
+    );
+    assert.equal(firstPrompt.prompt, "Hello Alfred");
 
     daemon1.sendCommand({ cmd: "push_chunk", text: "Live chunk 1 " });
     await statusLocator(page, "Streaming").waitFor({ state: "visible", timeout: 10_000 });
@@ -233,10 +232,9 @@ async function runViewportScenario(
     await page
       .getByText("Alfred (complete): Live chunk 1 and chunk 2.", { exact: true })
       .waitFor({ state: "visible", timeout: 10_000 });
-    assert.equal(
-      await page.getByText("Owner (complete): Hello Alfred", { exact: true }).count(),
-      1,
-    );
+    const firstOwnerTurn = page.getByText("Owner (complete): Hello Alfred", { exact: true });
+    await firstOwnerTurn.waitFor({ state: "visible", timeout: 5000 });
+    assert.equal(await firstOwnerTurn.count(), 1);
     process.stdout.write(
       `  ✔ [${profile.name}] live incremental streaming Streaming -> Connected\n`,
     );

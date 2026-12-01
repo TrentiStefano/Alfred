@@ -101,6 +101,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       _createProfile = false;
       _resetUsername = null;
     });
+    Navigator.of(context).popUntil((Route<dynamic> route) => route.isFirst);
     if (expired && _busy) {
       try {
         await widget.storage.write(_client.storageKey, null);

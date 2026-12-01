@@ -9,6 +9,7 @@ import {
   openProfiles,
   startDaemonServer,
 } from "./index.ts";
+import { loadMainAgentDefinition } from "./lib/agent-config.ts";
 
 const localEnvPath = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", ".env");
 if (existsSync(localEnvPath)) {
@@ -64,14 +65,18 @@ function createOwnerRuntime(sqlitePath: string) {
   });
 }
 
+function createProfileRuntime(sqlitePath: string) {
+  const { model } = loadMainAgentDefinition();
+  return createPiDurableAgentRuntime({
+    sqlitePath,
+    agentDefinitionPath: fileURLToPath(new URL("./agents/profile.example.md", import.meta.url)),
+    ...(model === undefined ? {} : { modelSpec: model }),
+  });
+}
+
 async function serve() {
   const profiles = openProfileRuntimes(dataDir, (sqlitePath, owner) =>
-    owner
-      ? createOwnerRuntime(sqlitePath)
-      : createPiDurableAgentRuntime({
-          sqlitePath,
-          agentDefinitionPath: fileURLToPath(new URL("./agents/main.example.md", import.meta.url)),
-        }),
+    owner ? createOwnerRuntime(sqlitePath) : createProfileRuntime(sqlitePath),
   );
   if (existsSync(join(dataDir, "main.sqlite"))) await profiles.runtimeFor("owner");
   const server = await startDaemonServer({ host, port, profiles });
