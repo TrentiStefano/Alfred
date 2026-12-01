@@ -1,47 +1,63 @@
 # Alfred
 
-A self-hosted personal assistant that acts on the owner's behalf across their own systems of record, asking for approval before it changes anything.
+A self-hosted personal assistant that acts on behalf of the people it serves across their systems of record, subject to their access and Approval rules.
 
 ## Language
 
 ### Who acts
 
 **Owner**:
-The person Alfred serves; the only one who grants Approvals and chooses which model provider each Agent uses.
+The person who administers Alfred, grants access and control permissions, and can manage other **Profiles**' **Agents**.
 _Avoid_: user, admin
 
+**Profile**:
+A person's identity in Alfred, with their own **Agents**, private **Threads**, and permission to access **Systems of record** and grant **Approvals**.
+_Avoid_: device profile, local preferences
+
 **Agent**:
-A named assistant inside Alfred with its own instructions, model choice, allowed Connectors and secrets.
+A named assistant belonging to one **Profile**, with its own instructions, model choice, allowed **Connectors**, and secrets.
 _Avoid_: bot, persona, assistant
 
 **Main Agent**:
-The Agent the Owner talks to by default (named "Alfred" unless the Owner renames it). It knows every Subagent's role and capabilities and answers the Owner itself, delegating where a Subagent knows better.
+A **Profile**'s default **Agent**, named "Alfred" unless renamed. It knows the role and capabilities of the Profile's **Subagents**, answers directly, and delegates when a **Subagent** knows better.
 _Avoid_: chief, supervisor, router, orchestrator
 
 **Subagent**:
-Any Agent other than the Main Agent, responsible for one topic (for example finance, health or home). The Owner can also talk to it directly.
+An **Agent** other than the **Profile**'s **Main Agent**, responsible for a specific topic and available for direct conversation.
 _Avoid_: specialist, worker, employee, child agent
 
 **Delegation**:
-The Main Agent asking a Subagent a question and receiving the Subagent's answer back, which the Main Agent then uses in its own reply to the Owner.
+The **Main Agent** asking a **Subagent** a question and using the answer in its own reply.
 _Avoid_: routing, dispatch
 
 **Handoff**:
-The Owner moving a topic from the Main Agent to a Subagent and continuing to talk to that Subagent directly.
+A person moving a topic from the **Main Agent** to a **Subagent** and continuing with that Subagent directly.
 _Avoid_: transfer, redirect
 
 **Thread**:
-One durable conversation inside a single Agent: the Owner's chat with it, a Briefing run, or a run started by a Trigger. An Agent has many Threads; a Thread never spans Agents.
+One durable conversation inside a single **Agent**, such as a **Profile**'s conversation, a **Briefing** run, or a run started by a **Trigger**.
 _Avoid_: conversation, session, chat
 
 **Environment**:
 The isolated boundary an Agent runs in, holding that Agent's secrets and data so no other Agent can reach them.
 _Avoid_: sandbox, workspace, container
 
+### Client
+
+**Page**:
+A destination in Alfred's sidebar for a built-in feature, a custom view, or a connected web app. An **Agent** can propose a Page for a person to pin to their **Profile**.
+_Avoid_: addon, plugin
+
+**Module**:
+An optional Alfred feature that can provide a **Page**, **Tools**, and the data those capabilities share.
+
 ### Data and integrations
 
+**Shopping List**:
+A list of items to buy that people and their **Agents** can update with the appropriate access. It can be shared or private to one **Profile**.
+
 **System of record**:
-A self-hosted application that owns a slice of the owner's data (documents, finances, calendar, home). Alfred reads and changes it but never becomes the place the data lives.
+A self-hosted application that owns a slice of personal or shared data, such as documents or calendars. Alfred reads and changes the data where it lives.
 _Avoid_: backend, service, data store
 
 **Connector**:
@@ -49,7 +65,7 @@ Alfred's integration with exactly one System of record, regardless of how it is 
 _Avoid_: plugin, integration, adapter
 
 **Tool**:
-One action a Connector exposes, always carrying a Risk level.
+One action a **Connector** or **Module** exposes to an **Agent**, always carrying a **Risk level**.
 _Avoid_: function, command, capability
 
 **Risk level**:
@@ -63,11 +79,11 @@ _Avoid_: hook, event, job
 ### Human in the loop
 
 **Approval**:
-A `write` or `destructive` Tool call that has been parked until the owner accepts or rejects it.
+A `write` or `destructive` **Tool** call that has been parked until a person with the required authority accepts or rejects it.
 _Avoid_: confirmation, permission request
 
 **Standing Approval**:
-A scoped permission the Owner grants in advance, so that matching `write` or `destructive` Tool calls run without a new Approval.
+A scoped **Approval** granted in advance so matching **Tool** calls can run automatically. The **Owner** decides where a **Profile** may grant Standing Approval and where a change needs the Owner's explicit Approval.
 _Avoid_: whitelist, auto-approve, rule
 
 **Briefing**:
