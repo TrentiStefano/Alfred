@@ -3,6 +3,7 @@ import { execFile, spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import {
@@ -20,6 +21,7 @@ import {
   DEFAULT_MAIN_AGENT_NAME,
   DEFAULT_MAIN_THREAD_ID,
   PROTOCOL_VERSION,
+  ProfileSessionSchema,
   createHelloMessage,
   createSubmitMessage,
   parseDaemonMessage,
@@ -29,6 +31,9 @@ import {
 import {
   createPiDurableAgentRuntime,
   createSearxngConnector,
+  createStubAgentRuntime,
+  openProfileRuntimes,
+  openProfiles,
   startDaemonServer,
   type AgentRuntime,
   type DaemonServer,
@@ -40,12 +45,16 @@ interface WsTestClient {
   nextMessage(): Promise<DaemonMessage>;
   sendJson(payload: unknown): void;
   close(): Promise<void>;
+  closed: Promise<number>;
 }
 
 async function connectWs(port: number): Promise<WsTestClient> {
   const ws = new WebSocket(`ws://127.0.0.1:${String(port)}/ws`);
   const inbox: DaemonMessage[] = [];
   const waiters: ((message: DaemonMessage) => void)[] = [];
+  const closed = new Promise<number>((resolveClose) => {
+    ws.once("close", resolveClose);
+  });
 
   ws.on("message", (data) => {
     const text =
@@ -73,6 +82,7 @@ async function connectWs(port: number): Promise<WsTestClient> {
   });
 
   return {
+    closed,
     nextMessage: () => {
       const queued = inbox.shift();
       if (queued !== undefined) {
@@ -156,6 +166,173 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
     });
     expect(connector.searchToolContract).toEqual({ tool: "searxng_web_search", risk: "read" });
     await connector.close();
+  });
+
+  it("boots a fresh installation from host setup and restores its session after restart", async () => {
+    const dir = makeTempDir();
+    const credentials = { username: "test-owner", password: "example-owner-password" };
+    const setup = spawn(
+      process.execPath,
+      [fileURLToPath(new URL("../start.ts", import.meta.url)), "setup-owner"],
+      {
+        env: { ...process.env, ALFRED_DATA_DIR: dir },
+        stdio: ["pipe", "ignore", "ignore"],
+      },
+    );
+    const exit = new Promise<number | null>((resolveExit, reject) => {
+      setup.once("error", reject);
+      setup.once("exit", resolveExit);
+    });
+    setup.stdin.end(JSON.stringify(credentials));
+    expect(await exit).toBe(0);
+
+    const start = () =>
+      startDaemonServer({
+        profiles: openProfileRuntimes(dir, () => Promise.resolve(createStubAgentRuntime())),
+      });
+    server = await start();
+    const unsigned = await connectWs(server.port);
+    unsigned.sendJson(createHelloMessage());
+    expect(await unsigned.closed).toBe(4001);
+
+    const signedIn = await fetch(`http://127.0.0.1:${String(server.port)}/auth/sign-in`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(credentials),
+    });
+    expect(signedIn.status).toBe(200);
+    const session = ProfileSessionSchema.parse(await signedIn.json());
+    expect(session.profile.owner).toBe(true);
+
+    await server.close();
+    server = undefined;
+    server = await start();
+    const restored = await fetch(`http://127.0.0.1:${String(server.port)}/auth/session`, {
+      headers: { authorization: `Bearer ${session.token}` },
+    });
+    expect(restored.status).toBe(200);
+    expect(await restored.json()).toEqual(session.profile);
+    const client = await connectWs(server.port);
+    client.sendJson({ ...createHelloMessage(), sessionToken: session.token });
+    expect(await client.nextMessage()).toMatchObject({
+      type: "snapshot",
+      thread: { agentName: "Alfred", messages: [] },
+    });
+    await client.close();
+  });
+
+  it("claims a legacy Thread once and isolates authenticated streaming, retries and resets", async () => {
+    const dir = makeTempDir();
+    const owner = { username: "test-owner", password: "example-owner-password" };
+    const guest = { username: "test-guest", password: "example-guest-temporary" };
+    const password = "example-guest-personal";
+    const faux = fauxProvider({ tokensPerSecond: 10_000 });
+    faux.setResponses([
+      fauxAssistantMessage("Legacy fixture reply."),
+      fauxAssistantMessage("Guest fixture reply."),
+    ]);
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const createRuntime = (sqlitePath: string) =>
+      createPiDurableAgentRuntime({
+        sqlitePath,
+        models,
+        model: { provider: faux.provider.id, modelId: faux.getModel().id },
+        retry: { enabled: false },
+      });
+
+    runtime = await createRuntime(join(dir, "main.sqlite"));
+    server = await startDaemonServer({ agentRuntime: runtime });
+    const legacy = await connectWs(server.port);
+    legacy.sendJson(createHelloMessage());
+    expect((await legacy.nextMessage()).type).toBe("snapshot");
+    const submit = (text: string) =>
+      createSubmitMessage({ threadId: DEFAULT_MAIN_THREAD_ID, requestId: "shared-id", text });
+    legacy.sendJson(submit("Legacy fixture prompt."));
+    expect((await legacy.nextMessage()).type).toBe("ack");
+    await collectTurnDeltas(legacy);
+    await legacy.close();
+    await server.close();
+    server = undefined;
+    runtime = undefined;
+
+    const profiles = openProfileRuntimes(dir, createRuntime);
+    server = await startDaemonServer({ profiles });
+    const url = `http://127.0.0.1:${String(server.port)}`;
+    const request = (path: string, body?: unknown, token?: string) =>
+      fetch(url + path, {
+        method: body === undefined ? "GET" : "POST",
+        headers: {
+          ...(body === undefined ? {} : { "content-type": "application/json" }),
+          ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+    expect((await request("/auth/sign-in", owner)).status).toBe(401);
+    const setup = openProfiles(join(dir, "profiles.sqlite"));
+    try {
+      expect(await setup.bootstrap(owner.username, owner.password)).toBe(true);
+      expect(await setup.bootstrap(guest.username, guest.password)).toBe(false);
+    } finally {
+      setup.close();
+    }
+
+    const ownerSession = ProfileSessionSchema.parse(
+      await (await request("/auth/sign-in", owner)).json(),
+    );
+    const ownerClient = await connectWs(server.port);
+    ownerClient.sendJson({ ...createHelloMessage(), sessionToken: ownerSession.token });
+    const claimed = await ownerClient.nextMessage();
+    expect(claimed).toMatchObject({
+      type: "snapshot",
+      thread: { messages: [{ text: "Legacy fixture prompt." }, { text: "Legacy fixture reply." }] },
+    });
+
+    expect((await request("/auth/profiles", guest, ownerSession.token)).status).toBe(200);
+    const temporary = ProfileSessionSchema.parse(
+      await (await request("/auth/sign-in", guest)).json(),
+    );
+    expect(temporary.profile.passwordChangeRequired).toBe(true);
+    expect((await request("/auth/profiles", undefined, temporary.token)).status).toBe(401);
+    const restricted = await connectWs(server.port);
+    restricted.sendJson({ ...createHelloMessage(), sessionToken: temporary.token });
+    expect(await restricted.closed).toBe(4001);
+    const guestSession = ProfileSessionSchema.parse(
+      await (await request("/auth/password", { password }, temporary.token)).json(),
+    );
+    expect((await request("/auth/session", undefined, temporary.token)).status).toBe(401);
+
+    const guestClient = await connectWs(server.port);
+    guestClient.sendJson({ ...createHelloMessage(), sessionToken: guestSession.token });
+    expect(await guestClient.nextMessage()).toMatchObject({
+      type: "snapshot",
+      thread: { messages: [] },
+    });
+    guestClient.sendJson(submit("Guest fixture prompt."));
+    expect(await guestClient.nextMessage()).toMatchObject({ type: "ack", deduplicated: false });
+    const guestDeltas = await collectTurnDeltas(guestClient);
+    expect(JSON.stringify(guestDeltas)).toContain("Guest fixture");
+    ownerClient.sendJson(submit("Legacy fixture prompt."));
+    expect(await ownerClient.nextMessage()).toMatchObject({ type: "ack", deduplicated: true });
+
+    await guestClient.close();
+    const reconnect = await connectWs(server.port);
+    reconnect.sendJson({ ...createHelloMessage(), sessionToken: guestSession.token });
+    expect(await reconnect.nextMessage()).toMatchObject({
+      type: "snapshot",
+      thread: { messages: [{ text: "Guest fixture prompt." }, { text: "Guest fixture reply." }] },
+    });
+    expect((await request("/auth/session", undefined, guestSession.token)).status).toBe(200);
+    expect((await request("/auth/reset", guest, ownerSession.token)).status).toBe(200);
+    expect((await request("/auth/session", undefined, guestSession.token)).status).toBe(401);
+    reconnect.sendJson(submit("Revoked write."));
+    expect(await reconnect.closed).toBe(4001);
+    const revoked = await connectWs(server.port);
+    revoked.sendJson({ ...createHelloMessage(), sessionToken: guestSession.token });
+    expect(await revoked.closed).toBe(4001);
+    await ownerClient.close();
+    expect((await request("/auth/sign-out", {}, ownerSession.token)).status).toBe(200);
+    expect((await request("/auth/session", undefined, ownerSession.token)).status).toBe(401);
   });
 
   it("persists Thread messages in SQLite across daemon restarts", async () => {

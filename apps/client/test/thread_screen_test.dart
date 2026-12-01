@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:alfred_client/agent_appearance.dart';
 import 'package:alfred_client/app.dart';
 import 'package:alfred_client/desktop_title_bar.dart';
+import 'package:alfred_client/profile_client.dart';
 import 'package:alfred_client/ws_client.dart';
 import 'package:alfred_client/ws_protocol.dart';
 import 'package:flutter/gestures.dart';
@@ -117,6 +118,18 @@ class _FakeWebSocketChannel extends StreamChannelMixin<Object?>
 
   @override
   String? get closeReason => _closeReason;
+}
+
+class _MemorySessionStorage implements ProfileSessionStorage {
+  String? token;
+
+  @override
+  Future<String?> read(String key) async => token;
+
+  @override
+  Future<void> write(String key, String? token) async {
+    this.token = token;
+  }
 }
 
 void main() {
@@ -454,6 +467,127 @@ void main() {
     );
   });
 
+  testWidgets(
+    'restores a Profile and clears its Thread when switching or signing out on iPhone',
+    (WidgetTester tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final _MemorySessionStorage storage = _MemorySessionStorage();
+      final List<_FakeWebSocketChannel> channels = <_FakeWebSocketChannel>[];
+      final List<String> signedOut = <String>[];
+      const String ownerToken = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      const String guestToken = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+      Map<String, Object> profile(String username) => <String, Object>{
+        'username': username,
+        'owner': username == 'test-owner',
+        'passwordChangeRequired': false,
+      };
+      final http.Client api = MockClient((http.Request request) async {
+        final String? auth = request.headers['authorization'];
+        switch (request.url.path) {
+          case '/auth/sign-in':
+            final Map<String, Object?> credentials =
+                jsonDecode(request.body) as Map<String, Object?>;
+            if (credentials['password'] != 'example-password') {
+              return http.Response('{}', 401);
+            }
+            final String username = credentials['username']! as String;
+            return http.Response(
+              jsonEncode(<String, Object>{
+                'token': username == 'test-owner' ? ownerToken : guestToken,
+                'profile': profile(username),
+              }),
+              200,
+            );
+          case '/auth/session':
+            expect(auth, 'Bearer $ownerToken');
+            return http.Response(jsonEncode(profile('test-owner')), 200);
+          case '/auth/profiles':
+            expect(auth, 'Bearer $ownerToken');
+            return http.Response('[]', 200);
+          case '/auth/sign-out':
+            signedOut.add(auth!);
+            return http.Response('{}', 200);
+          default:
+            throw StateError('Unexpected route ${request.url.path}');
+        }
+      });
+      final AlfredApp app = AlfredApp(
+        daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+        httpClient: api,
+        profileStorage: storage,
+        webSocketChannelFactory: (Uri _) {
+          final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+          channels.add(channel);
+          return channel;
+        },
+      );
+      Future<void> signIn(String username, String password) async {
+        await tester.enterText(find.byType(TextField).first, username);
+        await tester.enterText(find.byType(TextField).last, password);
+        await tester.tap(find.text('Sign in'));
+        await tester.pumpAndSettle();
+      }
+
+      await tester.pumpWidget(app);
+      await tester.pumpAndSettle();
+      expect(channels, isEmpty);
+      await signIn('test-owner', 'example-password');
+      expect(storage.token, ownerToken);
+      expect(
+        (await channels.single.nextClientMessage() as ClientHelloMessage)
+            .sessionToken,
+        ownerToken,
+      );
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(app);
+      await tester.pumpAndSettle();
+      expect(
+        (await channels.last.nextClientMessage() as ClientHelloMessage)
+            .sessionToken,
+        ownerToken,
+      );
+      channels.last.sendFromServer(
+        const DaemonSnapshotMessage(
+          protocolVersion: 1,
+          seq: 0,
+          thread: ThreadSnapshot(
+            id: 'main',
+            agentName: 'Owner fixture Agent',
+            status: ThreadStatus.idle,
+            messages: <ThreadMessage>[],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'Private draft');
+      await tester.tap(find.byTooltip('Profile'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Switch Profile'));
+      await tester.pumpAndSettle();
+      expect(storage.token, isNull);
+      expect(find.text('Private draft'), findsNothing);
+      expect(find.text('Owner fixture Agent'), findsNothing);
+      await signIn('test-guest', 'wrong-password');
+      expect(channels, hasLength(2));
+      await signIn('test-guest', 'example-password');
+      expect(
+        (await channels.last.nextClientMessage() as ClientHelloMessage)
+            .sessionToken,
+        guestToken,
+      );
+      await tester.tap(find.byTooltip('Profile'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Sign out'));
+      await tester.pumpAndSettle();
+      expect(signedOut, <String>['Bearer $ownerToken', 'Bearer $guestToken']);
+      expect(storage.token, isNull);
+      expect(find.text('Sign in to Alfred'), findsOneWidget);
+    },
+  );
   testWidgets('desktop Settings preserves the live Thread and draft', (
     WidgetTester tester,
   ) async {

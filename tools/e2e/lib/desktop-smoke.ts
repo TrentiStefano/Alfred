@@ -105,6 +105,7 @@ export async function runDesktopSmoke(): Promise<void> {
 
   try {
     daemon = await spawnE2eDaemon({
+      ALFRED_E2E_SIGN_IN: "true",
       ALFRED_E2E_SQLITE_PATH: sqlitePath,
       ALFRED_E2E_MODE: "auto",
       ALFRED_E2E_AUTO_REPLY: "Desktop smoke reply.",
@@ -146,8 +147,9 @@ export async function runDesktopSmoke(): Promise<void> {
       });
     });
 
+    process.stdout.write("Sign in to the desktop app as fixture-owner with synthetic-password.\n");
     const subscribed = await Promise.race([
-      daemon.waitForEvent((ev) => ev.event === "client_subscribed", 20_000),
+      daemon.waitForEvent((ev) => ev.event === "client_subscribed", 120_000),
       earlyExit,
     ]);
     assert.equal(subscribed.threadId, "main");

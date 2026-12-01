@@ -130,15 +130,22 @@ final class ClientHelloMessage extends ClientMessage {
   const ClientHelloMessage({
     this.protocolVersion = kExpectedProtocolVersion,
     this.client,
+    this.sessionToken,
   });
 
   final int protocolVersion;
   final HelloClientInfo? client;
+  final String? sessionToken;
 
   static ClientHelloMessage fromJsonObject(Object? decoded) {
     final Map<String, Object?> map = _expectStrictObject(
       decoded,
-      allowedKeys: const <String>{'type', 'protocolVersion', 'client'},
+      allowedKeys: const <String>{
+        'type',
+        'protocolVersion',
+        'client',
+        'sessionToken',
+      },
       context: 'hello',
     );
     _expectLiteral(map['type'], 'hello', 'hello.type');
@@ -149,6 +156,7 @@ final class ClientHelloMessage extends ClientMessage {
     final Object? rawClient = map['client'];
     return ClientHelloMessage(
       protocolVersion: version,
+      sessionToken: map['sessionToken'] as String?,
       client: rawClient == null
           ? null
           : HelloClientInfo.fromJsonObject(rawClient),
@@ -161,6 +169,7 @@ final class ClientHelloMessage extends ClientMessage {
       'type': 'hello',
       'protocolVersion': protocolVersion,
       if (client != null) 'client': client!.toJson(),
+      if (sessionToken != null) 'sessionToken': sessionToken,
     };
   }
 }

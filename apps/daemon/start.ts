@@ -1,7 +1,14 @@
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createPiDurableAgentRuntime, installSignalShutdown, startDaemonServer } from "./index.ts";
+import { ProfileCredentialsSchema } from "@alfred/protocol";
+import {
+  createPiDurableAgentRuntime,
+  installSignalShutdown,
+  openProfileRuntimes,
+  openProfiles,
+  startDaemonServer,
+} from "./index.ts";
 
 const localEnvPath = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", ".env");
 if (existsSync(localEnvPath)) {
@@ -11,32 +18,66 @@ const host = process.env.ALFRED_DAEMON_HOST ?? "127.0.0.1";
 const port = Number(process.env.ALFRED_DAEMON_PORT ?? "4040");
 const defaultDataDir = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "data");
 const dataDir = resolve(process.env.ALFRED_DATA_DIR ?? defaultDataDir);
-const sqlitePath = join(dataDir, "main.sqlite");
 
-const agentRuntime = await createPiDurableAgentRuntime({
-  sqlitePath,
-  searxng: {
-    enabled: process.env.ALFRED_SEARXNG_ENABLED === "true",
-    ...(process.env.ALFRED_SEARXNG_IMAGE !== undefined
-      ? { image: process.env.ALFRED_SEARXNG_IMAGE }
-      : {}),
-    ...(process.env.ALFRED_SEARXNG_CONTAINER !== undefined
-      ? { containerName: process.env.ALFRED_SEARXNG_CONTAINER }
-      : {}),
-    ...(process.env.ALFRED_PODMAN_PATH !== undefined
-      ? { podmanPath: process.env.ALFRED_PODMAN_PATH }
-      : {}),
-    ...(process.env.ALFRED_PODMAN_CONNECTION !== undefined
-      ? { podmanConnection: process.env.ALFRED_PODMAN_CONNECTION }
-      : {}),
-  },
-});
-const server = await startDaemonServer({ host, port, agentRuntime });
-process.stdout.write(`alfred-daemon listening on http://${host}:${String(server.port)}\n`);
+if (process.argv[2] === "setup-owner") {
+  const profiles = openProfiles(join(dataDir, "profiles.sqlite"));
+  try {
+    let input = "";
+    process.stdin.setEncoding("utf8");
+    for await (const chunk of process.stdin as AsyncIterable<string>) {
+      input += chunk;
+      if (input.length > 4096) throw new Error("Setup input is too large.");
+    }
+    const { username, password } = ProfileCredentialsSchema.parse(JSON.parse(input));
+    const created = await profiles.bootstrap(username, password);
+    process.stdout.write(created ? "Owner Profile created.\n" : "Owner Profile already exists.\n");
+  } catch {
+    process.stderr.write(
+      "Owner setup requires a username and a password of 12–256 characters in JSON on standard input.\n",
+    );
+    process.exitCode = 1;
+  } finally {
+    profiles.close();
+  }
+} else {
+  await serve();
+}
 
-installSignalShutdown({
-  close: () => server.close(),
-  onSignal: (signal) => {
-    process.stdout.write(`alfred-daemon shutting down on ${signal}\n`);
-  },
-});
+function createOwnerRuntime(sqlitePath: string) {
+  return createPiDurableAgentRuntime({
+    sqlitePath,
+    searxng: {
+      enabled: process.env.ALFRED_SEARXNG_ENABLED === "true",
+      ...(process.env.ALFRED_SEARXNG_IMAGE !== undefined
+        ? { image: process.env.ALFRED_SEARXNG_IMAGE }
+        : {}),
+      ...(process.env.ALFRED_SEARXNG_CONTAINER !== undefined
+        ? { containerName: process.env.ALFRED_SEARXNG_CONTAINER }
+        : {}),
+      ...(process.env.ALFRED_PODMAN_PATH !== undefined
+        ? { podmanPath: process.env.ALFRED_PODMAN_PATH }
+        : {}),
+      ...(process.env.ALFRED_PODMAN_CONNECTION !== undefined
+        ? { podmanConnection: process.env.ALFRED_PODMAN_CONNECTION }
+        : {}),
+    },
+  });
+}
+
+async function serve() {
+  const profiles = openProfileRuntimes(dataDir, (sqlitePath, owner) =>
+    owner
+      ? createOwnerRuntime(sqlitePath)
+      : createPiDurableAgentRuntime({
+          sqlitePath,
+          agentDefinitionPath: fileURLToPath(new URL("./agents/main.example.md", import.meta.url)),
+        }),
+  );
+  if (existsSync(join(dataDir, "main.sqlite"))) await profiles.runtimeFor("owner");
+  const server = await startDaemonServer({ host, port, profiles });
+  process.stdout.write(`alfred-daemon listening on http://${host}:${String(server.port)}\n`);
+  installSignalShutdown({
+    close: () => server.close(),
+    onSignal: (signal) => process.stdout.write(`alfred-daemon shutting down on ${signal}\n`),
+  });
+}

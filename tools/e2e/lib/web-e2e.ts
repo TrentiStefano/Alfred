@@ -4,6 +4,7 @@ import type { Browser, Page } from "playwright";
 import { WebSocket } from "ws";
 import {
   DEFAULT_MAIN_THREAD_ID,
+  ProfileSessionSchema,
   createHelloMessage,
   createSubmitMessage,
   parseDaemonMessage,
@@ -53,10 +54,21 @@ async function submitPromptInUi(page: Page, prompt: string): Promise<void> {
   const textbox = page.getByRole("textbox").filter({ visible: true }).first();
   await textbox.waitFor({ state: "visible", timeout: 15_000 });
   await textbox.click();
-  await textbox.fill(prompt);
+  const editor = page.locator("textarea:focus, input:focus");
+  await editor.pressSequentially(prompt);
   const sendButton = page.getByRole("button", { name: "Send" });
   await sendButton.waitFor({ state: "visible", timeout: 10_000 });
-  await sendButton.click();
+  try {
+    await sendButton.click({ timeout: 5000 });
+  } catch (error) {
+    const activeEditor = await editor.evaluate((input) => ({
+      className: input.className,
+      contentLength: (input as HTMLInputElement).value.length,
+    }));
+    throw new Error(`The Thread composer stayed disabled (${JSON.stringify(activeEditor)}).`, {
+      cause: error,
+    });
+  }
 }
 
 async function replayRequestOverWs(
@@ -101,7 +113,13 @@ async function replayRequestOverWs(
       ws.once("error", reject);
     });
 
-    ws.send(JSON.stringify(createHelloMessage()));
+    const signIn = await fetch(`http://127.0.0.1:${String(port)}/auth/sign-in`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "fixture-owner", password: "synthetic-password" }),
+    });
+    const session = ProfileSessionSchema.parse(await signIn.json());
+    ws.send(JSON.stringify({ ...createHelloMessage(), sessionToken: session.token }));
     const snapMsg = await nextMessage();
     assert.equal(snapMsg.type, "snapshot");
     const snapshot: SnapshotMessage = snapMsg;
@@ -163,6 +181,7 @@ async function runViewportScenario(
 
   try {
     daemon1 = await spawnE2eDaemon({
+      ALFRED_E2E_SIGN_IN: "true",
       ALFRED_E2E_SQLITE_PATH: sqlitePath,
       ALFRED_E2E_MODE: "controlled",
       ALFRED_E2E_RETRY_ENABLED: "true",
@@ -174,6 +193,18 @@ async function runViewportScenario(
       `http://127.0.0.1:${String(daemonPort)}`,
     )}`;
     await page.goto(appUrl, { waitUntil: "domcontentloaded" });
+    const username = page.getByRole("textbox").first();
+    await username.waitFor({ state: "visible", timeout: 25_000 });
+    await username.click();
+    await page.locator("input:focus").fill("fixture-owner");
+    await page.keyboard.press("Tab");
+    await page.locator('input[type="password"]:focus').fill("synthetic-password");
+    const signedIn = page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/auth/sign-in") && response.request().method() === "POST",
+    );
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    assert.equal((await signedIn).status(), 200);
 
     // 1. Handshake (hello -> snapshot) shows Connected.
     await statusLocator(page, "Connected").waitFor({ state: "visible", timeout: 25_000 });
@@ -226,6 +257,7 @@ async function runViewportScenario(
     process.stdout.write(`  ✔ [${profile.name}] SIGKILL mid-reply -> Reconnecting observed\n`);
 
     daemon2 = await spawnE2eDaemon({
+      ALFRED_E2E_SIGN_IN: "true",
       ALFRED_DAEMON_PORT: String(daemonPort),
       ALFRED_E2E_SQLITE_PATH: sqlitePath,
       ALFRED_E2E_MODE: "auto",
