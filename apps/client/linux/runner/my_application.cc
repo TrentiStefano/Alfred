@@ -106,6 +106,7 @@ static void setup_title_bar(GtkWindow* window, FlView* view) {
   auto* bar = new AlfredTitleBar{};
   GtkWidget* header = gtk_header_bar_new();
   gtk_widget_set_name(header, "alfred-title-bar");
+  // GTK places the standard buttons using the desktop decoration layout.
   gtk_header_bar_set_show_close_button(GTK_HEADER_BAR(header), TRUE);
   gtk_header_bar_set_has_subtitle(GTK_HEADER_BAR(header), FALSE);
   gtk_header_bar_set_custom_title(GTK_HEADER_BAR(header),

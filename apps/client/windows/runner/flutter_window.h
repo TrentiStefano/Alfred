@@ -33,6 +33,7 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       title_bar_channel_;
   std::string hovered_caption_;
+  bool caption_maximized_ = false;
 
   void SendCaptionState();
 };

@@ -240,6 +240,8 @@ Win32Window::MessageHandler(HWND hwnd,
       return 0;
     }
     case WM_NCHITTEST: {
+      const LRESULT caption = CaptionButtonAt(hwnd, lparam);
+      if (caption != HTCLIENT) return caption;
       const LRESULT hit = DefWindowProc(hwnd, message, wparam, lparam);
       if (hit != HTCLIENT) return hit;
       POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
@@ -250,8 +252,6 @@ Win32Window::MessageHandler(HWND hwnd,
       if (!IsZoomed(hwnd) && point.y >= 0 && point.y < top_resize) {
         return HTTOP;
       }
-      const LRESULT caption = CaptionButtonAt(hwnd, lparam);
-      if (caption != HTCLIENT) return caption;
       if (point.y >= 0 && point.y < MulDiv(kTitleBarHeight, dpi, 96) &&
           point.x >= MulDiv(kTitleBarCommandsWidth, dpi, 96)) {
         return HTCAPTION;

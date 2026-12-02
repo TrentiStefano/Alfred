@@ -105,7 +105,11 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     hovered_caption_.clear();
     SendCaptionState();
   } else if (message == WM_SIZE) {
-    SendCaptionState();
+    const bool maximized = IsZoomed(hwnd) != FALSE;
+    if (maximized != caption_maximized_) {
+      caption_maximized_ = maximized;
+      SendCaptionState();
+    }
   }
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
@@ -129,7 +133,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
 void FlutterWindow::SendCaptionState() {
   if (!title_bar_channel_) return;
   flutter::EncodableMap state{
-      {flutter::EncodableValue("maximized"), flutter::EncodableValue(IsZoomed(GetHandle()) != FALSE)},
+      {flutter::EncodableValue("maximized"), flutter::EncodableValue(caption_maximized_)},
       {flutter::EncodableValue("hovered"), flutter::EncodableValue(hovered_caption_)},
   };
   title_bar_channel_->InvokeMethod(
