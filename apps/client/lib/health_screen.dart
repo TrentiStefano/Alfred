@@ -1,7 +1,8 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import 'package:material_ui/material_ui.dart';
+import 'package:phosphor_icons/phosphor_icons.dart';
 
 import 'daemon_health.dart';
 
@@ -17,11 +18,13 @@ class HealthCheckScreen extends StatefulWidget {
     required this.daemonBaseUri,
     this.httpClient,
     this.title = 'Alfred',
+    this.toggleTheme,
   });
 
   final Uri daemonBaseUri;
   final http.Client? httpClient;
   final String title;
+  final VoidCallback? toggleTheme;
 
   @override
   State<HealthCheckScreen> createState() => _HealthCheckScreenState();
@@ -97,8 +100,21 @@ class _HealthCheckScreenState extends State<HealthCheckScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final bool dark = Theme.of(context).brightness == Brightness.dark;
     return Scaffold(
-      appBar: AppBar(title: Text(widget.title)),
+      appBar: AppBar(
+        title: Text(widget.title),
+        actions: <Widget>[
+          if (widget.toggleTheme != null)
+            IconButton(
+              tooltip: dark ? 'Use light theme' : 'Use dark theme',
+              icon: Icon(
+                dark ? PhosphorIconsLight.sun : PhosphorIconsLight.moonStars,
+              ),
+              onPressed: widget.toggleTheme,
+            ),
+        ],
+      ),
       body: Center(
         child: Padding(
           padding: const EdgeInsets.all(24),

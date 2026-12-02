@@ -2,13 +2,16 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:alfred_client/agent_appearance.dart';
 import 'package:alfred_client/app.dart';
 import 'package:alfred_client/ws_client.dart';
 import 'package:alfred_client/ws_protocol.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:stream_channel/stream_channel.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
@@ -116,6 +119,160 @@ class _FakeWebSocketChannel extends StreamChannelMixin<Object?>
 }
 
 void main() {
+  testWidgets('Agent appearance can be previewed from the desktop row', (
+    WidgetTester tester,
+  ) async {
+    final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+    await tester.pumpWidget(
+      AlfredApp(
+        daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+        webSocketChannelFactory: (Uri _) => channel,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final Finder agentRow = find.widgetWithText(TextButton, 'Alfred');
+    await tester.tap(agentRow, buttons: kSecondaryMouseButton);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit Agent'));
+    await tester.pumpAndSettle();
+    expect(find.text('Edit Agent'), findsOneWidget);
+    expect(
+      tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save'))
+          .onPressed,
+      isNull,
+    );
+
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Name'),
+      'Alfred Example',
+    );
+    await tester.tap(find.byTooltip('Pair right'));
+    await tester.tap(find.text('Blue'));
+    await tester.pumpAndSettle();
+    expect(find.text('Alfred Example'), findsWidgets);
+
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(agentRow, findsOneWidget);
+    expect(find.text('Alfred Example'), findsNothing);
+  });
+
+  testWidgets('Agent appearance applies only after Save is acknowledged', (
+    WidgetTester tester,
+  ) async {
+    final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+    Completer<AgentAppearance> saveResult = Completer<AgentAppearance>();
+    final List<AgentAppearance> edits = <AgentAppearance>[];
+    await tester.pumpWidget(
+      AlfredApp(
+        daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+        webSocketChannelFactory: (Uri _) => channel,
+        saveAgentAppearance: (AgentAppearance edit) {
+          edits.add(edit);
+          return saveResult.future;
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    final TextButton agentRow = tester.widget<TextButton>(
+      find.widgetWithText(TextButton, 'Alfred'),
+    );
+    TextButton? focusedButton;
+    for (int step = 0; step < 6 && focusedButton != agentRow; step++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+      focusedButton = FocusManager.instance.primaryFocus?.context
+          ?.findAncestorWidgetOfExactType<TextButton>();
+    }
+    expect(focusedButton, same(agentRow));
+    await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+    await tester.pumpAndSettle();
+    expect(find.text('Edit Agent'), findsOneWidget);
+
+    final Finder name = find.widgetWithText(TextField, 'Name');
+    final Finder save = find.widgetWithText(FilledButton, 'Save');
+    await tester.enterText(name, '   ');
+    await tester.pumpAndSettle();
+    expect(find.text('Enter an Agent name.'), findsOneWidget);
+    expect(tester.widget<FilledButton>(save).onPressed, isNull);
+
+    await tester.enterText(name, '  Alfred Example  ');
+    await tester.tap(find.byTooltip('Pair right'));
+    await tester.tap(find.text('Blue'));
+    await tester.pumpAndSettle();
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(find.text('Saving…'), findsOneWidget);
+    final AgentAppearance requested = edits.single;
+    expect(requested.name, 'Alfred Example');
+    expect(requested.avatar, AgentAvatar.pairRight);
+    expect(requested.ink, AgentInk.blue);
+    expect(find.widgetWithText(TextButton, 'Alfred'), findsOneWidget);
+
+    saveResult.completeError(StateError('Save rejected'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Could not save Agent appearance. Try again.'),
+      findsOneWidget,
+    );
+    expect(find.widgetWithText(TextButton, 'Alfred'), findsOneWidget);
+
+    saveResult = Completer<AgentAppearance>();
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    saveResult.complete(edits.last);
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(TextButton, 'Alfred Example'), findsOneWidget);
+    expect(find.byType(AgentAvatarImage), findsNWidgets(2));
+    final AgentAvatarImage rowAvatar = tester.widget<AgentAvatarImage>(
+      find.descendant(
+        of: find.widgetWithText(TextButton, 'Alfred Example'),
+        matching: find.byType(AgentAvatarImage),
+      ),
+    );
+    expect(rowAvatar.avatar, AgentAvatar.pairRight);
+    expect(rowAvatar.ink, AgentInk.blue);
+    expect(find.text('Edit Agent'), findsNothing);
+  });
+
+  testWidgets('Alfred starts in light theme even when the OS is dark', (
+    WidgetTester tester,
+  ) async {
+    final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+    tester.binding.platformDispatcher.platformBrightnessTestValue =
+        Brightness.dark;
+    addTearDown(
+      tester.binding.platformDispatcher.clearPlatformBrightnessTestValue,
+    );
+    await tester.pumpWidget(
+      AlfredApp(
+        daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+        webSocketChannelFactory: (Uri _) => channel,
+        httpClient: MockClient((http.Request _) async {
+          return http.Response(
+            '{"ok":true,"service":"alfred-daemon","protocolVersion":1}',
+            200,
+          );
+        }),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      Theme.of(tester.element(find.byType(TextField))).brightness,
+      Brightness.light,
+    );
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Use dark theme'));
+    await tester.pumpAndSettle();
+    expect(
+      Theme.of(tester.element(find.text('Daemon connected'))).brightness,
+      Brightness.dark,
+    );
+  });
+
   testWidgets('desktop Settings preserves the live Thread and draft', (
     WidgetTester tester,
   ) async {
@@ -158,12 +315,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Settings'), findsNothing);
 
-    await tester.tap(find.byTooltip('Settings'));
+    await tester.tap(find.bySemanticsLabel('Settings'));
     await tester.pumpAndSettle();
     expect(find.text('Daemon connected'), findsOneWidget);
     expect(find.byType(TextField).hitTestable(), findsNothing);
 
-    await tester.tap(find.byTooltip('Main Agent Example'));
+    await tester.tap(find.bySemanticsLabel('Main Agent Example'));
     await tester.pumpAndSettle();
     expect(find.text('Keep this draft'), findsOneWidget);
     expect(find.text('Connected'), findsOneWidget);

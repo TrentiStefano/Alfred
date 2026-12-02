@@ -3,10 +3,10 @@ import 'dart:io';
 
 import 'package:alfred_client/health_screen.dart';
 import 'package:alfred_client/daemon_health.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:material_ui/material_ui.dart';
 
 String _healthJson({bool ok = true, int protocolVersion = 1}) {
   return jsonEncode(<String, Object>{

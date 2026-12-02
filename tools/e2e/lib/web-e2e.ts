@@ -50,7 +50,7 @@ function ownerMessageCount(page: Page): Promise<number> {
 }
 
 async function submitPromptInUi(page: Page, prompt: string): Promise<void> {
-  const textbox = page.getByRole("textbox").first();
+  const textbox = page.getByRole("textbox").filter({ visible: true }).first();
   await textbox.waitFor({ state: "visible", timeout: 15_000 });
   await textbox.click();
   await textbox.fill(prompt);

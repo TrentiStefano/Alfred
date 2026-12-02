@@ -1,15 +1,21 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:phosphor_icons/phosphor_icons.dart';
+
+import 'agent_appearance.dart';
 
 /// Persistent navigation around a live Thread and an on-demand Settings view.
 class DesktopShell extends StatefulWidget {
   const DesktopShell({
     super.key,
-    required this.agentName,
+    required this.agent,
+    required this.onEditAgent,
     required this.thread,
     required this.settings,
   });
 
-  final String agentName;
+  final AgentAppearance agent;
+  final VoidCallback onEditAgent;
   final Widget thread;
   final Widget settings;
 
@@ -38,24 +44,31 @@ class _DesktopShellState extends State<DesktopShell> {
                   children: <Widget>[
                     SizedBox(
                       height: 48,
-                      child: Align(
-                        alignment: _collapsed
-                            ? Alignment.center
-                            : Alignment.centerRight,
-                        child: IconButton(
-                          tooltip: _collapsed
-                              ? 'Expand navigation'
-                              : 'Collapse navigation',
-                          icon: Icon(
-                            _collapsed
-                                ? Icons.keyboard_double_arrow_right
-                                : Icons.keyboard_double_arrow_left,
-                            size: 20,
+                      child: Row(
+                        mainAxisAlignment: _collapsed
+                            ? MainAxisAlignment.center
+                            : MainAxisAlignment.spaceBetween,
+                        children: <Widget>[
+                          if (!_collapsed)
+                            const Padding(
+                              padding: EdgeInsets.only(left: 14),
+                              child: AgentAvatarImage(size: 26),
+                            ),
+                          IconButton(
+                            tooltip: _collapsed
+                                ? 'Expand navigation'
+                                : 'Collapse navigation',
+                            icon: Icon(
+                              _collapsed
+                                  ? PhosphorIconsLight.caretDoubleRight
+                                  : PhosphorIconsLight.caretDoubleLeft,
+                              size: 20,
+                            ),
+                            onPressed: () => setState(() {
+                              _collapsed = !_collapsed;
+                            }),
                           ),
-                          onPressed: () => setState(() {
-                            _collapsed = !_collapsed;
-                          }),
-                        ),
+                        ],
                       ),
                     ),
                     const Divider(height: 1),
@@ -72,12 +85,31 @@ class _DesktopShellState extends State<DesktopShell> {
                                     ?.copyWith(color: colors.onSurfaceVariant),
                               ),
                             ),
-                          _NavigationButton(
-                            label: widget.agentName,
-                            icon: Icons.smart_toy_outlined,
-                            collapsed: _collapsed,
-                            selected: !_settingsSelected,
-                            onPressed: () => _selectSettings(false),
+                          CallbackShortcuts(
+                            bindings: <ShortcutActivator, VoidCallback>{
+                              const SingleActivator(
+                                LogicalKeyboardKey.contextMenu,
+                              ): widget.onEditAgent,
+                              const SingleActivator(
+                                LogicalKeyboardKey.f10,
+                                shift: true,
+                              ): widget.onEditAgent,
+                            },
+                            child: GestureDetector(
+                              onSecondaryTapUp: (TapUpDetails details) =>
+                                  _showAgentMenu(details.globalPosition),
+                              child: _NavigationButton(
+                                label: widget.agent.name,
+                                icon: AgentAvatarImage(
+                                  avatar: widget.agent.avatar,
+                                  ink: widget.agent.ink,
+                                  size: 23,
+                                ),
+                                collapsed: _collapsed,
+                                selected: !_settingsSelected,
+                                onPressed: () => _selectSettings(false),
+                              ),
+                            ),
                           ),
                         ],
                       ),
@@ -87,7 +119,7 @@ class _DesktopShellState extends State<DesktopShell> {
                       padding: const EdgeInsets.all(8),
                       child: _NavigationButton(
                         label: 'Settings',
-                        icon: Icons.settings_outlined,
+                        icon: const Icon(PhosphorIconsLight.gear, size: 20),
                         collapsed: _collapsed,
                         selected: _settingsSelected,
                         onPressed: () => _selectSettings(true),
@@ -120,6 +152,29 @@ class _DesktopShellState extends State<DesktopShell> {
   void _selectSettings(bool selected) {
     setState(() => _settingsSelected = selected);
   }
+
+  Future<void> _showAgentMenu(Offset position) async {
+    final bool? edit = await showMenu<bool>(
+      context: context,
+      position: RelativeRect.fromSize(
+        position & Size.zero,
+        MediaQuery.sizeOf(context),
+      ),
+      items: const <PopupMenuEntry<bool>>[
+        PopupMenuItem<bool>(
+          value: true,
+          child: Row(
+            children: <Widget>[
+              Icon(PhosphorIconsLight.pencilSimple, size: 18),
+              SizedBox(width: 8),
+              Text('Edit Agent'),
+            ],
+          ),
+        ),
+      ],
+    );
+    if (edit == true && mounted) widget.onEditAgent();
+  }
 }
 
 class _NavigationButton extends StatelessWidget {
@@ -132,7 +187,7 @@ class _NavigationButton extends StatelessWidget {
   });
 
   final String label;
-  final IconData icon;
+  final Widget icon;
   final bool collapsed;
   final bool selected;
   final VoidCallback onPressed;
@@ -162,10 +217,10 @@ class _NavigationButton extends StatelessWidget {
           ),
           onPressed: onPressed,
           child: collapsed
-              ? Icon(icon, size: 20)
+              ? icon
               : Row(
                   children: <Widget>[
-                    Icon(icon, size: 20),
+                    icon,
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(label, overflow: TextOverflow.ellipsis),

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Alfred's desktop palette and compact controls, inspired by PiFrame.
 ThemeData alfredTheme(Brightness brightness) {

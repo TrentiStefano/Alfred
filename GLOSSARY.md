@@ -44,6 +44,9 @@ _Avoid_: sandbox, workspace, container
 
 ### Client
 
+**Agent avatar**:
+The selectable Susuwatari illustration and color that represent an **Agent** in the client.
+
 **Page**:
 A destination in Alfred's sidebar for a built-in feature, a custom view, or a connected web app. An **Agent** can propose a Page for a person to pin to their **Profile**.
 _Avoid_: addon, plugin

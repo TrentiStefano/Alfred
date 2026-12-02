@@ -1,8 +1,11 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import 'package:material_ui/material_ui.dart';
+import 'package:phosphor_icons/phosphor_icons.dart';
 
+import 'agent_appearance.dart';
+import 'agent_editor.dart';
 import 'desktop_shell.dart';
 import 'health_screen.dart';
 import 'ws_client.dart';
@@ -18,6 +21,8 @@ class ThreadScreen extends StatefulWidget {
     this.requestIdGenerator,
     this.reconnectDelay,
     this.maxReconnectAttempts = 5,
+    this.saveAgentAppearance,
+    this.toggleTheme,
   });
 
   final Uri daemonBaseUri;
@@ -26,6 +31,8 @@ class ThreadScreen extends StatefulWidget {
   final String Function()? requestIdGenerator;
   final ReconnectDelayBuilder? reconnectDelay;
   final int maxReconnectAttempts;
+  final SaveAgentAppearance? saveAgentAppearance;
+  final VoidCallback? toggleTheme;
 
   @override
   State<ThreadScreen> createState() => _ThreadScreenState();
@@ -36,6 +43,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
   final TextEditingController _composerController = TextEditingController();
   bool _hasDraft = false;
   bool _showDetails = false;
+  AgentAppearance? _savedAppearance;
 
   @override
   void initState() {
@@ -84,10 +92,24 @@ class _ThreadScreenState extends State<ThreadScreen> {
           builder: (BuildContext _) => HealthCheckScreen(
             daemonBaseUri: widget.daemonBaseUri,
             httpClient: widget.httpClient,
+            toggleTheme: widget.toggleTheme,
           ),
         ),
       ),
     );
+  }
+
+  Future<void> _editAgent(AgentAppearance appearance) async {
+    final AgentAppearance? saved = await showDialog<AgentAppearance>(
+      context: context,
+      builder: (BuildContext context) => AgentEditor(
+        appearance: appearance,
+        onSave: widget.saveAgentAppearance,
+      ),
+    );
+    if (saved != null && mounted) {
+      setState(() => _savedAppearance = saved);
+    }
   }
 
   @override
@@ -97,7 +119,10 @@ class _ThreadScreenState extends State<ThreadScreen> {
       builder: (BuildContext context, Widget? _) {
         final ThreadSnapshot? thread = _client.thread;
         final ThreadConnectionStatus status = _client.status;
-        final String agentName = thread?.agentName ?? kDefaultMainAgentName;
+        final AgentAppearance agent =
+            _savedAppearance ??
+            AgentAppearance(name: thread?.agentName ?? kDefaultMainAgentName);
+        final String agentName = agent.name;
         final bool canReconnect =
             status == ThreadConnectionStatus.disconnected ||
             status == ThreadConnectionStatus.error;
@@ -121,11 +146,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
                 ),
               if (wide)
                 IconButton(
-                  icon: Icon(
-                    _showDetails
-                        ? Icons.view_sidebar
-                        : Icons.view_sidebar_outlined,
-                  ),
+                  icon: const Icon(PhosphorIconsLight.sidebarSimple),
                   tooltip: _showDetails
                       ? 'Hide Thread details'
                       : 'Show Thread details',
@@ -136,7 +157,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
                 )
               else
                 IconButton(
-                  icon: const Icon(Icons.monitor_heart_outlined),
+                  icon: const Icon(PhosphorIconsLight.heartbeat),
                   tooltip: 'Daemon health',
                   onPressed: _openHealthScreen,
                 ),
@@ -157,7 +178,9 @@ class _ThreadScreenState extends State<ThreadScreen> {
                             message:
                                 '$agentName could not finish the last reply: ${_client.turnErrorMessage!}',
                           ),
-                        Expanded(child: _buildMessages(thread, status)),
+                        Expanded(
+                          child: _buildMessages(thread, status, agentName),
+                        ),
                         _buildComposer(agentName),
                       ],
                     ),
@@ -177,26 +200,32 @@ class _ThreadScreenState extends State<ThreadScreen> {
         );
         if (!wide) return threadView;
         return DesktopShell(
-          agentName: agentName,
+          agent: agent,
+          onEditAgent: () => _editAgent(agent),
           thread: threadView,
           settings: HealthCheckScreen(
             daemonBaseUri: widget.daemonBaseUri,
             httpClient: widget.httpClient,
             title: 'Settings',
+            toggleTheme: widget.toggleTheme,
           ),
         );
       },
     );
   }
 
-  Widget _buildMessages(ThreadSnapshot? thread, ThreadConnectionStatus status) {
+  Widget _buildMessages(
+    ThreadSnapshot? thread,
+    ThreadConnectionStatus status,
+    String agentName,
+  ) {
     final List<ThreadMessage> messages =
         thread?.messages ?? const <ThreadMessage>[];
     if (messages.isEmpty) {
       final String emptyText = switch (status) {
         ThreadConnectionStatus.connecting => 'Connecting to Alfred...',
         ThreadConnectionStatus.connected =>
-          'Send a message to start a Thread with ${thread?.agentName ?? kDefaultMainAgentName}.',
+          'Send a message to start a Thread with $agentName.',
         ThreadConnectionStatus.streaming => 'Alfred is responding...',
         ThreadConnectionStatus.reconnecting => 'Reconnecting to daemon...',
         ThreadConnectionStatus.disconnected =>
@@ -211,7 +240,6 @@ class _ThreadScreenState extends State<ThreadScreen> {
       );
     }
 
-    final String agentName = thread?.agentName ?? kDefaultMainAgentName;
     return ListView.separated(
       padding: const EdgeInsets.all(16),
       itemCount: messages.length,
