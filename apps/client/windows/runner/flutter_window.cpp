@@ -25,6 +25,43 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  title_bar_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "alfred/title_bar",
+          &flutter::StandardMethodCodec::GetInstance());
+  title_bar_channel_->SetMethodCallHandler(
+      [this](const auto& call, auto result) {
+        if (call.method_name() == "windowCommand") {
+          const auto* command = std::get_if<std::string>(call.arguments());
+          if (command) {
+            if (*command == "minimize") {
+              PostMessage(GetHandle(), WM_SYSCOMMAND, SC_MINIMIZE, 0);
+            } else if (*command == "maximize") {
+              PostMessage(GetHandle(), WM_SYSCOMMAND,
+                          IsZoomed(GetHandle()) ? SC_RESTORE : SC_MAXIMIZE, 0);
+            } else if (*command == "close") {
+              PostMessage(GetHandle(), WM_CLOSE, 0, 0);
+            }
+          }
+          result->Success();
+          return;
+        }
+        if (call.method_name() != "configure") {
+          result->NotImplemented();
+          return;
+        }
+        const auto* settings =
+            std::get_if<flutter::EncodableMap>(call.arguments());
+        if (settings) {
+          const auto entry = settings->find(flutter::EncodableValue("dark"));
+          if (entry != settings->end()) {
+            if (const auto* dark = std::get_if<bool>(&entry->second)) {
+              SetDarkTitleBar(*dark);
+            }
+          }
+        }
+        result->Success();
+      });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -40,6 +77,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  title_bar_channel_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -51,6 +89,24 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_NCMOUSEMOVE) {
+    std::string hovered;
+    if (wparam == HTMINBUTTON) hovered = "minimize";
+    if (wparam == HTMAXBUTTON) hovered = "maximize";
+    if (wparam == HTCLOSE) hovered = "close";
+    if (hovered != hovered_caption_) {
+      hovered_caption_ = std::move(hovered);
+      TRACKMOUSEEVENT tracking{sizeof(TRACKMOUSEEVENT), TME_NONCLIENT | TME_LEAVE,
+                               hwnd, 0};
+      TrackMouseEvent(&tracking);
+      SendCaptionState();
+    }
+  } else if (message == WM_NCMOUSELEAVE && !hovered_caption_.empty()) {
+    hovered_caption_.clear();
+    SendCaptionState();
+  } else if (message == WM_SIZE) {
+    SendCaptionState();
+  }
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =
@@ -68,4 +124,14 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   return Win32Window::MessageHandler(hwnd, message, wparam, lparam);
+}
+
+void FlutterWindow::SendCaptionState() {
+  if (!title_bar_channel_) return;
+  flutter::EncodableMap state{
+      {flutter::EncodableValue("maximized"), flutter::EncodableValue(IsZoomed(GetHandle()) != FALSE)},
+      {flutter::EncodableValue("hovered"), flutter::EncodableValue(hovered_caption_)},
+  };
+  title_bar_channel_->InvokeMethod(
+      "captionState", std::make_unique<flutter::EncodableValue>(state));
 }

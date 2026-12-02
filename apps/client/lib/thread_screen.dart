@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 import 'package:phosphor_icons/phosphor_icons.dart';
@@ -112,6 +113,8 @@ class _ThreadScreenState extends State<ThreadScreen> {
     }
   }
 
+  void _toggleDetails() => setState(() => _showDetails = !_showDetails);
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -128,6 +131,14 @@ class _ThreadScreenState extends State<ThreadScreen> {
             status == ThreadConnectionStatus.error;
 
         final bool wide = MediaQuery.sizeOf(context).width >= 720;
+        final TargetPlatform? menuPlatform = kIsWeb
+            ? null
+            : switch (defaultTargetPlatform) {
+                TargetPlatform.linux ||
+                TargetPlatform.macOS ||
+                TargetPlatform.windows => defaultTargetPlatform,
+                _ => null,
+              };
         final Widget threadView = Scaffold(
           appBar: AppBar(
             title: Text(agentName, overflow: TextOverflow.ellipsis),
@@ -151,9 +162,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
                       ? 'Hide Thread details'
                       : 'Show Thread details',
                   isSelected: _showDetails,
-                  onPressed: () => setState(() {
-                    _showDetails = !_showDetails;
-                  }),
+                  onPressed: _toggleDetails,
                 )
               else
                 IconButton(
@@ -198,10 +207,15 @@ class _ThreadScreenState extends State<ThreadScreen> {
             ],
           ),
         );
-        if (!wide) return threadView;
+        if (!wide && menuPlatform == null) return threadView;
         return DesktopShell(
           agent: agent,
           onEditAgent: () => _editAgent(agent),
+          showNavigation: wide,
+          menuPlatform: menuPlatform,
+          detailsVisible: _showDetails,
+          toggleThreadDetails: _toggleDetails,
+          toggleTheme: widget.toggleTheme,
           thread: threadView,
           settings: HealthCheckScreen(
             daemonBaseUri: widget.daemonBaseUri,
