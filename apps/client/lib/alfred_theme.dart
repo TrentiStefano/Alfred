@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+const String _fontFamily = 'Inter';
+
 /// Alfred's desktop palette and compact controls, inspired by PiFrame.
 ThemeData alfredTheme(Brightness brightness) {
   final bool dark = brightness == Brightness.dark;
@@ -43,6 +45,7 @@ ThemeData alfredTheme(Brightness brightness) {
 
   return ThemeData(
     colorScheme: colors,
+    fontFamily: _fontFamily,
     scaffoldBackgroundColor: canvas,
     appBarTheme: AppBarThemeData(
       backgroundColor: panel,
@@ -53,6 +56,7 @@ ThemeData alfredTheme(Brightness brightness) {
       shape: Border(bottom: BorderSide(color: border)),
       titleTextStyle: TextStyle(
         color: foreground,
+        fontFamily: _fontFamily,
         fontSize: 15,
         fontWeight: FontWeight.w600,
       ),
