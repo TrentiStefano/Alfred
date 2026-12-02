@@ -1,7 +1,11 @@
 #include "win32_window.h"
 
+#include <commctrl.h>
 #include <dwmapi.h>
 #include <flutter_windows.h>
+#include <windowsx.h>
+
+#include <algorithm>
 
 #include "resource.h"
 
@@ -18,13 +22,25 @@ namespace {
 
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
 
-/// Registry key for app theme preference.
-///
-/// A value of 0 indicates apps should use dark mode. A non-zero or missing
-/// value indicates apps should use light mode.
-constexpr const wchar_t kGetPreferredBrightnessRegKey[] =
-  L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
-constexpr const wchar_t kGetPreferredBrightnessRegValue[] = L"AppsUseLightTheme";
+// Logical dimensions shared with desktop_title_bar.dart.
+constexpr int kTitleBarHeight = 40;
+constexpr int kTitleBarCommandsWidth = 184;
+constexpr int kCaptionButtonWidth = 46;
+
+LRESULT CaptionButtonAt(HWND hwnd, LPARAM position) {
+  POINT point{GET_X_LPARAM(position), GET_Y_LPARAM(position)};
+  ScreenToClient(hwnd, &point);
+  const UINT dpi = GetDpiForWindow(hwnd);
+  if (point.y < 0 || point.y >= MulDiv(kTitleBarHeight, dpi, 96)) return HTCLIENT;
+  RECT client{};
+  GetClientRect(hwnd, &client);
+  const int from_right = client.right - point.x;
+  if (from_right <= 0) return HTCLIENT;
+  if (from_right <= MulDiv(kCaptionButtonWidth, dpi, 96)) return HTCLOSE;
+  if (from_right <= MulDiv(kCaptionButtonWidth * 2, dpi, 96)) return HTMAXBUTTON;
+  if (from_right <= MulDiv(kCaptionButtonWidth * 3, dpi, 96)) return HTMINBUTTON;
+  return HTCLIENT;
+}
 
 // The number of Win32Window objects that currently exist.
 static int g_active_window_count = 0;
@@ -35,6 +51,26 @@ using EnableNonClientDpiScaling = BOOL __stdcall(HWND hwnd);
 // scale factor
 int Scale(int source, double scale_factor) {
   return static_cast<int>(source * scale_factor);
+}
+
+void ExtendTitleBar(HWND window) {
+  const MARGINS margins = {
+      0, 0, MulDiv(kTitleBarHeight, GetDpiForWindow(window), 96), 0};
+  DwmExtendFrameIntoClientArea(window, &margins);
+}
+
+// Pass caption and resize input from the Flutter child to its host HWND.
+LRESULT CALLBACK TitleBarHitTest(HWND content, UINT message, WPARAM wparam,
+                                 LPARAM lparam, UINT_PTR id, DWORD_PTR data) {
+  if (message == WM_NCHITTEST) {
+    HWND parent = reinterpret_cast<HWND>(data);
+    if (SendMessage(parent, WM_NCHITTEST, wparam, lparam) != HTCLIENT) {
+      return HTTRANSPARENT;
+    }
+  } else if (message == WM_NCDESTROY) {
+    RemoveWindowSubclass(content, TitleBarHitTest, id);
+  }
+  return DefSubclassProc(content, message, wparam, lparam);
 }
 
 // Dynamically loads the |EnableNonClientDpiScaling| from the User32 module.
@@ -144,7 +180,11 @@ bool Win32Window::Create(const std::wstring& title,
     return false;
   }
 
-  UpdateTheme(window);
+  SetDarkTitleBar(false);
+  ExtendTitleBar(window);
+  SetWindowPos(window, nullptr, 0, 0, 0, 0,
+               SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                   SWP_NOACTIVATE);
 
   return OnCreate();
 }
@@ -178,7 +218,52 @@ Win32Window::MessageHandler(HWND hwnd,
                             UINT const message,
                             WPARAM const wparam,
                             LPARAM const lparam) noexcept {
+  LRESULT dwm_result = 0;
+  if (message == WM_NCMOUSELEAVE &&
+      DwmDefWindowProc(hwnd, message, wparam, lparam, &dwm_result)) {
+    return dwm_result;
+  }
   switch (message) {
+    case WM_NCCALCSIZE: {
+      if (!wparam) break;
+      auto* bounds = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
+      const LONG top = bounds->rgrc[0].top;
+      DefWindowProc(hwnd, message, wparam, lparam);
+      bounds->rgrc[0].top = top;
+      if (IsZoomed(hwnd)) {
+        MONITORINFO monitor{sizeof(MONITORINFO)};
+        if (GetMonitorInfo(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+                           &monitor)) {
+          bounds->rgrc[0].top = std::max(top, monitor.rcWork.top);
+        }
+      }
+      return 0;
+    }
+    case WM_NCHITTEST: {
+      const LRESULT caption = CaptionButtonAt(hwnd, lparam);
+      if (caption != HTCLIENT) return caption;
+      const LRESULT hit = DefWindowProc(hwnd, message, wparam, lparam);
+      if (hit != HTCLIENT) return hit;
+      POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+      ScreenToClient(hwnd, &point);
+      const UINT dpi = GetDpiForWindow(hwnd);
+      const int top_resize = GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) +
+                             GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+      if (!IsZoomed(hwnd) && point.y >= 0 && point.y < top_resize) {
+        return HTTOP;
+      }
+      if (point.y >= 0 && point.y < MulDiv(kTitleBarHeight, dpi, 96) &&
+          point.x >= MulDiv(kTitleBarCommandsWidth, dpi, 96)) {
+        return HTCAPTION;
+      }
+      return HTCLIENT;
+    }
+    case WM_GETMINMAXINFO: {
+      auto* sizes = reinterpret_cast<MINMAXINFO*>(lparam);
+      const LRESULT result = DefWindowProc(hwnd, message, wparam, lparam);
+      sizes->ptMinTrackSize.x = MulDiv(360, GetDpiForWindow(hwnd), 96);
+      return result;
+    }
     case WM_DESTROY:
       window_handle_ = nullptr;
       Destroy();
@@ -194,6 +279,7 @@ Win32Window::MessageHandler(HWND hwnd,
 
       SetWindowPos(hwnd, nullptr, newRectSize->left, newRectSize->top, newWidth,
                    newHeight, SWP_NOZORDER | SWP_NOACTIVATE);
+      ExtendTitleBar(hwnd);
 
       return 0;
     }
@@ -213,9 +299,6 @@ Win32Window::MessageHandler(HWND hwnd,
       }
       return 0;
 
-    case WM_DWMCOLORIZATIONCOLORCHANGED:
-      UpdateTheme(hwnd);
-      return 0;
   }
 
   return DefWindowProc(window_handle_, message, wparam, lparam);
@@ -241,6 +324,8 @@ Win32Window* Win32Window::GetThisFromHandle(HWND const window) noexcept {
 void Win32Window::SetChildContent(HWND content) {
   child_content_ = content;
   SetParent(content, window_handle_);
+  SetWindowSubclass(content, TitleBarHitTest, 1,
+                    reinterpret_cast<DWORD_PTR>(window_handle_));
   RECT frame = GetClientArea();
 
   MoveWindow(content, frame.left, frame.top, frame.right - frame.left,
@@ -272,17 +357,11 @@ void Win32Window::OnDestroy() {
   // No-op; provided for subclasses.
 }
 
-void Win32Window::UpdateTheme(HWND const window) {
-  DWORD light_mode;
-  DWORD light_mode_size = sizeof(light_mode);
-  LSTATUS result = RegGetValue(HKEY_CURRENT_USER, kGetPreferredBrightnessRegKey,
-                               kGetPreferredBrightnessRegValue,
-                               RRF_RT_REG_DWORD, nullptr, &light_mode,
-                               &light_mode_size);
-
-  if (result == ERROR_SUCCESS) {
-    BOOL enable_dark_mode = light_mode == 0;
-    DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE,
-                          &enable_dark_mode, sizeof(enable_dark_mode));
-  }
+void Win32Window::SetDarkTitleBar(bool dark) {
+  const BOOL enable_dark_mode = dark;
+  DwmSetWindowAttribute(window_handle_, DWMWA_USE_IMMERSIVE_DARK_MODE,
+                        &enable_dark_mode, sizeof(enable_dark_mode));
+  const COLORREF background = dark ? RGB(28, 36, 50) : RGB(230, 233, 240);
+  DwmSetWindowAttribute(window_handle_, DWMWA_CAPTION_COLOR, &background,
+                        sizeof(background));
 }

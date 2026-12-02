@@ -1,8 +1,13 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:material_ui/material_ui.dart';
+import 'package:phosphor_icons/phosphor_icons.dart';
 
+import 'agent_appearance.dart';
+import 'agent_editor.dart';
+import 'desktop_shell.dart';
 import 'health_screen.dart';
 import 'ws_client.dart';
 import 'ws_protocol.dart';
@@ -17,6 +22,8 @@ class ThreadScreen extends StatefulWidget {
     this.requestIdGenerator,
     this.reconnectDelay,
     this.maxReconnectAttempts = 5,
+    this.saveAgentAppearance,
+    this.toggleTheme,
   });
 
   final Uri daemonBaseUri;
@@ -25,6 +32,8 @@ class ThreadScreen extends StatefulWidget {
   final String Function()? requestIdGenerator;
   final ReconnectDelayBuilder? reconnectDelay;
   final int maxReconnectAttempts;
+  final SaveAgentAppearance? saveAgentAppearance;
+  final VoidCallback? toggleTheme;
 
   @override
   State<ThreadScreen> createState() => _ThreadScreenState();
@@ -34,6 +43,8 @@ class _ThreadScreenState extends State<ThreadScreen> {
   late final AlfredWsClient _client;
   final TextEditingController _composerController = TextEditingController();
   bool _hasDraft = false;
+  bool _showDetails = false;
+  AgentAppearance? _savedAppearance;
 
   @override
   void initState() {
@@ -82,11 +93,27 @@ class _ThreadScreenState extends State<ThreadScreen> {
           builder: (BuildContext _) => HealthCheckScreen(
             daemonBaseUri: widget.daemonBaseUri,
             httpClient: widget.httpClient,
+            toggleTheme: widget.toggleTheme,
           ),
         ),
       ),
     );
   }
+
+  Future<void> _editAgent(AgentAppearance appearance) async {
+    final AgentAppearance? saved = await showDialog<AgentAppearance>(
+      context: context,
+      builder: (BuildContext context) => AgentEditor(
+        appearance: appearance,
+        onSave: widget.saveAgentAppearance,
+      ),
+    );
+    if (saved != null && mounted) {
+      setState(() => _savedAppearance = saved);
+    }
+  }
+
+  void _toggleDetails() => setState(() => _showDetails = !_showDetails);
 
   @override
   Widget build(BuildContext context) {
@@ -95,14 +122,26 @@ class _ThreadScreenState extends State<ThreadScreen> {
       builder: (BuildContext context, Widget? _) {
         final ThreadSnapshot? thread = _client.thread;
         final ThreadConnectionStatus status = _client.status;
-        final String agentName = thread?.agentName ?? kDefaultMainAgentName;
+        final AgentAppearance agent =
+            _savedAppearance ??
+            AgentAppearance(name: thread?.agentName ?? kDefaultMainAgentName);
+        final String agentName = agent.name;
         final bool canReconnect =
             status == ThreadConnectionStatus.disconnected ||
             status == ThreadConnectionStatus.error;
 
-        return Scaffold(
+        final bool wide = MediaQuery.sizeOf(context).width >= 720;
+        final TargetPlatform? menuPlatform = kIsWeb
+            ? null
+            : switch (defaultTargetPlatform) {
+                TargetPlatform.linux ||
+                TargetPlatform.macOS ||
+                TargetPlatform.windows => defaultTargetPlatform,
+                _ => null,
+              };
+        final Widget threadView = Scaffold(
           appBar: AppBar(
-            title: Text(agentName),
+            title: Text(agentName, overflow: TextOverflow.ellipsis),
             actions: <Widget>[
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -116,39 +155,91 @@ class _ThreadScreenState extends State<ThreadScreen> {
                     child: const Text('Reconnect'),
                   ),
                 ),
-              IconButton(
-                icon: const Icon(Icons.monitor_heart_outlined),
-                tooltip: 'Daemon health',
-                onPressed: _openHealthScreen,
-              ),
+              if (wide)
+                IconButton(
+                  icon: const Icon(PhosphorIconsLight.sidebarSimple),
+                  tooltip: _showDetails
+                      ? 'Hide Thread details'
+                      : 'Show Thread details',
+                  isSelected: _showDetails,
+                  onPressed: _toggleDetails,
+                )
+              else
+                IconButton(
+                  icon: const Icon(PhosphorIconsLight.heartbeat),
+                  tooltip: 'Daemon health',
+                  onPressed: _openHealthScreen,
+                ),
             ],
           ),
-          body: Column(
+          body: Row(
             children: <Widget>[
-              if (_client.errorMessage != null)
-                _ErrorBanner(message: _client.errorMessage!),
-              if (_client.turnErrorMessage != null)
-                _ErrorBanner(
-                  message:
-                      '$agentName could not finish the last reply: ${_client.turnErrorMessage!}',
+              Expanded(
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 880),
+                    child: Column(
+                      children: <Widget>[
+                        if (_client.errorMessage != null)
+                          _ErrorBanner(message: _client.errorMessage!),
+                        if (_client.turnErrorMessage != null)
+                          _ErrorBanner(
+                            message:
+                                '$agentName could not finish the last reply: ${_client.turnErrorMessage!}',
+                          ),
+                        Expanded(
+                          child: _buildMessages(thread, status, agentName),
+                        ),
+                        _buildComposer(agentName),
+                      ],
+                    ),
+                  ),
                 ),
-              Expanded(child: _buildMessages(thread, status)),
-              _buildComposer(agentName, status),
+              ),
+              if (wide && _showDetails) ...<Widget>[
+                const VerticalDivider(width: 1),
+                _ThreadDetails(
+                  agentName: agentName,
+                  thread: thread,
+                  connection: status,
+                ),
+              ],
             ],
+          ),
+        );
+        if (!wide && menuPlatform == null) return threadView;
+        return DesktopShell(
+          agent: agent,
+          onEditAgent: () => _editAgent(agent),
+          showNavigation: wide,
+          menuPlatform: menuPlatform,
+          detailsVisible: _showDetails,
+          toggleThreadDetails: _toggleDetails,
+          toggleTheme: widget.toggleTheme,
+          thread: threadView,
+          settings: HealthCheckScreen(
+            daemonBaseUri: widget.daemonBaseUri,
+            httpClient: widget.httpClient,
+            title: 'Settings',
+            toggleTheme: widget.toggleTheme,
           ),
         );
       },
     );
   }
 
-  Widget _buildMessages(ThreadSnapshot? thread, ThreadConnectionStatus status) {
+  Widget _buildMessages(
+    ThreadSnapshot? thread,
+    ThreadConnectionStatus status,
+    String agentName,
+  ) {
     final List<ThreadMessage> messages =
         thread?.messages ?? const <ThreadMessage>[];
     if (messages.isEmpty) {
       final String emptyText = switch (status) {
         ThreadConnectionStatus.connecting => 'Connecting to Alfred...',
         ThreadConnectionStatus.connected =>
-          'Send a message to start a Thread with ${thread?.agentName ?? kDefaultMainAgentName}.',
+          'Send a message to start a Thread with $agentName.',
         ThreadConnectionStatus.streaming => 'Alfred is responding...',
         ThreadConnectionStatus.reconnecting => 'Reconnecting to daemon...',
         ThreadConnectionStatus.disconnected =>
@@ -163,7 +254,6 @@ class _ThreadScreenState extends State<ThreadScreen> {
       );
     }
 
-    final String agentName = thread?.agentName ?? kDefaultMainAgentName;
     return ListView.separated(
       padding: const EdgeInsets.all(16),
       itemCount: messages.length,
@@ -175,7 +265,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
     );
   }
 
-  Widget _buildComposer(String agentName, ThreadConnectionStatus status) {
+  Widget _buildComposer(String agentName) {
     final bool canSubmit = _client.canSubmit;
     return SafeArea(
       top: false,
@@ -189,10 +279,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
                 enabled: canSubmit,
                 textInputAction: TextInputAction.send,
                 onSubmitted: (String _) => _handleSubmit(),
-                decoration: InputDecoration(
-                  hintText: 'Message $agentName...',
-                  border: const OutlineInputBorder(),
-                ),
+                decoration: InputDecoration(hintText: 'Message $agentName...'),
               ),
             ),
             const SizedBox(width: 12),
@@ -202,6 +289,62 @@ class _ThreadScreenState extends State<ThreadScreen> {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _ThreadDetails extends StatelessWidget {
+  const _ThreadDetails({
+    required this.agentName,
+    required this.thread,
+    required this.connection,
+  });
+
+  final String agentName;
+  final ThreadSnapshot? thread;
+  final ThreadConnectionStatus connection;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ThreadSnapshot? snapshot = thread;
+    return SizedBox(
+      width: 224,
+      child: ColoredBox(
+        color: theme.colorScheme.surfaceContainerLow,
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: <Widget>[
+            Text('Thread details', style: theme.textTheme.titleSmall),
+            const Divider(height: 24),
+            _detail(theme, 'Agent', agentName),
+            _detail(theme, 'Connection', connection.label),
+            if (snapshot != null) ...<Widget>[
+              _detail(theme, 'Thread ID', snapshot.id),
+              _detail(theme, 'Messages', '${snapshot.messages.length}'),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _detail(ThemeData theme, String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            label,
+            style: theme.textTheme.labelMedium?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(value, style: theme.textTheme.bodyMedium),
+        ],
       ),
     );
   }
@@ -241,7 +384,7 @@ class _StatusChip extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
         decoration: BoxDecoration(
           color: background,
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(4),
         ),
         child: Text(
           status.label,
@@ -306,7 +449,7 @@ class _MessageBubble extends StatelessWidget {
           child: DecoratedBox(
             decoration: BoxDecoration(
               color: background,
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(5),
             ),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),

@@ -2,13 +2,17 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:alfred_client/agent_appearance.dart';
 import 'package:alfred_client/app.dart';
+import 'package:alfred_client/desktop_title_bar.dart';
 import 'package:alfred_client/ws_client.dart';
 import 'package:alfred_client/ws_protocol.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:stream_channel/stream_channel.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
@@ -116,6 +120,437 @@ class _FakeWebSocketChannel extends StreamChannelMixin<Object?>
 }
 
 void main() {
+  testWidgets('desktop menus navigate without replacing the live Thread', (
+    WidgetTester tester,
+  ) async {
+    final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+    int connections = 0;
+    await tester.pumpWidget(
+      AlfredApp(
+        daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+        httpClient: MockClient((http.Request _) async {
+          return http.Response(
+            '{"ok":true,"service":"alfred-daemon","protocolVersion":1}',
+            200,
+          );
+        }),
+        webSocketChannelFactory: (Uri _) {
+          connections += 1;
+          return channel;
+        },
+      ),
+    );
+    await tester.pump();
+    channel.sendFromServer(
+      const DaemonSnapshotMessage(
+        protocolVersion: 1,
+        seq: 0,
+        thread: ThreadSnapshot(
+          id: 'main',
+          agentName: 'Alfred',
+          status: ThreadStatus.idle,
+          messages: <ThreadMessage>[],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byType(DesktopTitleBar),
+        matching: find.text('File'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.byTooltip('Close'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'Draft from the menu');
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.comma);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(find.text('Daemon connected'), findsOneWidget);
+
+    await tester.tap(find.text('File'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(MenuItemButton, 'Main Agent Thread'));
+    await tester.pumpAndSettle();
+    expect(find.text('Draft from the menu'), findsOneWidget);
+    expect(connections, 1);
+
+    await tester.tap(find.text('View'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.widgetWithText(MenuItemButton, 'Show Thread details'),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Thread details'), findsOneWidget);
+
+    tester.view.physicalSize = const Size(640, 600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpAndSettle();
+    expect(find.byType(MenuBar), findsOneWidget);
+    expect(find.text('Thread details'), findsNothing);
+    expect(find.text('Draft from the menu'), findsOneWidget);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('GTK header commands use the live desktop shell', (
+    WidgetTester tester,
+  ) async {
+    final List<MethodCall> configurations = <MethodCall>[];
+    final TestDefaultBinaryMessenger messenger =
+        tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(desktopTitleBarChannel, (
+      MethodCall call,
+    ) async {
+      configurations.add(call);
+      return null;
+    });
+    final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+    await tester.pumpWidget(
+      AlfredApp(
+        daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+        httpClient: MockClient((http.Request _) async {
+          return http.Response(
+            '{"ok":true,"service":"alfred-daemon","protocolVersion":1}',
+            200,
+          );
+        }),
+        webSocketChannelFactory: (Uri _) => channel,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(MenuBar), findsNothing);
+    expect(
+      configurations.last.arguments,
+      containsPair('navigationEnabled', true),
+    );
+
+    Future<void> select(String command) async {
+      await messenger.handlePlatformMessage(
+        desktopTitleBarChannel.name,
+        desktopTitleBarChannel.codec.encodeMethodCall(
+          MethodCall('command', command),
+        ),
+        null,
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await select('navigation');
+    expect(
+      configurations.last.arguments,
+      containsPair('navigationLabel', 'Expand navigation'),
+    );
+    await select('settings');
+    expect(find.text('Daemon connected'), findsOneWidget);
+    await select('details');
+    expect(find.text('Thread details'), findsOneWidget);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+  testWidgets('macOS registers native Alfred, Edit, View, and Window menus', (
+    WidgetTester tester,
+  ) async {
+    final List<MethodCall> menuUpdates = <MethodCall>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.menu,
+      (MethodCall call) async {
+        menuUpdates.add(call);
+        return null;
+      },
+    );
+    final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+    await tester.pumpWidget(
+      AlfredApp(
+        daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+        webSocketChannelFactory: (Uri _) => channel,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(MenuBar), findsNothing);
+    expect(find.byType(PlatformMenuBar), findsOneWidget);
+    expect(find.byType(DesktopTitleBar), findsOneWidget);
+    final String publishedMenu = menuUpdates.last.arguments.toString();
+    for (final String label in <String>[
+      'Alfred',
+      'Settings…',
+      'Edit',
+      'View',
+      'Window',
+    ]) {
+      expect(publishedMenu, contains('label: $label'));
+    }
+    channel.sendFromServer(
+      const DaemonSnapshotMessage(
+        protocolVersion: 1,
+        seq: 0,
+        thread: ThreadSnapshot(
+          id: 'main',
+          agentName: 'Alfred',
+          status: ThreadStatus.idle,
+          messages: <ThreadMessage>[],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Connected'), findsOneWidget);
+    final int registrations = menuUpdates.length;
+    await tester.enterText(find.byType(TextField), 'Draft with native menu');
+    await tester.pumpAndSettle();
+    expect(menuUpdates, hasLength(registrations));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets('Agent appearance can be previewed from the desktop row', (
+    WidgetTester tester,
+  ) async {
+    final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+    await tester.pumpWidget(
+      AlfredApp(
+        daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+        webSocketChannelFactory: (Uri _) => channel,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final Finder agentRow = find.widgetWithText(TextButton, 'Alfred');
+    await tester.tap(agentRow, buttons: kSecondaryMouseButton);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit Agent'));
+    await tester.pumpAndSettle();
+    expect(find.text('Edit Agent'), findsOneWidget);
+    expect(
+      tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save'))
+          .onPressed,
+      isNull,
+    );
+
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Name'),
+      'Alfred Example',
+    );
+    await tester.tap(find.byTooltip('Pair right'));
+    await tester.tap(find.text('Blue'));
+    await tester.pumpAndSettle();
+    expect(find.text('Alfred Example'), findsWidgets);
+
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(agentRow, findsOneWidget);
+    expect(find.text('Alfred Example'), findsNothing);
+  });
+
+  testWidgets('Agent appearance applies only after Save is acknowledged', (
+    WidgetTester tester,
+  ) async {
+    final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+    Completer<AgentAppearance> saveResult = Completer<AgentAppearance>();
+    final List<AgentAppearance> edits = <AgentAppearance>[];
+    await tester.pumpWidget(
+      AlfredApp(
+        daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+        webSocketChannelFactory: (Uri _) => channel,
+        saveAgentAppearance: (AgentAppearance edit) {
+          edits.add(edit);
+          return saveResult.future;
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    final TextButton agentRow = tester.widget<TextButton>(
+      find.widgetWithText(TextButton, 'Alfred'),
+    );
+    TextButton? focusedButton;
+    for (int step = 0; step < 6 && focusedButton != agentRow; step++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+      focusedButton = FocusManager.instance.primaryFocus?.context
+          ?.findAncestorWidgetOfExactType<TextButton>();
+    }
+    expect(focusedButton, same(agentRow));
+    await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+    await tester.pumpAndSettle();
+    expect(find.text('Edit Agent'), findsOneWidget);
+
+    final Finder name = find.widgetWithText(TextField, 'Name');
+    final Finder save = find.widgetWithText(FilledButton, 'Save');
+    await tester.enterText(name, '   ');
+    await tester.pumpAndSettle();
+    expect(find.text('Enter an Agent name.'), findsOneWidget);
+    expect(tester.widget<FilledButton>(save).onPressed, isNull);
+
+    await tester.enterText(name, '  Alfred Example  ');
+    await tester.tap(find.byTooltip('Pair right'));
+    await tester.tap(find.text('Blue'));
+    await tester.pumpAndSettle();
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(find.text('Saving…'), findsOneWidget);
+    final AgentAppearance requested = edits.single;
+    expect(requested.name, 'Alfred Example');
+    expect(requested.avatar, AgentAvatar.pairRight);
+    expect(requested.ink, AgentInk.blue);
+    expect(find.widgetWithText(TextButton, 'Alfred'), findsOneWidget);
+
+    saveResult.completeError(StateError('Save rejected'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Could not save Agent appearance. Try again.'),
+      findsOneWidget,
+    );
+    expect(find.widgetWithText(TextButton, 'Alfred'), findsOneWidget);
+
+    saveResult = Completer<AgentAppearance>();
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    saveResult.complete(edits.last);
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(TextButton, 'Alfred Example'), findsOneWidget);
+    expect(find.byType(AgentAvatarImage), findsNWidgets(2));
+    final AgentAvatarImage rowAvatar = tester.widget<AgentAvatarImage>(
+      find.descendant(
+        of: find.widgetWithText(TextButton, 'Alfred Example'),
+        matching: find.byType(AgentAvatarImage),
+      ),
+    );
+    expect(rowAvatar.avatar, AgentAvatar.pairRight);
+    expect(rowAvatar.ink, AgentInk.blue);
+    expect(find.text('Edit Agent'), findsNothing);
+  });
+
+  testWidgets('Alfred starts in light theme even when the OS is dark', (
+    WidgetTester tester,
+  ) async {
+    final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+    tester.binding.platformDispatcher.platformBrightnessTestValue =
+        Brightness.dark;
+    addTearDown(
+      tester.binding.platformDispatcher.clearPlatformBrightnessTestValue,
+    );
+    await tester.pumpWidget(
+      AlfredApp(
+        daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+        webSocketChannelFactory: (Uri _) => channel,
+        httpClient: MockClient((http.Request _) async {
+          return http.Response(
+            '{"ok":true,"service":"alfred-daemon","protocolVersion":1}',
+            200,
+          );
+        }),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      Theme.of(tester.element(find.byType(TextField))).brightness,
+      Brightness.light,
+    );
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Use dark theme'));
+    await tester.pumpAndSettle();
+    expect(
+      Theme.of(tester.element(find.text('Daemon connected'))).brightness,
+      Brightness.dark,
+    );
+  });
+
+  testWidgets('desktop Settings preserves the live Thread and draft', (
+    WidgetTester tester,
+  ) async {
+    final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+    int connections = 0;
+    await tester.pumpWidget(
+      AlfredApp(
+        daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+        httpClient: MockClient((http.Request request) async {
+          expect(request.url.path, '/health');
+          return http.Response(
+            '{"ok":true,"service":"alfred-daemon","protocolVersion":1}',
+            200,
+          );
+        }),
+        webSocketChannelFactory: (Uri _) {
+          connections += 1;
+          return channel;
+        },
+      ),
+    );
+    await tester.pump();
+    channel.sendFromServer(
+      const DaemonSnapshotMessage(
+        protocolVersion: 1,
+        seq: 0,
+        thread: ThreadSnapshot(
+          id: 'main',
+          agentName: 'Main Agent Example',
+          status: ThreadStatus.idle,
+          messages: <ThreadMessage>[],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Settings'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'Keep this draft');
+    await tester.tap(find.byTooltip('Collapse navigation'));
+    await tester.pumpAndSettle();
+    expect(find.text('Settings'), findsNothing);
+
+    await tester.tap(find.bySemanticsLabel('Settings'));
+    await tester.pumpAndSettle();
+    expect(find.text('Daemon connected'), findsOneWidget);
+    expect(find.byType(TextField).hitTestable(), findsNothing);
+
+    await tester.tap(find.bySemanticsLabel('Main Agent Example'));
+    await tester.pumpAndSettle();
+    expect(find.text('Keep this draft'), findsOneWidget);
+    expect(find.text('Connected'), findsOneWidget);
+    expect(connections, 1);
+
+    await tester.tap(find.byTooltip('Expand navigation'));
+    await tester.pumpAndSettle();
+    expect(find.text('Settings'), findsOneWidget);
+  });
+
+  testWidgets('Thread details start closed and show the live Thread', (
+    WidgetTester tester,
+  ) async {
+    final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+    await tester.pumpWidget(
+      AlfredApp(
+        daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+        webSocketChannelFactory: (Uri _) => channel,
+      ),
+    );
+    await tester.pump();
+    channel.sendFromServer(
+      const DaemonSnapshotMessage(
+        protocolVersion: 1,
+        seq: 0,
+        thread: ThreadSnapshot(
+          id: 'main',
+          agentName: 'Alfred',
+          status: ThreadStatus.idle,
+          messages: <ThreadMessage>[],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Thread details'), findsNothing);
+    await tester.tap(find.byTooltip('Show Thread details'));
+    await tester.pumpAndSettle();
+    expect(find.text('Thread details'), findsOneWidget);
+    expect(find.text('main'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Collapse navigation'));
+    await tester.pumpAndSettle();
+    expect(find.text('Thread details'), findsOneWidget);
+    await tester.tap(find.byTooltip('Hide Thread details'));
+    await tester.pumpAndSettle();
+    expect(find.text('Thread details'), findsNothing);
+  });
+
   test('deriveWebSocketUri maps http/https base URIs to /ws', () {
     expect(
       deriveWebSocketUri(Uri.parse('http://127.0.0.1:4040')),
@@ -876,6 +1311,10 @@ void main() {
   testWidgets('navigates to HealthCheckScreen from ThreadScreen AppBar', (
     WidgetTester tester,
   ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     late _FakeWebSocketChannel fakeChannel;
     final MockClient httpClient = MockClient((http.Request request) async {
       expect(request.url.path, '/health');
