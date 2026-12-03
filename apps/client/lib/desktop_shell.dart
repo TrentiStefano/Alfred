@@ -18,6 +18,7 @@ class DesktopShell extends StatefulWidget {
     required this.toggleTheme,
     required this.thread,
     required this.settings,
+    this.onProfile,
   });
 
   final AgentAppearance agent;
@@ -29,6 +30,7 @@ class DesktopShell extends StatefulWidget {
   final VoidCallback? toggleTheme;
   final Widget thread;
   final Widget settings;
+  final VoidCallback? onProfile;
 
   @override
   State<DesktopShell> createState() => _DesktopShellState();
@@ -140,12 +142,29 @@ class _DesktopShellState extends State<DesktopShell> {
                     const Divider(height: 1),
                     Padding(
                       padding: const EdgeInsets.all(8),
-                      child: _NavigationButton(
-                        label: 'Settings',
-                        icon: const Icon(PhosphorIconsLight.gear, size: 20),
-                        collapsed: _collapsed,
-                        selected: _settingsSelected,
-                        onPressed: () => _selectSettings(true),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          _NavigationButton(
+                            label: 'Settings',
+                            icon: const Icon(PhosphorIconsLight.gear, size: 20),
+                            collapsed: _collapsed,
+                            selected: _settingsSelected,
+                            onPressed: () => _selectSettings(true),
+                          ),
+                          if (widget.onProfile
+                              case final VoidCallback onProfile)
+                            _NavigationButton(
+                              label: 'Profile',
+                              icon: const Icon(
+                                Icons.account_circle_outlined,
+                                size: 20,
+                              ),
+                              collapsed: _collapsed,
+                              selected: false,
+                              onPressed: onProfile,
+                            ),
+                        ],
                       ),
                     ),
                   ],

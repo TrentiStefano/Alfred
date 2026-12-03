@@ -12,6 +12,7 @@ import {
 import {
   createPiDurableAgentRuntime,
   installSignalShutdown,
+  openProfiles,
   startDaemonServer,
   type AgentRuntime,
 } from "./index.ts";
@@ -277,7 +278,29 @@ const agentRuntime: AgentRuntime = {
     : {}),
 };
 
-const server = await startDaemonServer({ host, port, agentRuntime });
+const store =
+  process.env.ALFRED_E2E_SIGN_IN === "true" ? openProfiles(`${sqlitePath}.profiles`) : undefined;
+if (store !== undefined) await store.bootstrap("fixture-owner", "synthetic-password");
+const server = await startDaemonServer({
+  host,
+  port,
+  agentRuntime,
+  ...(store === undefined
+    ? {}
+    : {
+        profiles: {
+          store,
+          runtimeFor: (profileId) =>
+            profileId === "owner"
+              ? Promise.resolve(agentRuntime)
+              : Promise.reject(new Error("The streaming fixture supports the Owner only.")),
+          close: () => {
+            store.close();
+            return Promise.resolve();
+          },
+        },
+      }),
+});
 emitEvent({ event: "listening", host, port: server.port });
 
 installSignalShutdown({

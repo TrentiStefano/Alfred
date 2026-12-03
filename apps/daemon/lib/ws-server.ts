@@ -14,6 +14,7 @@ import {
   type DaemonMessage,
 } from "@alfred/protocol";
 import { AgentRuntimeError, type AgentRuntime, type ThreadDeltaEvent } from "./agent-runtime.ts";
+import type { ProfileAccess } from "./profiles.ts";
 
 interface ConnectionState {
   socket: WebSocket;
@@ -22,6 +23,8 @@ interface ConnectionState {
   pendingSubmitDeltas: ThreadDeltaEvent[];
   unsubscribe: (() => void) | undefined;
   queue: Promise<void>;
+  runtime: AgentRuntime;
+  sessionToken: string;
 }
 
 function rawDataToUtf8(data: RawData): string {
@@ -52,11 +55,32 @@ function parseJsonClientMessage(raw: string): ClientMessage {
 export function attachWebSocketServer(
   server: Server,
   runtime: AgentRuntime,
+  profiles?: ProfileAccess,
 ): { close(): Promise<void> } {
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
   const connections = new Set<ConnectionState>();
 
+  function authorized(conn: ConnectionState): boolean {
+    if (conn.socket.readyState !== WebSocket.OPEN) return false;
+    if (profiles === undefined) return true;
+    const account = profiles.store.authenticate(conn.sessionToken);
+    if (account !== undefined && account.temporary === 0) return true;
+    conn.socket.close(4001, "session_required");
+    return false;
+  }
+
+  const checkSessions =
+    profiles === undefined
+      ? undefined
+      : setInterval(() => {
+          for (const conn of connections) {
+            if (conn.handshaked) authorized(conn);
+          }
+        }, 1000);
+  checkSessions?.unref();
+
   function sendDelta(conn: ConnectionState, delta: ThreadDeltaEvent): void {
+    if (!authorized(conn)) return;
     sendMessage(
       conn.socket,
       createDeltaMessage({
@@ -81,13 +105,12 @@ export function attachWebSocketServer(
     let message: ClientMessage;
     try {
       message = parseJsonClientMessage(raw);
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : "Invalid WebSocket payload.";
+    } catch {
       sendMessage(
         conn.socket,
         createErrorMessage({
           code: "invalid_message",
-          message: detail,
+          message: "Invalid WebSocket payload.",
         }),
       );
       return;
@@ -119,11 +142,18 @@ export function attachWebSocketServer(
         return;
       }
 
+      conn.sessionToken = message.sessionToken ?? "";
+      if (!authorized(conn)) return;
       conn.handshaked = true;
+      const account = profiles?.store.authenticate(conn.sessionToken);
+      if (profiles !== undefined && account !== undefined) {
+        conn.runtime = await profiles.runtimeFor(account.id);
+        if (!authorized(conn)) return;
+      }
       const bufferedDuringSubscribe: ThreadDeltaEvent[] = [];
       let subscribed = false;
       let snapshotSeq = 0;
-      const subscription = await runtime.subscribeThread(DEFAULT_MAIN_THREAD_ID, (delta) => {
+      const subscription = await conn.runtime.subscribeThread(DEFAULT_MAIN_THREAD_ID, (delta) => {
         if (!subscribed) {
           bufferedDuringSubscribe.push(delta);
           return;
@@ -138,7 +168,7 @@ export function attachWebSocketServer(
         sendDelta(conn, delta);
       });
 
-      if (conn.socket.readyState !== WebSocket.OPEN) {
+      if (!authorized(conn)) {
         subscription.unsubscribe();
         return;
       }
@@ -161,6 +191,7 @@ export function attachWebSocketServer(
       return;
     }
 
+    if (!authorized(conn)) return;
     if (message.type === "hello") {
       sendMessage(
         conn.socket,
@@ -174,11 +205,12 @@ export function attachWebSocketServer(
 
     conn.submittingCount += 1;
     try {
-      const result = await runtime.submit({
+      const result = await conn.runtime.submit({
         threadId: message.threadId,
         requestId: message.requestId,
         text: message.text,
       });
+      if (!authorized(conn)) return;
       sendMessage(
         conn.socket,
         createAckMessage({
@@ -189,6 +221,7 @@ export function attachWebSocketServer(
         }),
       );
     } catch (error) {
+      if (!authorized(conn)) return;
       if (error instanceof AgentRuntimeError) {
         sendMessage(
           conn.socket,
@@ -224,12 +257,18 @@ export function attachWebSocketServer(
       pendingSubmitDeltas: [],
       unsubscribe: undefined,
       queue: Promise.resolve(),
+      runtime,
+      sessionToken: "",
     };
     connections.add(conn);
 
     socket.on("message", (data: RawData) => {
       const raw = rawDataToUtf8(data);
-      conn.queue = conn.queue.then(() => handleClientMessage(conn, raw));
+      conn.queue = conn.queue
+        .then(() => handleClientMessage(conn, raw))
+        .catch(() => {
+          socket.close(1011, "runtime_unavailable");
+        });
     });
 
     socket.on("close", () => {
@@ -253,6 +292,7 @@ export function attachWebSocketServer(
 
   return {
     close: async () => {
+      clearInterval(checkSessions);
       for (const client of wss.clients) {
         if (client.readyState === WebSocket.OPEN || client.readyState === WebSocket.CONNECTING) {
           client.close(1001, "server_shutdown");

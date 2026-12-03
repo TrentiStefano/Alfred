@@ -3,11 +3,14 @@ import type { AddressInfo } from "node:net";
 import { createHealthResponse } from "@alfred/protocol";
 import { createStubAgentRuntime, type AgentRuntime } from "./agent-runtime.ts";
 import { attachWebSocketServer } from "./ws-server.ts";
+import { profileHttp } from "./profile-http.ts";
+import type { ProfileAccess } from "./profiles.ts";
 
 export interface DaemonServerOptions {
   host?: string;
   port?: number;
   agentRuntime?: AgentRuntime;
+  profiles?: ProfileAccess;
 }
 
 export interface DaemonServer {
@@ -17,12 +20,14 @@ export interface DaemonServer {
 
 const CORS_HEADERS = {
   "access-control-allow-origin": "*",
-  "access-control-allow-methods": "GET, OPTIONS",
+  "access-control-allow-methods": "GET, POST, OPTIONS",
+  "access-control-allow-headers": "authorization, content-type",
 } as const;
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.writeHead(status, {
     ...CORS_HEADERS,
+    "cache-control": "no-store",
     "content-type": "application/json; charset=utf-8",
   });
   res.end(JSON.stringify(payload));
@@ -51,8 +56,20 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   const host = options.host ?? "127.0.0.1";
   const port = options.port ?? 0;
   const runtime = options.agentRuntime ?? createStubAgentRuntime();
-  const server = createServer(handleRequest);
-  const wsServer = attachWebSocketServer(server, runtime);
+  const auth = options.profiles === undefined ? undefined : profileHttp(options.profiles.store);
+  const server = createServer((req, res) => {
+    const path = (req.url ?? "/").split("?")[0] ?? "/";
+    if (auth === undefined || !path.startsWith("/auth/") || req.method === "OPTIONS") {
+      handleRequest(req, res);
+      return;
+    }
+    void auth(req, path, (status, payload) => {
+      sendJson(res, status, payload);
+    }).catch(() => {
+      if (!res.headersSent) sendJson(res, 500, { error: "request_failed" });
+    });
+  });
+  const wsServer = attachWebSocketServer(server, runtime, options.profiles);
 
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
@@ -78,6 +95,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         });
       });
       await runtime.close?.();
+      await options.profiles?.close();
     },
   };
 }

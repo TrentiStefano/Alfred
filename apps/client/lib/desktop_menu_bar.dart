@@ -1,12 +1,22 @@
 import 'dart:async';
 import 'dart:ui' show AppExitType;
 
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, kIsWeb, listEquals;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:phosphor_icons/phosphor_icons.dart';
 
 import 'desktop_title_bar.dart';
+
+TargetPlatform? get desktopMenuPlatform => kIsWeb
+    ? null
+    : switch (defaultTargetPlatform) {
+        TargetPlatform.linux ||
+        TargetPlatform.macOS ||
+        TargetPlatform.windows => defaultTargetPlatform,
+        _ => null,
+      };
 
 class DesktopMenuCommand {
   const DesktopMenuCommand(this.id, this.label, this.icon, this.onSelected);
@@ -38,7 +48,7 @@ class DesktopMenuBar extends StatefulWidget {
   final TargetPlatform platform;
   final bool navigationCollapsed;
   final VoidCallback? toggleNavigation;
-  final VoidCallback openSettings;
+  final VoidCallback? openSettings;
   final List<DesktopMenuCommand> agentCommands;
   final List<DesktopMenuCommand> viewCommands;
   final Widget child;
@@ -84,7 +94,7 @@ class _DesktopMenuBarState extends State<DesktopMenuBar> {
         widget.platform == TargetPlatform.linux) {
       final Object? command = call.arguments;
       if (command == 'settings') {
-        widget.openSettings();
+        widget.openSettings?.call();
       } else {
         for (final DesktopMenuCommand item in <DesktopMenuCommand>[
           ...widget.agentCommands,
@@ -141,7 +151,8 @@ class _DesktopMenuBarState extends State<DesktopMenuBar> {
     _configureHost(colors.brightness);
     return CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
-        settingsShortcut: widget.openSettings,
+        if (widget.openSettings case final VoidCallback openSettings)
+          settingsShortcut: openSettings,
       },
       child: widget.platform == TargetPlatform.linux
           ? widget.child
@@ -296,7 +307,9 @@ class _DesktopMenuBarState extends State<DesktopMenuBar> {
               LogicalKeyboardKey.comma,
               meta: true,
             ),
-            onSelected: () => widget.openSettings(),
+            onSelected: widget.openSettings == null
+                ? null
+                : () => widget.openSettings?.call(),
           ),
           PlatformMenuItemGroup(
             members: _nativeCommands(() => widget.agentCommands),

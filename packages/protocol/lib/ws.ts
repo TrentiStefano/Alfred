@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { PROTOCOL_VERSION } from "./version.ts";
+import { ProfileSessionTokenSchema } from "./profile.ts";
 
 export const DEFAULT_MAIN_THREAD_ID = "main";
 export const DEFAULT_MAIN_AGENT_NAME = "Alfred";
@@ -34,6 +35,7 @@ export const HelloMessageSchema = z.strictObject({
   type: z.literal("hello"),
   protocolVersion: z.number().int().positive(),
   client: HelloClientInfoSchema.exactOptional(),
+  sessionToken: ProfileSessionTokenSchema.exactOptional(),
 });
 export type HelloMessage = z.infer<typeof HelloMessageSchema>;
 

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import type { Browser, Page } from "playwright";
+import type { Browser, Locator, Page } from "playwright";
 import { WebSocket } from "ws";
 import {
   DEFAULT_MAIN_THREAD_ID,
+  ProfileSessionSchema,
   createHelloMessage,
   createSubmitMessage,
   parseDaemonMessage,
@@ -49,14 +50,24 @@ function ownerMessageCount(page: Page): Promise<number> {
     .count();
 }
 
+async function enterFlutterText(editor: Locator, text: string): Promise<void> {
+  // Flutter can transfer focus from the semantics editor on the first keyboard event.
+  await editor.press("End");
+  await editor.pressSequentially(text, { delay: 75 });
+  if ((await editor.inputValue()) !== text) {
+    await editor.press("ControlOrMeta+a");
+    await editor.pressSequentially(text, { delay: 75 });
+  }
+  assert.ok((await editor.inputValue()) === text, "Flutter did not accept the test input");
+}
+
 async function submitPromptInUi(page: Page, prompt: string): Promise<void> {
   const textbox = page.getByRole("textbox").filter({ visible: true }).first();
   await textbox.waitFor({ state: "visible", timeout: 15_000 });
   await textbox.click();
-  await textbox.fill(prompt);
+  await enterFlutterText(page.locator("textarea:focus, input:focus"), prompt);
   const sendButton = page.getByRole("button", { name: "Send" });
-  await sendButton.waitFor({ state: "visible", timeout: 10_000 });
-  await sendButton.click();
+  await sendButton.click({ timeout: 10_000 });
 }
 
 async function replayRequestOverWs(
@@ -101,7 +112,13 @@ async function replayRequestOverWs(
       ws.once("error", reject);
     });
 
-    ws.send(JSON.stringify(createHelloMessage()));
+    const signIn = await fetch(`http://127.0.0.1:${String(port)}/auth/sign-in`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "fixture-owner", password: "synthetic-password" }),
+    });
+    const session = ProfileSessionSchema.parse(await signIn.json());
+    ws.send(JSON.stringify({ ...createHelloMessage(), sessionToken: session.token }));
     const snapMsg = await nextMessage();
     assert.equal(snapMsg.type, "snapshot");
     const snapshot: SnapshotMessage = snapMsg;
@@ -163,6 +180,7 @@ async function runViewportScenario(
 
   try {
     daemon1 = await spawnE2eDaemon({
+      ALFRED_E2E_SIGN_IN: "true",
       ALFRED_E2E_SQLITE_PATH: sqlitePath,
       ALFRED_E2E_MODE: "controlled",
       ALFRED_E2E_RETRY_ENABLED: "true",
@@ -174,6 +192,18 @@ async function runViewportScenario(
       `http://127.0.0.1:${String(daemonPort)}`,
     )}`;
     await page.goto(appUrl, { waitUntil: "domcontentloaded" });
+    const username = page.getByRole("textbox").filter({ visible: true }).first();
+    await username.waitFor({ state: "visible", timeout: 25_000 });
+    await username.click();
+    await enterFlutterText(page.locator("input:focus"), "fixture-owner");
+    await page.keyboard.press("Tab");
+    await enterFlutterText(page.locator('input[type="password"]:focus'), "synthetic-password");
+    const signedIn = page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/auth/sign-in") && response.request().method() === "POST",
+    );
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    assert.equal((await signedIn).status(), 200);
 
     // 1. Handshake (hello -> snapshot) shows Connected.
     await statusLocator(page, "Connected").waitFor({ state: "visible", timeout: 25_000 });
@@ -184,7 +214,10 @@ async function runViewportScenario(
 
     // 2. Prompt 1: observe live incremental streaming (Streaming -> Connected).
     await submitPromptInUi(page, "Hello Alfred");
-    await daemon1.waitForEvent((ev) => ev.event === "stream_started" && ev.callCount === 1);
+    const firstPrompt = await daemon1.waitForEvent(
+      (ev) => ev.event === "stream_started" && ev.callCount === 1,
+    );
+    assert.equal(firstPrompt.prompt, "Hello Alfred");
 
     daemon1.sendCommand({ cmd: "push_chunk", text: "Live chunk 1 " });
     await statusLocator(page, "Streaming").waitFor({ state: "visible", timeout: 10_000 });
@@ -202,10 +235,9 @@ async function runViewportScenario(
     await page
       .getByText("Alfred (complete): Live chunk 1 and chunk 2.", { exact: true })
       .waitFor({ state: "visible", timeout: 10_000 });
-    assert.equal(
-      await page.getByText("Owner (complete): Hello Alfred", { exact: true }).count(),
-      1,
-    );
+    const firstOwnerTurn = page.getByText("Owner (complete): Hello Alfred", { exact: true });
+    await firstOwnerTurn.waitFor({ state: "visible", timeout: 5000 });
+    assert.equal(await firstOwnerTurn.count(), 1);
     process.stdout.write(
       `  ✔ [${profile.name}] live incremental streaming Streaming -> Connected\n`,
     );
@@ -226,6 +258,7 @@ async function runViewportScenario(
     process.stdout.write(`  ✔ [${profile.name}] SIGKILL mid-reply -> Reconnecting observed\n`);
 
     daemon2 = await spawnE2eDaemon({
+      ALFRED_E2E_SIGN_IN: "true",
       ALFRED_DAEMON_PORT: String(daemonPort),
       ALFRED_E2E_SQLITE_PATH: sqlitePath,
       ALFRED_E2E_MODE: "auto",

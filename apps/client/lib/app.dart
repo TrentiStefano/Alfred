@@ -3,6 +3,8 @@ import 'package:material_ui/material_ui.dart';
 
 import 'agent_appearance.dart';
 import 'alfred_theme.dart';
+import 'profile_client.dart';
+import 'profile_screen.dart';
 import 'thread_screen.dart';
 import 'ws_client.dart';
 
@@ -18,6 +20,7 @@ class AlfredApp extends StatefulWidget {
     this.reconnectDelay,
     this.maxReconnectAttempts = 5,
     this.saveAgentAppearance,
+    this.profileStorage,
   });
 
   final Uri daemonBaseUri;
@@ -27,6 +30,7 @@ class AlfredApp extends StatefulWidget {
   final ReconnectDelayBuilder? reconnectDelay;
   final int maxReconnectAttempts;
   final SaveAgentAppearance? saveAgentAppearance;
+  final ProfileSessionStorage? profileStorage;
 
   @override
   State<AlfredApp> createState() => _AlfredAppState();
@@ -37,26 +41,42 @@ class _AlfredAppState extends State<AlfredApp> {
 
   @override
   Widget build(BuildContext context) {
+    Widget thread(
+      ProfileSession? session,
+      VoidCallback? profile,
+      VoidCallback? expired,
+    ) => ThreadScreen(
+      key: ObjectKey(session),
+      daemonBaseUri: widget.daemonBaseUri,
+      httpClient: widget.httpClient,
+      webSocketChannelFactory: widget.webSocketChannelFactory,
+      requestIdGenerator: widget.requestIdGenerator,
+      reconnectDelay: widget.reconnectDelay,
+      maxReconnectAttempts: widget.maxReconnectAttempts,
+      saveAgentAppearance: widget.saveAgentAppearance,
+      toggleTheme: () => setState(() {
+        _themeMode = _themeMode == ThemeMode.light
+            ? ThemeMode.dark
+            : ThemeMode.light;
+      }),
+      sessionToken: session?.token,
+      onProfile: profile,
+      onSessionExpired: expired,
+    );
     return MaterialApp(
       title: 'Alfred',
       debugShowCheckedModeBanner: false,
       theme: alfredTheme(Brightness.light),
       darkTheme: alfredTheme(Brightness.dark),
       themeMode: _themeMode,
-      home: ThreadScreen(
-        daemonBaseUri: widget.daemonBaseUri,
-        httpClient: widget.httpClient,
-        webSocketChannelFactory: widget.webSocketChannelFactory,
-        requestIdGenerator: widget.requestIdGenerator,
-        reconnectDelay: widget.reconnectDelay,
-        maxReconnectAttempts: widget.maxReconnectAttempts,
-        saveAgentAppearance: widget.saveAgentAppearance,
-        toggleTheme: () => setState(() {
-          _themeMode = _themeMode == ThemeMode.light
-              ? ThemeMode.dark
-              : ThemeMode.light;
-        }),
-      ),
+      home: widget.profileStorage == null
+          ? thread(null, null, null)
+          : ProfileScreen(
+              daemonBaseUri: widget.daemonBaseUri,
+              storage: widget.profileStorage!,
+              httpClient: widget.httpClient,
+              threadBuilder: thread,
+            ),
     );
   }
 }

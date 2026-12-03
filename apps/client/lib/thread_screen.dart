@@ -1,12 +1,12 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 import 'package:phosphor_icons/phosphor_icons.dart';
 
 import 'agent_appearance.dart';
 import 'agent_editor.dart';
+import 'desktop_menu_bar.dart';
 import 'desktop_shell.dart';
 import 'health_screen.dart';
 import 'ws_client.dart';
@@ -24,6 +24,9 @@ class ThreadScreen extends StatefulWidget {
     this.maxReconnectAttempts = 5,
     this.saveAgentAppearance,
     this.toggleTheme,
+    this.sessionToken,
+    this.onSessionExpired,
+    this.onProfile,
   });
 
   final Uri daemonBaseUri;
@@ -34,6 +37,9 @@ class ThreadScreen extends StatefulWidget {
   final int maxReconnectAttempts;
   final SaveAgentAppearance? saveAgentAppearance;
   final VoidCallback? toggleTheme;
+  final String? sessionToken;
+  final VoidCallback? onSessionExpired;
+  final VoidCallback? onProfile;
 
   @override
   State<ThreadScreen> createState() => _ThreadScreenState();
@@ -55,6 +61,8 @@ class _ThreadScreenState extends State<ThreadScreen> {
       requestIdGenerator: widget.requestIdGenerator,
       reconnectDelay: widget.reconnectDelay,
       maxReconnectAttempts: widget.maxReconnectAttempts,
+      sessionToken: widget.sessionToken,
+      onSessionExpired: widget.onSessionExpired,
     );
     _composerController.addListener(_onDraftChanged);
     _client.connect();
@@ -131,23 +139,33 @@ class _ThreadScreenState extends State<ThreadScreen> {
             status == ThreadConnectionStatus.error;
 
         final bool wide = MediaQuery.sizeOf(context).width >= 720;
-        final TargetPlatform? menuPlatform = kIsWeb
-            ? null
-            : switch (defaultTargetPlatform) {
-                TargetPlatform.linux ||
-                TargetPlatform.macOS ||
-                TargetPlatform.windows => defaultTargetPlatform,
-                _ => null,
-              };
+        final TargetPlatform? menuPlatform = desktopMenuPlatform;
         final Widget threadView = Scaffold(
           appBar: AppBar(
-            title: Text(agentName, overflow: TextOverflow.ellipsis),
+            title: wide
+                ? Text(agentName, overflow: TextOverflow.ellipsis)
+                : Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Text(agentName, overflow: TextOverflow.ellipsis),
+                      ),
+                      _StatusChip(status: status),
+                    ],
+                  ),
+            leading: !wide && widget.onProfile != null
+                ? IconButton(
+                    icon: const Icon(Icons.account_circle_outlined),
+                    tooltip: 'Profile',
+                    onPressed: widget.onProfile,
+                  )
+                : null,
             actions: <Widget>[
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                child: _StatusChip(status: status),
-              ),
-              if (canReconnect)
+              if (wide)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: _StatusChip(status: status),
+                ),
+              if (canReconnect && wide)
                 Padding(
                   padding: const EdgeInsets.only(right: 4),
                   child: OutlinedButton(
@@ -163,6 +181,12 @@ class _ThreadScreenState extends State<ThreadScreen> {
                       : 'Show Thread details',
                   isSelected: _showDetails,
                   onPressed: _toggleDetails,
+                )
+              else if (canReconnect)
+                IconButton(
+                  icon: const Icon(Icons.refresh),
+                  tooltip: 'Reconnect',
+                  onPressed: _client.connect,
                 )
               else
                 IconButton(
@@ -216,6 +240,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
           detailsVisible: _showDetails,
           toggleThreadDetails: _toggleDetails,
           toggleTheme: widget.toggleTheme,
+          onProfile: widget.onProfile,
           thread: threadView,
           settings: HealthCheckScreen(
             daemonBaseUri: widget.daemonBaseUri,

@@ -1,4 +1,12 @@
 // Public entry point of @alfred/protocol: pure schemas and types, zero I/O.
+export {
+  ProfileCredentialsSchema,
+  ProfilePasswordSchema,
+  ProfileSchema,
+  ProfileSessionSchema,
+  ProfileSessionTokenSchema,
+  type Profile,
+} from "./lib/profile.ts";
 export { PROTOCOL_VERSION, isSupportedProtocolVersion } from "./lib/version.ts";
 export {
   DAEMON_SERVICE_NAME,

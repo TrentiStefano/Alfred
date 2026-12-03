@@ -39,6 +39,7 @@ dependencies:
   web_socket_channel: ^3.0.3
   flutter_svg: ^2.5.1
   phosphor_icons: ^3.0.1
+  flutter_secure_storage: ^11.2.0
 
 dev_dependencies:
   flutter_test:

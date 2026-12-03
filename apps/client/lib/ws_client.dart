@@ -67,11 +67,15 @@ class AlfredWsClient extends ChangeNotifier {
     String Function()? requestIdGenerator,
     ReconnectDelayBuilder? reconnectDelay,
     this.maxReconnectAttempts = 5,
+    this.sessionToken,
+    this.onSessionExpired,
   }) : _channelFactory = channelFactory ?? WebSocketChannel.connect,
        _requestIdGenerator = requestIdGenerator ?? _defaultRequestIdGenerator,
        _reconnectDelay = reconnectDelay ?? _defaultReconnectDelay;
 
   final Uri daemonBaseUri;
+  final String? sessionToken;
+  final VoidCallback? onSessionExpired;
   final WebSocketChannelFactory _channelFactory;
   final String Function() _requestIdGenerator;
   final ReconnectDelayBuilder _reconnectDelay;
@@ -159,9 +163,10 @@ class AlfredWsClient extends ChangeNotifier {
       if (_disposed || _channel != channel) {
         return;
       }
-      const ClientHelloMessage hello = ClientHelloMessage(
+      final ClientHelloMessage hello = ClientHelloMessage(
         protocolVersion: kExpectedProtocolVersion,
-        client: HelloClientInfo(
+        sessionToken: sessionToken,
+        client: const HelloClientInfo(
           name: 'alfred-client',
           version: '1.0.0',
           platform: 'flutter',
@@ -471,6 +476,10 @@ class AlfredWsClient extends ChangeNotifier {
   }
 
   void _handleStreamDone(WebSocketChannel channel) {
+    if (!_disposed && _channel == channel && channel.closeCode == 4001) {
+      _allowAutoReconnect = false;
+      onSessionExpired?.call();
+    }
     _onChannelLost(channel);
   }
 
