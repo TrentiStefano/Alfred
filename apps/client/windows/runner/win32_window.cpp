@@ -22,6 +22,9 @@ namespace {
 
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
 
+// DWMWA_CAPTION_COLOR is absent from Windows SDKs older than 10.0.22000.
+constexpr DWORD kDwmCaptionColor = 35;
+
 // Logical dimensions shared with desktop_title_bar.dart.
 constexpr int kTitleBarHeight = 40;
 constexpr int kTitleBarCommandsWidth = 184;
@@ -362,6 +365,6 @@ void Win32Window::SetDarkTitleBar(bool dark) {
   DwmSetWindowAttribute(window_handle_, DWMWA_USE_IMMERSIVE_DARK_MODE,
                         &enable_dark_mode, sizeof(enable_dark_mode));
   const COLORREF background = dark ? RGB(28, 36, 50) : RGB(230, 233, 240);
-  DwmSetWindowAttribute(window_handle_, DWMWA_CAPTION_COLOR, &background,
+  DwmSetWindowAttribute(window_handle_, kDwmCaptionColor, &background,
                         sizeof(background));
 }
