@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import type { Browser, Page } from "playwright";
+import type { Browser, Locator, Page } from "playwright";
 import { WebSocket } from "ws";
 import {
   DEFAULT_MAIN_THREAD_ID,
@@ -50,19 +50,22 @@ function ownerMessageCount(page: Page): Promise<number> {
     .count();
 }
 
+async function enterFlutterText(editor: Locator, text: string): Promise<void> {
+  // Flutter can transfer focus from the semantics editor on the first keyboard event.
+  await editor.press("End");
+  await editor.pressSequentially(text, { delay: 75 });
+  if ((await editor.inputValue()) !== text) {
+    await editor.press("ControlOrMeta+a");
+    await editor.pressSequentially(text, { delay: 75 });
+  }
+  assert.ok((await editor.inputValue()) === text, "Flutter did not accept the test input");
+}
+
 async function submitPromptInUi(page: Page, prompt: string): Promise<void> {
   const textbox = page.getByRole("textbox").filter({ visible: true }).first();
   await textbox.waitFor({ state: "visible", timeout: 15_000 });
   await textbox.click();
-  const editor = page.locator("textarea:focus, input:focus");
-  // Flutter can transfer focus from the semantics editor on the first keyboard event.
-  await editor.press("End");
-  await editor.pressSequentially(prompt, { delay: 75 });
-  if ((await editor.inputValue()) !== prompt) {
-    await editor.press("ControlOrMeta+a");
-    await editor.pressSequentially(prompt, { delay: 75 });
-  }
-  assert.equal(await editor.inputValue(), prompt);
+  await enterFlutterText(page.locator("textarea:focus, input:focus"), prompt);
   const sendButton = page.getByRole("button", { name: "Send" });
   await sendButton.click({ timeout: 10_000 });
 }
@@ -189,12 +192,12 @@ async function runViewportScenario(
       `http://127.0.0.1:${String(daemonPort)}`,
     )}`;
     await page.goto(appUrl, { waitUntil: "domcontentloaded" });
-    const username = page.getByRole("textbox").first();
+    const username = page.getByRole("textbox").filter({ visible: true }).first();
     await username.waitFor({ state: "visible", timeout: 25_000 });
     await username.click();
-    await page.locator("input:focus").fill("fixture-owner");
+    await enterFlutterText(page.locator("input:focus"), "fixture-owner");
     await page.keyboard.press("Tab");
-    await page.locator('input[type="password"]:focus').fill("synthetic-password");
+    await enterFlutterText(page.locator('input[type="password"]:focus'), "synthetic-password");
     const signedIn = page.waitForResponse(
       (response) =>
         response.url().endsWith("/auth/sign-in") && response.request().method() === "POST",
