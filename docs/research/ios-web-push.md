@@ -27,6 +27,7 @@ Research for issue #3. Checked against primary sources as of November 2026 (late
   - `Topic` is an optional coalescing key of up to 32 base64url characters.
 
   ([Apple](https://developer.apple.com/documentation/usernotifications/sending-web-push-notifications-in-web-apps-and-browsers))
+
 - **Status codes:**
   - `201` means success.
   - `403` means an authentication error.
@@ -35,6 +36,7 @@ Research for issue #3. Checked against primary sources as of November 2026 (late
   - `429` means too many requests to the same device.
 
   Errors include a JSON `reason` ([Apple](https://developer.apple.com/documentation/usernotifications/sending-web-push-notifications-in-web-apps-and-browsers)). RFC 8030 signals an expired subscription with `404` ([RFC 8030 §7.3](https://www.rfc-editor.org/rfc/rfc8030#section-7.3)), while Apple documents `410` for an expired token and `404` for an invalid path. The server should therefore delete the subscription and stop sending on either `404` or `410`.
+
 - **Expiry and renewal:** iOS supports `PushSubscription.expirationTime`, but it does **not** support the `pushsubscriptionchange` event ([MDN BCD: PushSubscription](https://github.com/mdn/browser-compat-data/blob/main/api/PushSubscription.json), [MDN BCD: ServiceWorkerGlobalScope](https://github.com/mdn/browser-compat-data/blob/main/api/ServiceWorkerGlobalScope.json)). The server cannot learn about a rotated subscription from the device in the background. It has to treat `410` as the signal, and the app should call `getSubscription()` on every launch and re-register with the server if the subscription changed.
 
 ## 4. Tailscale Serve `*.ts.net` origin

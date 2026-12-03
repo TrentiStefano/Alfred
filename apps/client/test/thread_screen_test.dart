@@ -467,6 +467,21 @@ void main() {
     );
   });
 
+  testWidgets('Windows sign-in retains the integrated title bar', (
+    WidgetTester tester,
+  ) async {
+    await tester.pumpWidget(
+      AlfredApp(
+        daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+        profileStorage: _MemorySessionStorage(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Sign in to Alfred'), findsOneWidget);
+    expect(find.byType(DesktopTitleBar), findsOneWidget);
+    expect(find.byTooltip('Close'), findsOneWidget);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
   testWidgets(
     'restores a Profile and clears its Thread when switching or signing out on iPhone',
     (WidgetTester tester) async {

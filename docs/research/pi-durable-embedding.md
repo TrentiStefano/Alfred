@@ -7,19 +7,19 @@ Research for [issue #2](https://github.com/TrentiStefano/Alfred/issues/2). Snaps
 
 All primary. Monorepo: [earendil-works/pi](https://github.com/earendil-works/pi) (MIT).
 
-| Short name | Source |
-|---|---|
-| **DUR** | [`packages/durable/README.md`](https://github.com/earendil-works/pi/blob/main/packages/durable/README.md) (also shipped in the npm tarball of `@earendil-works/pi-durable@1.6.0`) |
-| **DUR-CL** | [`packages/durable/CHANGELOG.md`](https://github.com/earendil-works/pi/blob/main/packages/durable/CHANGELOG.md) |
-| **DUR-TYPES** | `@earendil-works/pi-durable@1.6.0`, `dist/harness/types.d.ts` (`HarnessOptions`) |
-| **DUR-SPEC** | [`packages/durable/docs/spec.md`](https://github.com/earendil-works/pi/blob/main/packages/durable/docs/spec.md) (normative spec, linked from DUR) |
-| **AI** | [`packages/ai/README.md`](https://github.com/earendil-works/pi/blob/main/packages/ai/README.md) |
-| **MCP** | [`packages/mcp/README.md`](https://github.com/earendil-works/pi/blob/main/packages/mcp/README.md) |
-| **ENV** | [`packages/env/README.md`](https://github.com/earendil-works/pi/blob/main/packages/env/README.md) |
-| **SDK** | [`packages/coding-agent/docs/sdk.md`](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/sdk.md) |
-| **MR** | [`packages/coding-agent/src/core/model-runtime.ts`](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/model-runtime.ts) (and its `dist/core/model-runtime.d.ts`) |
-| **CFG** | [`packages/coding-agent/docs/configuration.md`](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/configuration.md), [`providers.md`](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/providers.md), [`mcp.md`](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md) |
-| **NPM** | `npm view @earendil-works/pi-durable time` / `dependencies` (registry metadata) |
+| Short name    | Source                                                                                                                                                                                                                                                                                                                                              |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **DUR**       | [`packages/durable/README.md`](https://github.com/earendil-works/pi/blob/main/packages/durable/README.md) (also shipped in the npm tarball of `@earendil-works/pi-durable@1.6.0`)                                                                                                                                                                   |
+| **DUR-CL**    | [`packages/durable/CHANGELOG.md`](https://github.com/earendil-works/pi/blob/main/packages/durable/CHANGELOG.md)                                                                                                                                                                                                                                     |
+| **DUR-TYPES** | `@earendil-works/pi-durable@1.6.0`, `dist/harness/types.d.ts` (`HarnessOptions`)                                                                                                                                                                                                                                                                    |
+| **DUR-SPEC**  | [`packages/durable/docs/spec.md`](https://github.com/earendil-works/pi/blob/main/packages/durable/docs/spec.md) (normative spec, linked from DUR)                                                                                                                                                                                                   |
+| **AI**        | [`packages/ai/README.md`](https://github.com/earendil-works/pi/blob/main/packages/ai/README.md)                                                                                                                                                                                                                                                     |
+| **MCP**       | [`packages/mcp/README.md`](https://github.com/earendil-works/pi/blob/main/packages/mcp/README.md)                                                                                                                                                                                                                                                   |
+| **ENV**       | [`packages/env/README.md`](https://github.com/earendil-works/pi/blob/main/packages/env/README.md)                                                                                                                                                                                                                                                   |
+| **SDK**       | [`packages/coding-agent/docs/sdk.md`](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/sdk.md)                                                                                                                                                                                                                             |
+| **MR**        | [`packages/coding-agent/src/core/model-runtime.ts`](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/model-runtime.ts) (and its `dist/core/model-runtime.d.ts`)                                                                                                                                                        |
+| **CFG**       | [`packages/coding-agent/docs/configuration.md`](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/configuration.md), [`providers.md`](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/providers.md), [`mcp.md`](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md) |
+| **NPM**       | `npm view @earendil-works/pi-durable time` / `dependencies` (registry metadata)                                                                                                                                                                                                                                                                     |
 
 ## Package map
 
@@ -71,9 +71,9 @@ Pi Durable has first-class support, added in 1.6.0 (DUR-CL 1.6.0 "Added"):
 - **Signals.** `defineSignal({ name, version, schema })` defines a typed JSON value; a task sleeps with
   `{ status: "sleeping", signals: [Kind.key(k)], until? }` and holds no process meanwhile. The host delivers with
   `harness.signal(taskId, Kind, key, value, context)`, which returns `delivered | duplicate | invalid | closed |
-  not_found`. Early signals are kept; one key serves one wait. **"Nothing checks who sends a signal: authenticate
+not_found`. Early signals are kept; one key serves one wait. **"Nothing checks who sends a signal: authenticate
   senders in your host."** (DUR "Signals").
-- **Approval gate.** A `beforeTool` hook may return `{ sleep: { signals, until } }` to park a call *before it runs*.
+- **Approval gate.** A `beforeTool` hook may return `{ sleep: { signals, until } }` to park a call _before it runs_.
   Every wake reruns all `beforeTool` hooks, so the gate reads its key with `api.readSignal()` and passes, `block`s, or
   sleeps again; the README's own example is an approval gate keyed by a digest of the arguments, with a memoized
   deadline (DUR "Gates before a tool runs";
@@ -112,7 +112,7 @@ Pi Durable has first-class support, added in 1.6.0 (DUR-CL 1.6.0 "Added"):
 
 - **pi-ai owns auth.** A provider owns its catalog and auth; `Models` routes requests and resolves auth through the
   owning provider: explicit per-request values, then a stored credential from the `CredentialStore`, then environment
-  variables or ambient sources (AWS profiles, gcloud ADC). "A stored credential *owns* its provider: environment
+  variables or ambient sources (AWS profiles, gcloud ADC). "A stored credential _owns_ its provider: environment
   variables are only consulted when nothing is stored." OAuth refresh runs under the store's lock (AI "Auth",
   "Credential Store", "OAuth Providers").
 - **Host-supplied store.** `createModels({ credentials: myStore })` injects any `CredentialStore`
