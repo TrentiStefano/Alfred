@@ -141,6 +141,37 @@ class ProfileClient {
     return (result['operations'] as List<Object?>).cast<Map<String, Object?>>();
   }
 
+  Future<List<Map<String, Object?>>> shoppingListDrafts(String token) async {
+    final Map<String, Object?> result = (await _request(
+      '/auth/shopping-list/drafts',
+      token: token,
+    )) as Map<String, Object?>;
+    return (result['surfaces'] as List<Object?>).cast<Map<String, Object?>>();
+  }
+
+  Future<Map<String, Object?>> sendShoppingListA2uiAction(
+    String token,
+    String draftId,
+    String surfaceId,
+    String componentId,
+    String name, {
+    String? listId,
+    String? items,
+  }) async => (await _request(
+    '/auth/shopping-list/drafts/$draftId',
+    token: token,
+    body: <String, Object?>{
+      'version': '1.0',
+      'action': <String, Object?>{
+        'name': name,
+        'surfaceId': surfaceId,
+        'sourceComponentId': componentId,
+        'timestamp': DateTime.now().toUtc().toIso8601String(),
+        'context': _shoppingListActionContext(listId, items),
+      },
+    },
+  )) as Map<String, Object?>;
+
   Future<void> decideShoppingListOperation(
     String token,
     String id,
@@ -225,4 +256,15 @@ class ProfileClient {
     }
     return jsonDecode(response.body);
   }
+}
+
+Map<String, Object?> _shoppingListActionContext(String? listId, String? items) {
+  final Map<String, Object?> context = <String, Object?>{};
+  if (listId != null) {
+    context['listId'] = listId;
+  }
+  if (items != null) {
+    context['itemsText'] = items;
+  }
+  return context;
 }

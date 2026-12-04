@@ -163,8 +163,9 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
       ).setShoppingListStandingApproval(widget.token, listId, granted);
       if (mounted) setState(() => _standingApproval = saved);
     } catch (_) {
-      if (mounted)
+      if (mounted) {
         setState(() => _error = 'Could not update Standing Approval.');
+      }
     }
   }
 
@@ -246,12 +247,15 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
         decision,
       );
       if (mounted) await _refresh();
-      if (dialogContext.mounted) Navigator.pop(dialogContext);
+      if (dialogContext.mounted) {
+        Navigator.pop(dialogContext);
+      }
     } catch (_) {
-      if (mounted)
+      if (mounted) {
         setState(
           () => _error = 'Approval could not be resolved. Access or policy may have changed.',
         );
+      }
     }
   }
 

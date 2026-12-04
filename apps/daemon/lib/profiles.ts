@@ -103,6 +103,12 @@ export function openProfiles(path: string) {
       id TEXT PRIMARY KEY, list_id TEXT NOT NULL REFERENCES shopping_lists(id),
       text TEXT NOT NULL, checked INTEGER NOT NULL DEFAULT 0, position INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS shopping_list_drafts (
+      id TEXT PRIMARY KEY, profile_id TEXT NOT NULL REFERENCES profiles(id),
+      request_key TEXT NOT NULL, list_id TEXT REFERENCES shopping_lists(id),
+      items TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL,
+      UNIQUE(profile_id, request_key)
+    );
     CREATE TABLE IF NOT EXISTS shopping_list_migrations (name TEXT PRIMARY KEY);
     INSERT OR IGNORE INTO shopping_lists VALUES ('shared', NULL, 'Shared list', 'shared');
   `);
@@ -414,6 +420,142 @@ export function openProfiles(path: string) {
         profileId,
         profileId === "owner" ? "edit" : this.shoppingListAccess(profileId),
       ).filter((list) => this.shoppingListAccessFor(profileId, list.id) === "edit");
+    },
+    createShoppingListDraft(
+      profileId: string,
+      requestKey: string,
+      items: string[],
+      listId?: string,
+    ) {
+      if (!this.shoppingListEnabled()) return undefined;
+      const existing = db
+        .prepare(
+          "SELECT id, list_id, items, status FROM shopping_list_drafts WHERE profile_id = ? AND request_key = ?",
+        )
+        .get(profileId, requestKey) as
+        { id: string; list_id: string | null; items: string; status: string } | undefined;
+      if (existing !== undefined) {
+        return {
+          id: existing.id,
+          listId: existing.list_id,
+          items: JSON.parse(existing.items) as string[],
+          status: existing.status,
+        };
+      }
+      const eligible = this.eligibleShoppingLists(profileId);
+      if (
+        eligible.length === 0 ||
+        (listId !== undefined && eligible.every((list) => list.id !== listId))
+      )
+        return undefined;
+      const id = randomUUID();
+      const status = listId === undefined ? "picker" : "draft";
+      db.prepare("INSERT INTO shopping_list_drafts VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+        id,
+        profileId,
+        requestKey,
+        listId ?? null,
+        JSON.stringify(items),
+        status,
+        new Date().toISOString(),
+      );
+      return { id, listId: listId ?? null, items: [...items], status };
+    },
+    shoppingListDrafts(profileId: string) {
+      if (!this.shoppingListEnabled()) return [];
+      return (
+        db
+          .prepare(
+            "SELECT id, list_id, items, status FROM shopping_list_drafts WHERE profile_id = ? AND status IN ('picker', 'draft') ORDER BY created_at",
+          )
+          .all(profileId) as { id: string; list_id: string | null; items: string; status: string }[]
+      ).map((draft) => ({
+        id: draft.id,
+        listId: draft.list_id,
+        items: JSON.parse(draft.items) as string[],
+        status: draft.status,
+      }));
+    },
+    transitionShoppingListDraft(
+      profileId: string,
+      id: string,
+      action: "select" | "edit" | "submit" | "cancel",
+      listId?: string,
+      items?: string[],
+    ) {
+      const draft = db
+        .prepare(
+          "SELECT request_key, list_id, items, status FROM shopping_list_drafts WHERE id = ? AND profile_id = ?",
+        )
+        .get(id, profileId) as
+        { request_key: string; list_id: string | null; items: string; status: string } | undefined;
+      if (draft === undefined || !this.shoppingListEnabled()) return undefined;
+      if (action === "cancel") {
+        if (draft.status !== "picker" && draft.status !== "draft") return undefined;
+        db.prepare("UPDATE shopping_list_drafts SET status = 'canceled' WHERE id = ?").run(id);
+        return { status: "canceled" };
+      }
+      if (action === "select") {
+        if (
+          draft.status !== "picker" ||
+          listId === undefined ||
+          this.eligibleShoppingLists(profileId).every((list) => list.id !== listId)
+        )
+          return undefined;
+        db.prepare(
+          "UPDATE shopping_list_drafts SET list_id = ?, status = 'draft' WHERE id = ?",
+        ).run(listId, id);
+        return { status: "draft", listId, items: JSON.parse(draft.items) as string[] };
+      }
+      if (
+        draft.status !== "draft" ||
+        draft.list_id === null ||
+        this.eligibleShoppingLists(profileId).every((list) => list.id !== draft.list_id)
+      )
+        return undefined;
+      if (action === "edit") {
+        if (
+          items === undefined ||
+          items.length < 1 ||
+          items.length > 100 ||
+          items.some((item) => item.trim().length === 0 || item.length > 200)
+        )
+          return undefined;
+        db.prepare("UPDATE shopping_list_drafts SET items = ? WHERE id = ?").run(
+          JSON.stringify(items),
+          id,
+        );
+        return { status: "draft", listId: draft.list_id, items };
+      }
+      const batch = items ?? (JSON.parse(draft.items) as string[]);
+      if (
+        batch.length < 1 ||
+        batch.length > 100 ||
+        batch.some((item) => item.trim().length === 0 || item.length > 200)
+      )
+        return undefined;
+      if (items !== undefined && JSON.stringify(items) !== draft.items) {
+        db.prepare("UPDATE shopping_list_drafts SET items = ? WHERE id = ?").run(
+          JSON.stringify(items),
+          id,
+        );
+      }
+      const submitted = this.submitShoppingListBatch(
+        profileId,
+        `draft:${id}:${draft.request_key}`,
+        draft.list_id,
+        batch,
+        false,
+      );
+      if (submitted === undefined || submitted.status === "conflict") return undefined;
+      db.prepare(
+        "UPDATE shopping_list_drafts SET status = 'submitted' WHERE id = ? AND status = 'draft'",
+      ).run(id);
+      return {
+        status: "submitted",
+        operationId: submitted.id,
+        approval: submitted.status === "pending",
+      };
     },
     submitShoppingListBatch(
       profileId: string,

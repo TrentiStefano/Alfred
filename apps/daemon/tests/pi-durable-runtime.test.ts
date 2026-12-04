@@ -197,6 +197,43 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
             : "";
         return fauxAssistantMessage(text);
       },
+      fauxAssistantMessage(
+        fauxToolCall(
+          "shopping_list_propose_batch",
+          { items: ["Tea", "Rice"] },
+          { id: "shopping-draft-1" },
+        ),
+        { stopReason: "toolUse" },
+      ),
+      (context) => {
+        const result = context.messages.find(
+          (message) => message.role === "toolResult" && message.toolCallId === "shopping-draft-1",
+        );
+        const text =
+          result?.role === "toolResult" && result.content[0]?.type === "text"
+            ? result.content[0].text
+            : "";
+        return fauxAssistantMessage(text);
+      },
+      fauxAssistantMessage(
+        fauxToolCall(
+          "shopping_list_propose_batch",
+          { items: ["Cancel me"], listId: "shared" },
+          { id: "shopping-draft-cancel" },
+        ),
+        { stopReason: "toolUse" },
+      ),
+      (context) => {
+        const result = context.messages.find(
+          (message) =>
+            message.role === "toolResult" && message.toolCallId === "shopping-draft-cancel",
+        );
+        const text =
+          result?.role === "toolResult" && result.content[0]?.type === "text"
+            ? result.content[0].text
+            : "";
+        return fauxAssistantMessage(text);
+      },
     ]);
     const models = createModels();
     models.setProvider(faux.provider);
@@ -240,7 +277,200 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
       "Flour",
       "Olive oil",
     ]);
-    expect(faux.state.callCount).toBe(2);
+
+    client.sendJson(
+      createSubmitMessage({
+        threadId: DEFAULT_MAIN_THREAD_ID,
+        requestId: "req-shopping-draft",
+        text: "Review this shopping batch",
+      }),
+    );
+    await client.nextMessage();
+    const draftDeltas = await collectTurnDeltas(client);
+    expect(draftDeltas.filter((delta) => delta.event.kind === "text_delta").length).toBeGreaterThan(
+      0,
+    );
+    const draftResponse = await fetch(
+      `http://127.0.0.1:${String(server.port)}/auth/shopping-list/drafts`,
+      {
+        headers: { authorization: `Bearer ${session.token}` },
+      },
+    );
+    const draftPayload = (await draftResponse.json()) as {
+      surfaces: Array<Record<string, unknown>>;
+    };
+    const picker = draftPayload.surfaces[0];
+    const pickerEnvelope = picker?.surface as {
+      version: string;
+      createSurface: {
+        catalogId: string;
+        components: Array<Record<string, unknown>>;
+      };
+    };
+    expect(pickerEnvelope.version).toBe("1.0");
+    expect(pickerEnvelope.createSurface.catalogId).toBe(
+      "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    );
+    expect(
+      pickerEnvelope.createSurface.components.find((component) => component.id === "root"),
+    ).toMatchObject({ component: "Column", children: ["title", "list-shared", "cancel"] });
+    expect(
+      pickerEnvelope.createSurface.components.find((component) => component.id === "title"),
+    ).toEqual({ id: "title", component: "Text", text: "Choose a Shopping List" });
+    const pickerSurface = (
+      picker?.surface as {
+        createSurface: { surfaceId: string; components: Array<Record<string, unknown>> };
+      }
+    ).createSurface;
+    expect(pickerSurface.components.map((component) => component.id)).toContain("list-shared");
+    expect(pickerSurface.components.map((component) => component.id)).not.toContain("list-private");
+    const draftId = picker?.id as string;
+    const selectAction = {
+      version: "1.0",
+      action: {
+        name: "select",
+        surfaceId: pickerSurface.surfaceId,
+        sourceComponentId: "list-shared",
+        timestamp: new Date().toISOString(),
+        context: { listId: "shared" },
+      },
+    };
+    expect(shoppingProfiles.store.shoppingListItems("shared").map((item) => item.text)).toEqual([
+      "Flour",
+      "Olive oil",
+    ]);
+    expect(
+      (
+        await fetch(
+          `http://127.0.0.1:${String(server.port)}/auth/shopping-list/drafts/${draftId}`,
+          {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${session.token}`,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify(selectAction),
+          },
+        )
+      ).status,
+    ).toBe(200);
+    const previewResponse = await fetch(
+      `http://127.0.0.1:${String(server.port)}/auth/shopping-list/drafts`,
+      {
+        headers: { authorization: `Bearer ${session.token}` },
+      },
+    );
+    const previewPayload = (await previewResponse.json()) as {
+      surfaces: Array<Record<string, unknown>>;
+    };
+    const preview = previewPayload.surfaces[0];
+    const previewSurface = (
+      preview?.surface as {
+        createSurface: { surfaceId: string; components: Array<Record<string, unknown>> };
+      }
+    ).createSurface;
+    expect(preview?.status).toBe("draft");
+    expect(previewSurface.components).toContainEqual({
+      id: "items",
+      component: "TextField",
+      value: { "@path": "/itemsText" },
+      usageHint: "multiline",
+    });
+    const submitAction = {
+      version: "1.0",
+      action: {
+        name: "submit",
+        surfaceId: previewSurface.surfaceId,
+        sourceComponentId: "submit",
+        timestamp: new Date().toISOString(),
+        context: { itemsText: "Tea\nBrown rice" },
+      },
+    };
+    expect(
+      (
+        await fetch(
+          `http://127.0.0.1:${String(server.port)}/auth/shopping-list/drafts/${draftId}`,
+          {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${session.token}`,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify(submitAction),
+          },
+        )
+      ).status,
+    ).toBe(200);
+    expect(shoppingProfiles.store.shoppingListItems("shared").map((item) => item.text)).toEqual([
+      "Flour",
+      "Olive oil",
+      "Tea",
+      "Brown rice",
+    ]);
+    expect(
+      (
+        await fetch(
+          `http://127.0.0.1:${String(server.port)}/auth/shopping-list/drafts/${draftId}`,
+          {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${session.token}`,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify(submitAction),
+          },
+        )
+      ).status,
+    ).toBe(409);
+
+    client.sendJson(
+      createSubmitMessage({
+        threadId: DEFAULT_MAIN_THREAD_ID,
+        requestId: "req-shopping-cancel",
+        text: "Prepare another batch",
+      }),
+    );
+    await client.nextMessage();
+    await collectTurnDeltas(client);
+    const cancelPayload = (await (
+      await fetch(`http://127.0.0.1:${String(server.port)}/auth/shopping-list/drafts`, {
+        headers: { authorization: `Bearer ${session.token}` },
+      })
+    ).json()) as { surfaces: Array<Record<string, unknown>> };
+    const cancelDraft = cancelPayload.surfaces[0];
+    const cancelSurface = (cancelDraft?.surface as { createSurface: { surfaceId: string } })
+      .createSurface;
+    expect(
+      (
+        await fetch(
+          `http://127.0.0.1:${String(server.port)}/auth/shopping-list/drafts/${String(cancelDraft?.id)}`,
+          {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${session.token}`,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({
+              version: "1.0",
+              action: {
+                name: "cancel",
+                surfaceId: cancelSurface.surfaceId,
+                sourceComponentId: "cancel",
+                timestamp: new Date().toISOString(),
+                context: {},
+              },
+            }),
+          },
+        )
+      ).status,
+    ).toBe(200);
+    expect(shoppingProfiles.store.shoppingListItems("shared").map((item) => item.text)).toEqual([
+      "Flour",
+      "Olive oil",
+      "Tea",
+      "Brown rice",
+    ]);
+    expect(faux.state.callCount).toBe(6);
     await client.close();
   });
 

@@ -341,11 +341,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             final Map<String, Object?> policy =
                                 settings['agentPolicy']!
                                     as Map<String, Object?>;
-                            if (mounted && identical(session, _session))
+                            if (mounted && identical(session, _session)) {
                               setState(
                                 () => _shoppingAgentMode =
                                     policy['mode']! as String,
                               );
+                            }
                           }, 'Could not update Shopping List Approval policy.'),
                         );
                       },
@@ -368,11 +369,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             );
                         final Map<String, Object?> policy =
                             settings['agentPolicy']! as Map<String, Object?>;
-                        if (mounted && identical(session, _session))
+                        if (mounted && identical(session, _session)) {
                           setState(
                             () => _ownerExplicit =
                                 policy['ownerExplicit']! as bool,
                           );
+                        }
                       }, 'Could not update Shopping List Approval policy.'),
                     ),
             ),

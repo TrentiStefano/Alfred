@@ -11,7 +11,7 @@ import type { ProfileStore } from "./profiles.ts";
 
 type Reply = (status: number, payload: unknown) => void;
 
-async function readJson(req: IncomingMessage): Promise<unknown> {
+async function readJson(req: IncomingMessage, maxBytes = 4096): Promise<unknown> {
   if (req.headers["content-type"]?.split(";")[0] !== "application/json") {
     return undefined;
   }
@@ -19,7 +19,7 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
   let bytes = 0;
   for await (const chunk of req as AsyncIterable<Buffer>) {
     bytes += chunk.length;
-    if (bytes > 4096) {
+    if (bytes > maxBytes) {
       return undefined;
     }
     chunks.push(chunk);
@@ -42,6 +42,177 @@ export function profileHttp(store: ProfileStore) {
       reply(401, { error: "unauthorized" });
     };
     const method = req.method;
+
+    const draftSurface = (
+      draft: { id: string; listId: string | null; items: string[]; status: string },
+      profileId: string,
+    ) => {
+      const lists = store.eligibleShoppingLists(profileId);
+      const surfaceId = `${draft.id}-${draft.status}`;
+      const button = (id: string, label: string, name: string, listId?: string) => ({
+        id,
+        component: "Button",
+        child: label,
+        action: { event: { name, context: listId === undefined ? {} : { listId } } },
+      });
+      const text = (id: string, value: string) => ({ id, component: "Text", text: value });
+      const cancel = button("cancel", "cancel-label", "cancel");
+      const components: Record<string, unknown>[] = [
+        {
+          id: "root",
+          component: "Column",
+          children:
+            draft.status === "picker"
+              ? ["title", ...lists.map((list) => `list-${list.id}`), "cancel"]
+              : ["title", "destination", "items", "submit", "cancel"],
+        },
+        text(
+          "title",
+          draft.status === "picker" ? "Choose a Shopping List" : "Review Shopping List batch",
+        ),
+      ];
+      if (draft.status === "picker") {
+        for (const list of lists) {
+          components.push(button(`list-${list.id}`, `list-label-${list.id}`, "select", list.id));
+          components.push(text(`list-label-${list.id}`, list.name));
+        }
+        components.push(cancel, text("cancel-label", "Cancel"));
+      } else {
+        const destination = lists.find((list) => list.id === draft.listId);
+        components.push(text("destination", destination?.name ?? "Unavailable list"));
+        components.push({
+          id: "items",
+          component: "TextField",
+          value: { "@path": "/itemsText" },
+          usageHint: "multiline",
+        });
+        components.push({
+          id: "submit",
+          component: "Button",
+          child: "submit-label",
+          action: {
+            event: {
+              name: "submit",
+              context: { itemsText: { "@path": "/itemsText" } },
+            },
+          },
+        });
+        components.push(
+          text("submit-label", "Submit batch"),
+          cancel,
+          text("cancel-label", "Cancel"),
+        );
+      }
+      return {
+        createSurface: {
+          surfaceId,
+          catalogId: "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+          components,
+          dataModel: { itemsText: draft.items.join("\n"), listId: draft.listId },
+        },
+        version: "1.0",
+      };
+    };
+
+    if (path === "/auth/shopping-list/drafts" && method === "GET") {
+      const identity = store.identity(bearer);
+      if (identity === undefined) {
+        unauthorized();
+        return;
+      }
+      reply(200, {
+        surfaces: store
+          .shoppingListDrafts(identity.id)
+          .map((draft) => ({ ...draft, surface: draftSurface(draft, identity.id) })),
+      });
+      return;
+    }
+    const draftRoute = /^\/auth\/shopping-list\/drafts\/([a-zA-Z0-9-]{36})$/.exec(path);
+    if (draftRoute !== null && method === "POST") {
+      const identity = store.identity(bearer);
+      if (identity === undefined) {
+        unauthorized();
+        return;
+      }
+      const body = await readJson(req, 131_072);
+      const currentIdentity = store.identity(bearer);
+      if (currentIdentity === undefined || !store.shoppingListEnabled()) {
+        unauthorized();
+        return;
+      }
+      if (
+        body === null ||
+        typeof body !== "object" ||
+        !("version" in body) ||
+        body.version !== "1.0" ||
+        !("action" in body) ||
+        typeof body.action !== "object" ||
+        body.action === null
+      ) {
+        reply(400, { error: "invalid_a2ui_action" });
+        return;
+      }
+      const verifiedIdentity = store.identity(bearer);
+      if (verifiedIdentity === undefined || verifiedIdentity.id !== currentIdentity.id) {
+        unauthorized();
+        return;
+      }
+      const envelope = body.action as Record<string, unknown>;
+      const context = envelope.context;
+      if (
+        typeof envelope.surfaceId !== "string" ||
+        typeof envelope.sourceComponentId !== "string" ||
+        typeof envelope.name !== "string" ||
+        !["select", "edit", "submit", "cancel"].includes(envelope.name) ||
+        typeof context !== "object" ||
+        context === null ||
+        Array.isArray(context) ||
+        Object.values(context).some((value) => typeof value !== "string") ||
+        Object.keys(context).some((key) => key !== "listId" && key !== "itemsText")
+      ) {
+        reply(400, { error: "invalid_a2ui_action" });
+        return;
+      }
+      const drafts = store.shoppingListDrafts(currentIdentity.id);
+      const draft = drafts.find((item) => item.id === draftRoute[1]);
+      if (draft === undefined || envelope.surfaceId !== `${draft.id}-${draft.status}`) {
+        reply(409, { error: "stale_or_unauthorized_draft" });
+        return;
+      }
+      const values = context as Record<string, string>;
+      const name = envelope.name as "select" | "edit" | "submit" | "cancel";
+      const source = envelope.sourceComponentId;
+      if (
+        (name === "select" && !source.startsWith("list-")) ||
+        (name === "cancel" && source !== "cancel") ||
+        (name === "submit" && source !== "submit") ||
+        (name === "edit" && source !== "items")
+      ) {
+        reply(400, { error: "invalid_a2ui_action" });
+        return;
+      }
+      const result = store.transitionShoppingListDraft(
+        currentIdentity.id,
+        draft.id,
+        name,
+        values.listId,
+        values.itemsText?.split("\n"),
+      );
+      if (result === undefined) {
+        reply(409, { error: "stale_or_unauthorized_draft" });
+        return;
+      }
+      const surfaceDraft = store
+        .shoppingListDrafts(currentIdentity.id)
+        .find((item) => item.id === draftRoute[1]);
+      reply(200, {
+        ...result,
+        ...(surfaceDraft === undefined
+          ? {}
+          : { surface: draftSurface(surfaceDraft, currentIdentity.id) }),
+      });
+      return;
+    }
 
     if (path === "/auth/shopping-list" && (method === "GET" || method === "POST")) {
       let identity = store.identity(bearer);

@@ -59,6 +59,9 @@ class _ThreadScreenState extends State<ThreadScreen> {
   AgentAppearance? _savedAppearance;
   bool _appearanceLoaded = false;
   int _appearanceRequest = 0;
+  Timer? _draftRefreshTimer;
+  List<Map<String, Object?>> _shoppingDrafts = <Map<String, Object?>>[];
+  int _draftRequest = 0;
 
   @override
   void initState() {
@@ -80,15 +83,95 @@ class _ThreadScreenState extends State<ThreadScreen> {
     );
     _composerController.addListener(_onDraftChanged);
     _client.connect();
+    if (_profiles != null) {
+      unawaited(_refreshShoppingDrafts());
+      _draftRefreshTimer = Timer.periodic(
+        const Duration(seconds: 2),
+        (_) => unawaited(_refreshShoppingDrafts()),
+      );
+    }
   }
 
   @override
   void dispose() {
     _composerController.removeListener(_onDraftChanged);
     _composerController.dispose();
+    _draftRefreshTimer?.cancel();
     _client.dispose();
     _ownedHttpClient?.close();
     super.dispose();
+  }
+
+  Future<void> _refreshShoppingDrafts() async {
+    final ProfileClient? profiles = _profiles;
+    final String? token = widget.sessionToken;
+    if (profiles == null || token == null) return;
+    final int request = ++_draftRequest;
+    try {
+      final List<Map<String, Object?>> drafts = await profiles
+          .shoppingListDrafts(token);
+      if (!mounted || request != _draftRequest) return;
+      setState(() => _shoppingDrafts = drafts);
+    } on ProfileRequestFailure catch (_) {
+      if (!mounted || request != _draftRequest) return;
+      setState(() => _shoppingDrafts = <Map<String, Object?>>[]);
+    } catch (_) {
+      // Keep any still-current surfaces visible while a temporary request fails.
+    }
+  }
+
+  Future<void> _sendShoppingListAction({
+    required String draftId,
+    required String surfaceId,
+    required String componentId,
+    required String name,
+    String? listId,
+    String? items,
+  }) async {
+    final ProfileClient? profiles = _profiles;
+    final String? token = widget.sessionToken;
+    if (profiles == null || token == null) return;
+    try {
+      final Map<String, Object?> result = await profiles
+          .sendShoppingListA2uiAction(
+            token,
+            draftId,
+            surfaceId,
+            componentId,
+            name,
+            listId: listId,
+            items: items,
+          );
+      if (mounted && result['status'] == 'submitted') {
+        final bool approval = result['approval'] == true;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              approval
+                  ? 'Batch submitted for Approval.'
+                  : 'Shopping List updated.',
+            ),
+          ),
+        );
+      } else if (mounted && result['status'] == 'canceled') {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Batch canceled. No items were added.')),
+        );
+      }
+      await _refreshShoppingDrafts();
+    } on ProfileRequestFailure catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            error.status == 409
+                ? 'This Shopping List draft is no longer active. Refresh the Thread.'
+                : 'The Shopping List action could not be completed.',
+          ),
+        ),
+      );
+      await _refreshShoppingDrafts();
+    }
   }
 
   void _onDraftChanged() {
@@ -336,7 +419,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
   ) {
     final List<ThreadMessage> messages =
         thread?.messages ?? const <ThreadMessage>[];
-    if (messages.isEmpty) {
+    if (messages.isEmpty && _shoppingDrafts.isEmpty) {
       final String emptyText = switch (status) {
         ThreadConnectionStatus.connecting => 'Connecting to Alfred...',
         ThreadConnectionStatus.connected =>
@@ -357,9 +440,18 @@ class _ThreadScreenState extends State<ThreadScreen> {
 
     return ListView.separated(
       padding: const EdgeInsets.all(16),
-      itemCount: messages.length,
+      itemCount: messages.length + _shoppingDrafts.length,
       separatorBuilder: (BuildContext _, int _) => const SizedBox(height: 12),
       itemBuilder: (BuildContext context, int index) {
+        if (index >= messages.length) {
+          final Map<String, Object?> draft =
+              _shoppingDrafts[index - messages.length];
+          return _A2uiShoppingSurface(
+            key: ValueKey<String>('a2ui-${draft['id'] as String}'),
+            draft: draft,
+            onAction: _sendShoppingListAction,
+          );
+        }
         final ThreadMessage message = messages[index];
         return _MessageBubble(message: message, agentName: agentName);
       },
@@ -391,6 +483,150 @@ class _ThreadScreenState extends State<ThreadScreen> {
           ],
         ),
       ),
+    );
+  }
+}
+
+typedef _ShoppingListAction = Future<void> Function({
+  required String draftId,
+  required String surfaceId,
+  required String componentId,
+  required String name,
+  String? listId,
+  String? items,
+});
+
+/// Bounded A2UI v1 basic-catalog renderer for the Shopping List surfaces.
+class _A2uiShoppingSurface extends StatefulWidget {
+  const _A2uiShoppingSurface({
+    required this.draft,
+    required this.onAction,
+    super.key,
+  });
+
+  final Map<String, Object?> draft;
+  final _ShoppingListAction onAction;
+
+  @override
+  State<_A2uiShoppingSurface> createState() => _A2uiShoppingSurfaceState();
+}
+
+class _A2uiShoppingSurfaceState extends State<_A2uiShoppingSurface> {
+  late final TextEditingController _itemsController;
+
+  Map<String, Object?> get _surface =>
+      (widget.draft['surface'] as Map<String, Object?>)['createSurface']!
+          as Map<String, Object?>;
+
+  @override
+  void initState() {
+    super.initState();
+    final Map<String, Object?> model =
+        _surface['dataModel']! as Map<String, Object?>;
+    _itemsController = TextEditingController(
+      text: model['itemsText']! as String,
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant _A2uiShoppingSurface oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.draft['id'] != widget.draft['id'] ||
+        oldWidget.draft['status'] != widget.draft['status']) {
+      final Map<String, Object?> model =
+          _surface['dataModel']! as Map<String, Object?>;
+      _itemsController.text = model['itemsText']! as String;
+    }
+  }
+
+  @override
+  void dispose() {
+    _itemsController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final Map<String, Object?> surface = _surface;
+    final List<Object?> rawComponents = surface['components']! as List<Object?>;
+    final Map<String, Map<String, Object?>> components =
+        <String, Map<String, Object?>>{};
+    for (final Object? raw in rawComponents) {
+      if (raw is Map<String, Object?> && raw['id'] is String) {
+        components[raw['id']! as String] = raw;
+      }
+    }
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: _render('root', components),
+      ),
+    );
+  }
+
+  Widget _render(String id, Map<String, Map<String, Object?>> components) {
+    final Map<String, Object?> node = components[id]!;
+    final String component = node['component']! as String;
+    if (component == 'Column') {
+      final List<Object?> children = node['children']! as List<Object?>;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: children
+            .cast<String>()
+            .map(
+              (String child) => Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: _render(child, components),
+              ),
+            )
+            .toList(),
+      );
+    }
+    if (component == 'Text') {
+      return Text(node['text']! as String);
+    }
+    if (component == 'TextField') {
+      return TextField(
+        controller: _itemsController,
+        minLines: 3,
+        maxLines: 8,
+        decoration: const InputDecoration(labelText: 'Items (one per line)'),
+        onChanged: (_) {},
+      );
+    }
+    if (component == 'Button') {
+      final String child = node['child']! as String;
+      final Map<String, Object?> action =
+          node['action']! as Map<String, Object?>;
+      final Map<String, Object?> event =
+          action['event']! as Map<String, Object?>;
+      final String name = event['name']! as String;
+      final Map<String, Object?> entries =
+          event['context'] is Map<String, Object?>
+          ? event['context']! as Map<String, Object?>
+          : const <String, Object?>{};
+      final Object? rawListId = entries['listId'];
+      final String? listId = rawListId is String ? rawListId : null;
+      final Object? rawItemsBinding = entries['itemsText'];
+      final String? itemsBinding = rawItemsBinding is Map<String, Object?>
+          ? rawItemsBinding['@path'] as String?
+          : null;
+      return OutlinedButton(
+        onPressed: () => widget.onAction(
+          draftId: widget.draft['id']! as String,
+          surfaceId: _surface['surfaceId']! as String,
+          componentId: id,
+          name: name,
+          listId: listId,
+          items: name == 'submit' && itemsBinding == '/itemsText'
+              ? _itemsController.text
+              : null,
+        ),
+        child: _render(child, components),
+      );
+    }
+    throw FormatException(
+      'Unsupported A2UI component in Shopping List surface: $id',
     );
   }
 }
