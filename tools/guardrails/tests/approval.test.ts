@@ -22,6 +22,8 @@ describe("guardedKind", () => {
       "packages/protocol/tsconfig.json",
       ".prettierrc.json",
       ".prettierignore",
+      ".husky/pre-commit",
+      ".lintstagedrc.json",
       "apps/client/analysis_options.yaml",
       ".github/workflows/verify.yml",
       ".gitignore",

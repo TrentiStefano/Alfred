@@ -48,6 +48,7 @@ const GUARDED_DIRS: readonly { prefix: string; kind: string }[] = [
   { prefix: "tools/eslint-plugin-alfred/", kind: "custom eslint rules" },
   { prefix: "tools/guardrails/", kind: "guardrail tooling" },
   { prefix: ".github/", kind: "CI / GitHub config" },
+  { prefix: ".husky/", kind: "git hooks" },
 ];
 
 const NOT_NEEDED_ANY_MORE =
@@ -75,6 +76,7 @@ export function guardedKind(rawPath: string): string | undefined {
 
   const name = basename(path);
   if (name === "analysis_options.yaml") return "Dart analyzer options";
+  if (/^\.lintstagedrc(\..+)?$/.test(name)) return "pre-commit formatter config";
   if (/^tsconfig.*\.json$/.test(name)) return "TypeScript config";
   if (/^\.prettierrc(\..+)?$/.test(name) || name === ".prettierignore") return "formatter config";
   if (/^(\.eslintrc(\..+)?|\.eslintignore|eslint\.config\.[cm]?[jt]s)$/.test(name)) {
