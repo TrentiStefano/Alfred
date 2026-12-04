@@ -139,6 +139,7 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
   const tempDirs: string[] = [];
   let server: DaemonServer | undefined;
   let runtime: AgentRuntime | undefined;
+  let shoppingProfiles: ReturnType<typeof openProfileRuntimes> | undefined;
 
   function makeTempDir(): string {
     const dir = mkdtempSync(join(tmpdir(), "alfred-daemon-test-"));
@@ -147,6 +148,7 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
   }
 
   afterEach(async () => {
+    const daemonWasRunning = server !== undefined;
     if (server !== undefined) {
       await server.close();
       server = undefined;
@@ -155,6 +157,8 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
       await runtime.close?.();
       runtime = undefined;
     }
+    if (!daemonWasRunning) await shoppingProfiles?.close();
+    shoppingProfiles = undefined;
     for (const dir of tempDirs.splice(0)) {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -167,6 +171,379 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
     });
     expect(connector.searchToolContract).toEqual({ tool: "searxng_web_search", risk: "read" });
     await connector.close();
+  });
+
+  it("executes the real Shopping List Tool through the authenticated Profile runtime", async () => {
+    const dir = makeTempDir();
+    const faux = fauxProvider({ tokensPerSecond: 10_000 });
+    faux.setResponses([
+      fauxAssistantMessage(
+        fauxToolCall(
+          "shopping_list_add_batch",
+          { listId: "shared", items: ["Flour", "Olive oil"] },
+          { id: "shopping-add-1" },
+        ),
+        { stopReason: "toolUse" },
+      ),
+      (context) => {
+        const result = context.messages.find(
+          (message) => message.role === "toolResult" && message.toolCallId === "shopping-add-1",
+        );
+        const text =
+          result?.role === "toolResult"
+            ? result.content[0]?.type === "text"
+              ? result.content[0].text
+              : ""
+            : "";
+        return fauxAssistantMessage(text);
+      },
+      fauxAssistantMessage(
+        fauxToolCall(
+          "shopping_list_propose_batch",
+          { items: ["Tea", "Rice"] },
+          { id: "shopping-draft-1" },
+        ),
+        { stopReason: "toolUse" },
+      ),
+      (context) => {
+        const result = context.messages.find(
+          (message) => message.role === "toolResult" && message.toolCallId === "shopping-draft-1",
+        );
+        const text =
+          result?.role === "toolResult" && result.content[0]?.type === "text"
+            ? result.content[0].text
+            : "";
+        return fauxAssistantMessage(text);
+      },
+      fauxAssistantMessage(
+        fauxToolCall(
+          "shopping_list_add_batch",
+          { listId: "shared", items: ["Review me"], review: true },
+          { id: "shopping-draft-review" },
+        ),
+        { stopReason: "toolUse" },
+      ),
+      (context) => {
+        const result = context.messages.find(
+          (message) =>
+            message.role === "toolResult" && message.toolCallId === "shopping-draft-review",
+        );
+        const text =
+          result?.role === "toolResult" && result.content[0]?.type === "text"
+            ? result.content[0].text
+            : "";
+        return fauxAssistantMessage(text);
+      },
+      fauxAssistantMessage(
+        fauxToolCall(
+          "shopping_list_propose_batch",
+          { items: ["Cancel me"], listId: "shared" },
+          { id: "shopping-draft-cancel" },
+        ),
+        { stopReason: "toolUse" },
+      ),
+      (context) => {
+        const result = context.messages.find(
+          (message) =>
+            message.role === "toolResult" && message.toolCallId === "shopping-draft-cancel",
+        );
+        const text =
+          result?.role === "toolResult" && result.content[0]?.type === "text"
+            ? result.content[0].text
+            : "";
+        return fauxAssistantMessage(text);
+      },
+    ]);
+    const models = createModels();
+    models.setProvider(faux.provider);
+    shoppingProfiles = openProfileRuntimes(dir, (sqlitePath, _owner, profileId, store) =>
+      createPiDurableAgentRuntime({
+        sqlitePath,
+        models,
+        model: { provider: faux.provider.id, modelId: faux.getModel().id },
+        retry: { enabled: false },
+        shoppingLists: { store, profileId },
+      }),
+    );
+    await shoppingProfiles.store.bootstrap("owner", "example-shopping-owner-password");
+    shoppingProfiles.store.setShoppingListEnabled(true);
+    shoppingProfiles.store.setShoppingListAgentPolicy("automatic", false);
+    server = await startDaemonServer({ host: "127.0.0.1", port: 0, profiles: shoppingProfiles });
+    const signIn = await fetch(`http://127.0.0.1:${String(server.port)}/auth/sign-in`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "owner", password: "example-shopping-owner-password" }),
+    });
+    const session = ProfileSessionSchema.parse(await signIn.json());
+    const client = await connectWs(server.port);
+    client.sendJson({ ...createHelloMessage(), sessionToken: session.token });
+    await client.nextMessage();
+    client.sendJson(
+      createSubmitMessage({
+        threadId: DEFAULT_MAIN_THREAD_ID,
+        requestId: "req-shopping-add",
+        text: "Add these ingredients",
+      }),
+    );
+    await client.nextMessage();
+    const deltas = await collectTurnDeltas(client);
+    const reply = deltas
+      .filter((delta) => delta.event.kind === "text_delta")
+      .map((delta) => (delta.event.kind === "text_delta" ? delta.event.delta : ""))
+      .join("");
+    expect(reply).toContain("Added 2 items");
+    expect(shoppingProfiles.store.shoppingListItems("shared").map((item) => item.text)).toEqual([
+      "Flour",
+      "Olive oil",
+    ]);
+
+    client.sendJson(
+      createSubmitMessage({
+        threadId: DEFAULT_MAIN_THREAD_ID,
+        requestId: "req-shopping-draft",
+        text: "Review this shopping batch",
+      }),
+    );
+    await client.nextMessage();
+    const draftDeltas = await collectTurnDeltas(client);
+    expect(draftDeltas.filter((delta) => delta.event.kind === "text_delta").length).toBeGreaterThan(
+      0,
+    );
+    const draftResponse = await fetch(
+      `http://127.0.0.1:${String(server.port)}/auth/shopping-list/drafts`,
+      {
+        headers: { authorization: `Bearer ${session.token}` },
+      },
+    );
+    const draftPayload = (await draftResponse.json()) as {
+      surfaces: Array<Record<string, unknown>>;
+    };
+    const picker = draftPayload.surfaces[0];
+    const pickerEnvelope = picker?.surface as {
+      version: string;
+      createSurface: {
+        catalogId: string;
+        components: Array<Record<string, unknown>>;
+      };
+    };
+    expect(pickerEnvelope.version).toBe("1.0");
+    expect(pickerEnvelope.createSurface.catalogId).toBe(
+      "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    );
+    expect(
+      pickerEnvelope.createSurface.components.find((component) => component.id === "root"),
+    ).toMatchObject({ component: "Column", children: ["title", "list-shared", "cancel"] });
+    expect(
+      pickerEnvelope.createSurface.components.find((component) => component.id === "title"),
+    ).toEqual({ id: "title", component: "Text", text: "Choose a Shopping List" });
+    const pickerSurface = (
+      picker?.surface as {
+        createSurface: { surfaceId: string; components: Array<Record<string, unknown>> };
+      }
+    ).createSurface;
+    expect(pickerSurface.components.map((component) => component.id)).toContain("list-shared");
+    expect(pickerSurface.components.map((component) => component.id)).not.toContain("list-private");
+    const draftId = picker?.id as string;
+    const selectAction = {
+      version: "1.0",
+      action: {
+        name: "select",
+        surfaceId: pickerSurface.surfaceId,
+        sourceComponentId: "list-shared",
+        timestamp: new Date().toISOString(),
+        context: { listId: "shared" },
+      },
+    };
+    expect(shoppingProfiles.store.shoppingListItems("shared").map((item) => item.text)).toEqual([
+      "Flour",
+      "Olive oil",
+    ]);
+    expect(
+      (
+        await fetch(
+          `http://127.0.0.1:${String(server.port)}/auth/shopping-list/drafts/${draftId}`,
+          {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${session.token}`,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify(selectAction),
+          },
+        )
+      ).status,
+    ).toBe(200);
+    const previewResponse = await fetch(
+      `http://127.0.0.1:${String(server.port)}/auth/shopping-list/drafts`,
+      {
+        headers: { authorization: `Bearer ${session.token}` },
+      },
+    );
+    const previewPayload = (await previewResponse.json()) as {
+      surfaces: Array<Record<string, unknown>>;
+    };
+    const preview = previewPayload.surfaces[0];
+    const previewSurface = (
+      preview?.surface as {
+        createSurface: { surfaceId: string; components: Array<Record<string, unknown>> };
+      }
+    ).createSurface;
+    expect(preview?.status).toBe("draft");
+    expect(preview?.reviewRequested).toBe(false);
+    expect(previewSurface.components).toContainEqual({
+      id: "items",
+      component: "TextField",
+      value: { "@path": "/itemsText" },
+      usageHint: "multiline",
+    });
+    const submitAction = {
+      version: "1.0",
+      action: {
+        name: "submit",
+        surfaceId: previewSurface.surfaceId,
+        sourceComponentId: "submit",
+        timestamp: new Date().toISOString(),
+        context: { itemsText: "Tea\nBrown rice" },
+      },
+    };
+    expect(
+      (
+        await fetch(
+          `http://127.0.0.1:${String(server.port)}/auth/shopping-list/drafts/${draftId}`,
+          {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${session.token}`,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify(submitAction),
+          },
+        )
+      ).status,
+    ).toBe(200);
+    expect(shoppingProfiles.store.shoppingListItems("shared").map((item) => item.text)).toEqual([
+      "Flour",
+      "Olive oil",
+      "Tea",
+      "Brown rice",
+    ]);
+    expect(
+      (
+        await fetch(
+          `http://127.0.0.1:${String(server.port)}/auth/shopping-list/drafts/${draftId}`,
+          {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${session.token}`,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify(submitAction),
+          },
+        )
+      ).status,
+    ).toBe(409);
+
+    client.sendJson(
+      createSubmitMessage({
+        threadId: DEFAULT_MAIN_THREAD_ID,
+        requestId: "req-shopping-review",
+        text: "Add the requested items with Approval",
+      }),
+    );
+    await client.nextMessage();
+    await collectTurnDeltas(client);
+    const reviewPayload = (await (
+      await fetch(`http://127.0.0.1:${String(server.port)}/auth/shopping-list/drafts`, {
+        headers: { authorization: `Bearer ${session.token}` },
+      })
+    ).json()) as { surfaces: Array<Record<string, unknown>> };
+    const reviewDraft = reviewPayload.surfaces[0];
+    expect(reviewDraft?.status).toBe("draft");
+    expect(reviewDraft?.reviewRequested).toBe(true);
+    const reviewSurface = (
+      reviewDraft?.surface as {
+        createSurface: { surfaceId: string };
+      }
+    ).createSurface;
+    const reviewResponse = await fetch(
+      `http://127.0.0.1:${String(server.port)}/auth/shopping-list/drafts/${String(reviewDraft?.id)}`,
+      {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${session.token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          version: "1.0",
+          action: {
+            name: "submit",
+            surfaceId: reviewSurface.surfaceId,
+            sourceComponentId: "submit",
+            timestamp: new Date().toISOString(),
+            context: { itemsText: "Review me" },
+          },
+        }),
+      },
+    );
+    expect(reviewResponse.status).toBe(200);
+    await expect(reviewResponse.json()).resolves.toMatchObject({ approval: true });
+    expect(shoppingProfiles.store.shoppingListItems("shared").map((item) => item.text)).toEqual([
+      "Flour",
+      "Olive oil",
+      "Tea",
+      "Brown rice",
+    ]);
+
+    client.sendJson(
+      createSubmitMessage({
+        threadId: DEFAULT_MAIN_THREAD_ID,
+        requestId: "req-shopping-cancel",
+        text: "Prepare another batch",
+      }),
+    );
+    await client.nextMessage();
+    await collectTurnDeltas(client);
+    const cancelPayload = (await (
+      await fetch(`http://127.0.0.1:${String(server.port)}/auth/shopping-list/drafts`, {
+        headers: { authorization: `Bearer ${session.token}` },
+      })
+    ).json()) as { surfaces: Array<Record<string, unknown>> };
+    const cancelDraft = cancelPayload.surfaces[0];
+    expect(cancelDraft?.reviewRequested).toBe(false);
+    const cancelSurface = (cancelDraft?.surface as { createSurface: { surfaceId: string } })
+      .createSurface;
+    expect(
+      (
+        await fetch(
+          `http://127.0.0.1:${String(server.port)}/auth/shopping-list/drafts/${String(cancelDraft?.id)}`,
+          {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${session.token}`,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({
+              version: "1.0",
+              action: {
+                name: "cancel",
+                surfaceId: cancelSurface.surfaceId,
+                sourceComponentId: "cancel",
+                timestamp: new Date().toISOString(),
+                context: {},
+              },
+            }),
+          },
+        )
+      ).status,
+    ).toBe(200);
+    expect(shoppingProfiles.store.shoppingListItems("shared").map((item) => item.text)).toEqual([
+      "Flour",
+      "Olive oil",
+      "Tea",
+      "Brown rice",
+    ]);
+    expect(faux.state.callCount).toBe(8);
+    await client.close();
   });
 
   it("boots a fresh installation from host setup and restores its session after restart", async () => {

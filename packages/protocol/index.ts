@@ -11,6 +11,19 @@ export {
 } from "./lib/profile.ts";
 export { PROTOCOL_VERSION, isSupportedProtocolVersion } from "./lib/version.ts";
 export {
+  ShoppingListAccessSchema,
+  ShoppingListItemSchema,
+  ShoppingListSchema,
+  ShoppingListSettingsSchema,
+  ShoppingListItemChangeSchema,
+  ShoppingListSummarySchema,
+  type ShoppingList,
+  type ShoppingListAccess,
+  type ShoppingListItem,
+  type ShoppingListSettings,
+  type ShoppingListSummary,
+} from "./lib/shopping-list.ts";
+export {
   DAEMON_SERVICE_NAME,
   createHealthResponse,
   parseHealthResponse,

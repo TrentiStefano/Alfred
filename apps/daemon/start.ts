@@ -44,9 +44,10 @@ if (process.argv[2] === "setup-owner") {
   await serve();
 }
 
-function createOwnerRuntime(sqlitePath: string) {
+function createOwnerRuntime(sqlitePath: string, store: ReturnType<typeof openProfiles>) {
   return createPiDurableAgentRuntime({
     sqlitePath,
+    shoppingLists: { store, profileId: "owner" },
     searxng: {
       enabled: process.env.ALFRED_SEARXNG_ENABLED === "true",
       ...(process.env.ALFRED_SEARXNG_IMAGE !== undefined
@@ -65,18 +66,25 @@ function createOwnerRuntime(sqlitePath: string) {
   });
 }
 
-function createProfileRuntime(sqlitePath: string) {
+function createProfileRuntime(
+  sqlitePath: string,
+  profileId: string,
+  store: ReturnType<typeof openProfiles>,
+) {
   const { model } = loadMainAgentDefinition();
   return createPiDurableAgentRuntime({
     sqlitePath,
+    shoppingLists: { store, profileId },
     agentDefinitionPath: fileURLToPath(new URL("./agents/profile.example.md", import.meta.url)),
     ...(model === undefined ? {} : { modelSpec: model }),
   });
 }
 
 async function serve() {
-  const profiles = openProfileRuntimes(dataDir, (sqlitePath, owner) =>
-    owner ? createOwnerRuntime(sqlitePath) : createProfileRuntime(sqlitePath),
+  const profiles = openProfileRuntimes(dataDir, (sqlitePath, owner, profileId, store) =>
+    owner
+      ? createOwnerRuntime(sqlitePath, store)
+      : createProfileRuntime(sqlitePath, profileId, store),
   );
   if (existsSync(join(dataDir, "main.sqlite"))) await profiles.runtimeFor("owner");
   const server = await startDaemonServer({ host, port, profiles });

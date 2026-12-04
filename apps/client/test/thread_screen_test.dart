@@ -133,6 +133,287 @@ class _MemorySessionStorage implements ProfileSessionStorage {
 }
 
 void main() {
+  testWidgets('signed-in Alfred opens and pins the Shopping List Page', (
+    WidgetTester tester,
+  ) async {
+    final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+    bool pinned = false;
+    await tester.pumpWidget(
+      AlfredApp(
+        daemonBaseUri: Uri.parse('https://alfred.example'),
+        profileStorage: _MemorySessionStorage()..token = 'session-token',
+        httpClient: MockClient((http.Request request) async {
+          if (request.url.path == '/auth/session') {
+            return http.Response(
+              jsonEncode(<String, Object?>{
+                'username': 'owner',
+                'owner': true,
+                'passwordChangeRequired': false,
+              }),
+              200,
+            );
+          }
+          if (request.url.path == '/auth/agents/main/appearance') {
+            return http.Response('null', 200);
+          }
+          if (request.url.path == '/auth/shopping-list' &&
+              request.method == 'GET') {
+            return http.Response(
+              jsonEncode(<String, Object?>{
+                'enabled': true,
+                'access': 'edit',
+                'pinned': pinned,
+                'items': <Object?>[],
+              }),
+              200,
+            );
+          }
+          if (request.url.path == '/auth/shopping-list' &&
+              request.method == 'POST') {
+            final Map<String, Object?> body =
+                jsonDecode(request.body) as Map<String, Object?>;
+            pinned = body['pinned']! as bool;
+            return http.Response('{}', 200);
+          }
+          return http.Response('{}', 200);
+        }),
+        webSocketChannelFactory: (Uri _) => channel,
+      ),
+    );
+    await tester.pump();
+    channel.sendFromServer(
+      const DaemonSnapshotMessage(
+        protocolVersion: 1,
+        seq: 0,
+        thread: ThreadSnapshot(
+          id: 'main',
+          agentName: 'Alfred',
+          status: ThreadStatus.idle,
+          messages: <ThreadMessage>[],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Shopping List'));
+    await tester.pumpAndSettle();
+    expect(find.text('Shopping List'), findsOneWidget);
+    await tester.tap(find.byTooltip('Pin Shopping List Page'));
+    await tester.pumpAndSettle();
+    expect(pinned, isTrue);
+    expect(find.text('Shopping List'), findsWidgets);
+  });
+
+  testWidgets(
+    'signed-in Alfred renders v1.0 Shopping List drafts on desktop and phone',
+    (WidgetTester tester) async {
+      Map<String, Object?> makeDraft(String id, String stage) {
+        final bool picker = stage == 'picker';
+        final List<Map<String, Object?>> components = <Map<String, Object?>>[
+          <String, Object?>{
+            'id': 'root',
+            'component': 'Column',
+            'children': picker
+                ? <String>['title', 'list-shared', 'cancel']
+                : <String>['title', 'destination', 'items', 'submit', 'cancel'],
+          },
+          <String, Object?>{
+            'id': 'title',
+            'component': 'Text',
+            'text': picker
+                ? 'Choose a Shopping List'
+                : 'Review Shopping List batch',
+          },
+        ];
+        if (picker) {
+          components.addAll(<Map<String, Object?>>[
+            <String, Object?>{
+              'id': 'list-shared',
+              'component': 'Button',
+              'child': 'shared-label',
+              'action': <String, Object?>{
+                'event': <String, Object?>{
+                  'name': 'select',
+                  'context': <String, Object?>{'listId': 'shared'},
+                },
+              },
+            },
+            <String, Object?>{
+              'id': 'shared-label',
+              'component': 'Text',
+              'text': 'Shared Shopping List',
+            },
+          ]);
+        } else {
+          components.addAll(<Map<String, Object?>>[
+            <String, Object?>{
+              'id': 'destination',
+              'component': 'Text',
+              'text': 'Shared Shopping List',
+            },
+            <String, Object?>{
+              'id': 'items',
+              'component': 'TextField',
+              'value': <String, String>{'@path': '/itemsText'},
+              'usageHint': 'multiline',
+            },
+            <String, Object?>{
+              'id': 'submit',
+              'component': 'Button',
+              'child': 'submit-label',
+              'action': <String, Object?>{
+                'event': <String, Object?>{
+                  'name': 'submit',
+                  'context': <String, Object?>{
+                    'itemsText': <String, String>{'@path': '/itemsText'},
+                  },
+                },
+              },
+            },
+            <String, Object?>{
+              'id': 'submit-label',
+              'component': 'Text',
+              'text': 'Submit batch',
+            },
+          ]);
+        }
+        components.addAll(<Map<String, Object?>>[
+          <String, Object?>{
+            'id': 'cancel',
+            'component': 'Button',
+            'child': 'cancel-label',
+            'action': <String, Object?>{
+              'event': <String, Object?>{
+                'name': 'cancel',
+                'context': <String, Object?>{},
+              },
+            },
+          },
+          <String, Object?>{
+            'id': 'cancel-label',
+            'component': 'Text',
+            'text': 'Cancel',
+          },
+        ]);
+        return <String, Object?>{
+          'id': id,
+          'listId': picker ? null : 'shared',
+          'items': <String>['Tea', 'Rice'],
+          'status': stage,
+          'surface': <String, Object?>{
+            'version': '1.0',
+            'createSurface': <String, Object?>{
+              'surfaceId': '$id-$stage',
+              'catalogId': 'https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json',
+              'components': components,
+              'dataModel': <String, Object?>{
+                'itemsText': 'Tea\nRice',
+                'listId': picker ? null : 'shared',
+              },
+            },
+          },
+        };
+      }
+
+      final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+      Map<String, Object?> activeDraft = makeDraft('draft-desktop', 'picker');
+      final List<Map<String, Object?>> submitted = <Map<String, Object?>>[];
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1280, 900);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        AlfredApp(
+          daemonBaseUri: Uri.parse('https://alfred.example'),
+          profileStorage: _MemorySessionStorage()..token = 'session-token',
+          httpClient: MockClient((http.Request request) async {
+            if (request.url.path == '/auth/session') {
+              return http.Response(
+                jsonEncode(<String, Object?>{
+                  'username': 'owner',
+                  'owner': true,
+                  'passwordChangeRequired': false,
+                }),
+                200,
+              );
+            }
+            if (request.url.path == '/auth/agents/main/appearance') {
+              return http.Response('null', 200);
+            }
+            if (request.url.path == '/auth/shopping-list/drafts' &&
+                request.method == 'GET') {
+              return http.Response(
+                jsonEncode(<String, Object?>{
+                  'surfaces': <Object?>[activeDraft],
+                }),
+                200,
+              );
+            }
+            if (request.url.path.startsWith('/auth/shopping-list/drafts/') &&
+                request.method == 'POST') {
+              final Map<String, Object?> body =
+                  jsonDecode(request.body) as Map<String, Object?>;
+              final Map<String, Object?> action =
+                  body['action']! as Map<String, Object?>;
+              if (action['name'] == 'select') {
+                activeDraft = makeDraft('draft-desktop', 'draft');
+              } else if (action['name'] == 'submit') {
+                submitted.add(action);
+                activeDraft = makeDraft('draft-phone', 'picker');
+              } else if (action['name'] == 'cancel') {
+                activeDraft = <String, Object?>{};
+              }
+              return http.Response('{}', 200);
+            }
+            return http.Response('{}', 200);
+          }),
+          webSocketChannelFactory: (Uri _) => channel,
+        ),
+      );
+      await tester.pump();
+      channel.sendFromServer(
+        const DaemonSnapshotMessage(
+          protocolVersion: 1,
+          seq: 0,
+          thread: ThreadSnapshot(
+            id: 'main',
+            agentName: 'Alfred',
+            status: ThreadStatus.idle,
+            messages: <ThreadMessage>[],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Choose a Shopping List'), findsOneWidget);
+      await tester.tap(find.text('Shared Shopping List'));
+      await tester.pumpAndSettle();
+      expect(find.text('Review Shopping List batch'), findsOneWidget);
+      final Finder previewItems = find.byWidgetPredicate(
+        (Widget widget) =>
+            widget is TextField &&
+            widget.decoration?.labelText == 'Items (one per line)',
+      );
+      await tester.enterText(previewItems, 'Tea\nBrown rice');
+      await tester.tap(find.text('Submit batch'));
+      await tester.pumpAndSettle();
+      expect(submitted.single['context'], <String, Object?>{
+        'itemsText': 'Tea\nBrown rice',
+      });
+
+      tester.view.physicalSize = const Size(390, 844);
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+      expect(find.text('Choose a Shopping List'), findsOneWidget);
+      await tester.tap(find.text('Shared Shopping List'));
+      await tester.pumpAndSettle();
+      await tester.enterText(previewItems, 'Apples\nMilk');
+      await tester.tap(find.text('Submit batch'));
+      await tester.pumpAndSettle();
+      expect(submitted.last['context'], <String, Object?>{
+        'itemsText': 'Apples\nMilk',
+      });
+    },
+  );
+
   testWidgets('desktop menus navigate without replacing the live Thread', (
     WidgetTester tester,
   ) async {

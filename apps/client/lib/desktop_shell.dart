@@ -19,6 +19,8 @@ class DesktopShell extends StatefulWidget {
     required this.thread,
     required this.settings,
     this.onProfile,
+    this.onShoppingList,
+    this.shoppingListPinned = false,
   });
 
   final AgentAppearance agent;
@@ -31,6 +33,8 @@ class DesktopShell extends StatefulWidget {
   final Widget thread;
   final Widget settings;
   final VoidCallback? onProfile;
+  final VoidCallback? onShoppingList;
+  final bool shoppingListPinned;
 
   @override
   State<DesktopShell> createState() => _DesktopShellState();
@@ -163,6 +167,18 @@ class _DesktopShellState extends State<DesktopShell> {
                               collapsed: _collapsed,
                               selected: false,
                               onPressed: onProfile,
+                            ),
+                          if (widget.shoppingListPinned &&
+                              widget.onShoppingList != null)
+                            _NavigationButton(
+                              label: 'Shopping List',
+                              icon: const Icon(
+                                Icons.shopping_basket_outlined,
+                                size: 20,
+                              ),
+                              collapsed: _collapsed,
+                              selected: false,
+                              onPressed: widget.onShoppingList!,
                             ),
                         ],
                       ),

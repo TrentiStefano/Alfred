@@ -39,6 +39,8 @@ import {
 } from "./pi-projection.ts";
 import { sanitizeErrorMessage } from "./sanitize-error.ts";
 import { createSearxngConnector, type SearxngRuntimeConfig } from "./searxng.ts";
+import { createShoppingListTools } from "./shopping-list-tools.ts";
+import type { ProfileStore } from "./profiles.ts";
 
 const ENTRY_SCAN_PAGE_SIZE = 256;
 const WATCH_WINDOW_MIN = 200;
@@ -74,6 +76,7 @@ export interface PiDurableAgentRuntimeOptions {
   progress?: AgentProgressOptions;
   sqlitePrefix?: string;
   searxng?: SearxngRuntimeConfig;
+  shoppingLists?: { store: ProfileStore; profileId: string };
 }
 
 function resolveModelRef(spec: string | undefined, models: Models): ModelRef | undefined {
@@ -284,6 +287,11 @@ export async function createPiDurableAgentRuntime(
   const searxng =
     options.searxng?.enabled === true ? createSearxngConnector(options.searxng) : undefined;
   const registry = createRegistry();
+  if (options.shoppingLists !== undefined) {
+    registry.install(
+      createShoppingListTools(options.shoppingLists.store, options.shoppingLists.profileId),
+    );
+  }
   if (searxng !== undefined) {
     registry.install(searxng.extension);
   }

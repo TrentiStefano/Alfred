@@ -63,6 +63,21 @@ class ProfileRequestFailure implements Exception {
   final int status;
 }
 
+class ShoppingListAgentPolicy {
+  const ShoppingListAgentPolicy({
+    required this.mode,
+    required this.ownerExplicit,
+  });
+
+  final String mode;
+  final bool ownerExplicit;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'mode': mode,
+    'ownerExplicit': ownerExplicit,
+  };
+}
+
 class ProfileClient {
   ProfileClient(this.baseUri, this.httpClient);
 
@@ -103,6 +118,106 @@ class ProfileClient {
     return (result as List<Object?>).map(AlfredProfile.fromJson).toList();
   }
 
+  Future<Map<String, Object?>> shoppingListSettings(String token) async =>
+      (await _request('/auth/shopping-list/settings', token: token))
+          as Map<String, Object?>;
+
+  Future<Map<String, Object?>> updateShoppingListSettings(
+    String token, {
+    required bool enabled,
+    String? username,
+    String? access,
+    ShoppingListAgentPolicy? agentPolicy,
+  }) async {
+    final Map<String, Object?> body = <String, Object?>{'enabled': enabled};
+    if (username != null) body['username'] = username;
+    if (access != null) body['access'] = access;
+    if (agentPolicy != null) {
+      body['agentPolicy'] = agentPolicy.toJson();
+    }
+    return (await _request(
+      '/auth/shopping-list/settings',
+      token: token,
+      body: body,
+    )) as Map<String, Object?>;
+  }
+
+  Future<Map<String, Object?>> shoppingList(String token) async =>
+      (await _request('/auth/shopping-list', token: token))
+          as Map<String, Object?>;
+
+  Future<Map<String, Object?>> updateShoppingList(
+    String token,
+    Map<String, Object?> change,
+  ) async =>
+      (await _request('/auth/shopping-list', token: token, body: change))
+          as Map<String, Object?>;
+
+  Future<List<Map<String, Object?>>> shoppingListOperations(
+    String token,
+  ) async {
+    final Map<String, Object?> result = (await _request(
+      '/auth/shopping-list/operations',
+      token: token,
+    )) as Map<String, Object?>;
+    return (result['operations'] as List<Object?>).cast<Map<String, Object?>>();
+  }
+
+  Future<List<Map<String, Object?>>> shoppingListDrafts(String token) async {
+    final Map<String, Object?> result = (await _request(
+      '/auth/shopping-list/drafts',
+      token: token,
+    )) as Map<String, Object?>;
+    return (result['surfaces'] as List<Object?>).cast<Map<String, Object?>>();
+  }
+
+  Future<Map<String, Object?>> sendShoppingListA2uiAction(
+    String token,
+    String draftId,
+    String surfaceId,
+    String componentId,
+    String name, {
+    String? listId,
+    String? items,
+  }) async => (await _request(
+    '/auth/shopping-list/drafts/$draftId',
+    token: token,
+    body: <String, Object?>{
+      'version': '1.0',
+      'action': <String, Object?>{
+        'name': name,
+        'surfaceId': surfaceId,
+        'sourceComponentId': componentId,
+        'timestamp': DateTime.now().toUtc().toIso8601String(),
+        'context': _shoppingListActionContext(listId, items),
+      },
+    },
+  )) as Map<String, Object?>;
+
+  Future<void> decideShoppingListOperation(
+    String token,
+    String id,
+    String decision,
+  ) async {
+    await _request(
+      '/auth/shopping-list/operations/$id',
+      token: token,
+      body: <String, Object?>{'decision': decision},
+    );
+  }
+
+  Future<bool> setShoppingListStandingApproval(
+    String token,
+    String listId,
+    bool granted,
+  ) async =>
+      ((await _request(
+            '/auth/shopping-list/standing',
+            token: token,
+            body: <String, Object?>{'listId': listId, 'granted': granted},
+          )) as Map<String, Object?>)['granted']!
+          as bool;
+
   Future<AgentAppearance?> loadAgentAppearance(String token) async {
     final Object? result = await _request(_appearancePath, token: token);
     return result == null ? null : AgentAppearance.fromJson(result);
@@ -142,7 +257,7 @@ class ProfileClient {
   Future<Object?> _request(
     String path, {
     String? token,
-    Map<String, String>? body,
+    Map<String, Object?>? body,
   }) async {
     final Uri uri = baseUri.resolve(path);
     final Map<String, String> headers = <String, String>{
@@ -163,4 +278,15 @@ class ProfileClient {
     }
     return jsonDecode(response.body);
   }
+}
+
+Map<String, Object?> _shoppingListActionContext(String? listId, String? items) {
+  final Map<String, Object?> context = <String, Object?>{};
+  if (listId != null) {
+    context['listId'] = listId;
+  }
+  if (items != null) {
+    context['itemsText'] = items;
+  }
+  return context;
 }

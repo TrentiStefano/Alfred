@@ -1,0 +1,116 @@
+import { defineExtension, type ToolRegistration } from "@earendil-works/pi-durable";
+import { arr, bool, obj, opt, str, type Schema } from "@earendil-works/pi-schema";
+import type { RiskLevel } from "@alfred/plugin-sdk";
+import type { ProfileStore } from "./profiles.ts";
+
+export function createShoppingListTools(store: ProfileStore, profileId: string) {
+  const find = {
+    name: "shopping_list_find",
+    description: "Find Shopping Lists this Profile can edit. Risk level: read.",
+    parameters: obj({}),
+    risk: "read" as const,
+    replay: "safe" as const,
+    execute: () =>
+      Promise.resolve({
+        output: [
+          { type: "text" as const, text: JSON.stringify(store.eligibleShoppingLists(profileId)) },
+        ],
+      }),
+  } satisfies ToolRegistration<Schema<Record<string, never>>> & { risk: RiskLevel };
+  const addBatch = {
+    name: "shopping_list_add_batch",
+    description:
+      "Add a batch of items to an explicitly identified editable Shopping List. If destination is unclear, ask the Profile. Set review=true to request Approval. Risk level: write.",
+    parameters: obj({
+      items: arr(str({ minLength: 1, maxLength: 200 }), { minItems: 1, maxItems: 100 }),
+      review: opt(bool()),
+      listId: opt(str({ minLength: 1, maxLength: 64 })),
+    }),
+    risk: "write" as const,
+    replay: "safe" as const,
+    execute: ({ listId, items, review }, api) => {
+      if (review === true) {
+        const draft = store.createShoppingListDraft(
+          profileId,
+          `${String(api.taskId)}:${api.callId}`,
+          items,
+          listId,
+          true,
+        );
+        const text =
+          draft === undefined
+            ? "This Shopping List is unavailable or not editable. No items were added."
+            : `An editable Shopping List draft is ready in this Thread (surface ${draft.id}). No items were added yet.`;
+        return Promise.resolve({ output: [{ type: "text" as const, text }] });
+      }
+      if (listId === undefined) {
+        return Promise.resolve({
+          output: [
+            {
+              type: "text" as const,
+              text: "Ask the Profile to choose a Shopping List before adding items. No items were added.",
+            },
+          ],
+        });
+      }
+      const requestKey = `${String(api.taskId)}:${api.callId}`;
+      const operation = store.submitShoppingListBatch(profileId, requestKey, listId, items, false);
+      const message =
+        operation === undefined
+          ? "This Shopping List is unavailable or not editable. No items were added."
+          : operation.status === "pending"
+            ? `Approval requested for this batch (request ${operation.id}).`
+            : operation.status === "approved"
+              ? `Added ${String(items.length)} items to the Shopping List.`
+              : `This batch was ${operation.status}. No items were added.`;
+      return Promise.resolve({ output: [{ type: "text" as const, text: message }] });
+    },
+  } satisfies ToolRegistration<Schema<{ listId?: string; items: string[]; review?: boolean }>> & {
+    risk: RiskLevel;
+  };
+  const suggestPin = {
+    name: "shopping_list_suggest_pin",
+    description:
+      "Suggest that the active Profile pins the Shopping List Page. The Profile decides whether to apply it. Risk level: write.",
+    parameters: obj({}),
+    risk: "write" as const,
+    replay: "safe" as const,
+    execute: () => {
+      store.suggestShoppingListPin(profileId);
+      return Promise.resolve({
+        output: [
+          {
+            type: "text" as const,
+            text: "Suggested pinning the Shopping List Page. The Profile can accept or dismiss it from the Page.",
+          },
+        ],
+      });
+    },
+  } satisfies ToolRegistration<Schema<Record<string, never>>> & { risk: RiskLevel };
+  const proposeBatch = {
+    name: "shopping_list_propose_batch",
+    description:
+      "Create an editable Shopping List draft in the active Thread when the destination is ambiguous or the Profile should review a batch. This does not select a destination or add items until the Profile submits it. Risk level: write.",
+    parameters: obj({
+      items: arr(str({ minLength: 1, maxLength: 200 }), { minItems: 1, maxItems: 100 }),
+      listId: opt(str({ minLength: 1, maxLength: 64 })),
+    }),
+    risk: "write" as const,
+    replay: "safe" as const,
+    execute: ({ items, listId }, api) => {
+      const requestKey = `${String(api.taskId)}:${api.callId}`;
+      const draft = store.createShoppingListDraft(profileId, requestKey, items, listId);
+      const text =
+        draft === undefined
+          ? "No editable Shopping Lists are available. No items were added."
+          : draft.status === "picker" || draft.status === "draft"
+            ? `An editable Shopping List draft is ready in this Thread (surface ${draft.id}). No items were added yet.`
+            : "This Shopping List draft was already resolved. No items were added again.";
+      return Promise.resolve({ output: [{ type: "text" as const, text }] });
+    },
+  } satisfies ToolRegistration<Schema<{ items: string[]; listId?: string }>> & { risk: RiskLevel };
+  return defineExtension({
+    name: "shopping_list",
+    tools: [find, addBatch, proposeBatch, suggestPin],
+  });
+}
