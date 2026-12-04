@@ -27,6 +27,8 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
   late final http.Client _client = widget.httpClient ?? http.Client();
   Timer? _refreshTimer;
   List<Map<String, Object?>> _items = <Map<String, Object?>>[];
+  List<Map<String, Object?>> _lists = <Map<String, Object?>>[];
+  String? _activeListId;
   final TextEditingController _item = TextEditingController();
   String? _error;
   String _access = 'none';
@@ -80,6 +82,10 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
         _error = null;
         _access = data['access'] as String;
         _pinned = pinned;
+        _lists = (data['lists'] as List<Object?>? ?? <Object?>[
+          <String, Object?>{'id': 'shared', 'name': 'Shared list', 'kind': 'shared'},
+        ]).cast<Map<String, Object?>>();
+        _activeListId = data['activeListId'] as String? ?? 'shared';
         _items = (data['items'] as List<Object?>).cast<Map<String, Object?>>();
       });
       widget.onPinnedChanged?.call(pinned);
@@ -130,6 +136,11 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
       ),
       actions: <Widget>[
         IconButton(
+          tooltip: 'Create private list',
+          icon: const Icon(Icons.playlist_add),
+          onPressed: _error == null ? _createList : null,
+        ),
+        IconButton(
           tooltip: _pinned
               ? 'Unpin Shopping List Page'
               : 'Pin Shopping List Page',
@@ -173,6 +184,40 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
                 ],
               ),
             ),
+          if (_error == null && _lists.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: Row(
+                children: <Widget>[
+                  const Text('Active list'),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: DropdownButton<String>(
+                      isExpanded: true,
+                      value: _activeListId,
+                      items: _lists
+                          .map(
+                            (Map<String, Object?> list) => DropdownMenuItem<String>(
+                              value: list['id']! as String,
+                              child: Text(list['name']! as String),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: _busy
+                          ? null
+                          : (String? listId) {
+                              if (listId != null) {
+                                unawaited(_change(<String, Object?>{
+                                  'action': 'select_list',
+                                  'listId': listId,
+                                }));
+                              }
+                            },
+                    ),
+                  ),
+                ],
+              ),
+            ),
           Expanded(
             child: ListView(
               children: _items
@@ -186,6 +231,7 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
                                 'action': 'check',
                                 'id': item['id'],
                                 'checked': value ?? false,
+                                'listId': _activeListId,
                               })
                             : null,
                       ),
@@ -201,6 +247,7 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
                                   : () => _change(<String, Object?>{
                                       'action': 'remove',
                                       'id': item['id'],
+                                      'listId': _activeListId,
                                     }),
                             )
                           : null,
@@ -218,10 +265,43 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
     final String text = _item.text.trim();
     if (text.isEmpty) return;
     _item.clear();
-    unawaited(_change(<String, Object?>{'action': 'add', 'text': text}));
+    unawaited(_change(<String, Object?>{
+      'action': 'add',
+      'text': text,
+      'listId': _activeListId,
+    }));
+  }
+
+  Future<void> _createList() async {
+    String name = '';
+    final String? result = await showDialog<String>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        title: const Text('Create private list'),
+        content: TextField(
+          autofocus: true,
+          decoration: const InputDecoration(labelText: 'List name'),
+          onChanged: (String value) => name = value,
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, name.trim()),
+            child: const Text('Create'),
+          ),
+        ],
+      ),
+    );
+    if (result != null && result.trim().isNotEmpty) {
+      await _change(<String, Object?>{'action': 'create_list', 'name': result.trim()});
+    }
   }
 
   Future<void> _edit(Map<String, Object?> item) async {
+    final String? listId = _activeListId;
     String editedText = item['text']! as String;
     final String? result = await showDialog<String>(
       context: context,
@@ -250,6 +330,7 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
         'action': 'edit',
         'id': item['id'],
         'text': result,
+        'listId': listId,
       });
     }
   }

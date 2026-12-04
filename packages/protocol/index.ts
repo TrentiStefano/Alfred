@@ -16,10 +16,12 @@ export {
   ShoppingListSchema,
   ShoppingListSettingsSchema,
   ShoppingListItemChangeSchema,
+  ShoppingListSummarySchema,
   type ShoppingList,
   type ShoppingListAccess,
   type ShoppingListItem,
   type ShoppingListSettings,
+  type ShoppingListSummary,
 } from "./lib/shopping-list.ts";
 export {
   DAEMON_SERVICE_NAME,

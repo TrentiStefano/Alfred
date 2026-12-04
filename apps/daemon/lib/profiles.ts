@@ -82,7 +82,40 @@ export function openProfiles(path: string) {
     CREATE TABLE IF NOT EXISTS shopping_list_pages (
       profile_id TEXT PRIMARY KEY REFERENCES profiles(id), pinned INTEGER NOT NULL DEFAULT 0
     );
+    CREATE TABLE IF NOT EXISTS shopping_lists (
+      id TEXT PRIMARY KEY, owner_profile_id TEXT REFERENCES profiles(id),
+      name TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('shared', 'private'))
+    );
+    CREATE TABLE IF NOT EXISTS shopping_list_entries (
+      id TEXT PRIMARY KEY, list_id TEXT NOT NULL REFERENCES shopping_lists(id),
+      text TEXT NOT NULL, checked INTEGER NOT NULL DEFAULT 0, position INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS shopping_list_migrations (name TEXT PRIMARY KEY);
+    INSERT OR IGNORE INTO shopping_lists VALUES ('shared', NULL, 'Shared list', 'shared');
   `);
+  const pageColumns = db.prepare("PRAGMA table_info(shopping_list_pages)").all() as {
+    name: string;
+  }[];
+  if (!pageColumns.some((column) => column.name === "active_list_id")) {
+    db.exec("ALTER TABLE shopping_list_pages ADD COLUMN active_list_id TEXT");
+  }
+  const legacyItemsCopied = db
+    .prepare("SELECT name FROM shopping_list_migrations WHERE name = 'shared_items_copied'")
+    .get();
+  if (legacyItemsCopied === undefined) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.exec(`
+        INSERT OR IGNORE INTO shopping_list_entries (id, list_id, text, checked, position)
+          SELECT id, 'shared', text, checked, position FROM shopping_list_items;
+        INSERT INTO shopping_list_migrations VALUES ('shared_items_copied');
+      `);
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
 
   function byUsername(username: string): Account | undefined {
     return db.prepare("SELECT * FROM profiles WHERE username = ?").get(username) as unknown as
@@ -212,40 +245,97 @@ export function openProfiles(path: string) {
         ).run(account.id, access);
       return true;
     },
-    shoppingListItems(): ShoppingListItem[] {
+    shoppingListItems(listId = "shared"): ShoppingListItem[] {
       return (
         db
-          .prepare("SELECT id, text, checked FROM shopping_list_items ORDER BY position, id")
-          .all() as { id: string; text: string; checked: number }[]
+          .prepare(
+            "SELECT id, text, checked FROM shopping_list_entries WHERE list_id = ? ORDER BY position, id",
+          )
+          .all(listId) as { id: string; text: string; checked: number }[]
       ).map((item) => ({ id: item.id, text: item.text, checked: item.checked === 1 }));
     },
+    shoppingListSummaries(profileId: string, sharedAccess: ShoppingListAccess) {
+      return db
+        .prepare(
+          `SELECT id, name, kind FROM shopping_lists
+         WHERE (kind = 'shared' AND ? <> 'none') OR owner_profile_id = ?
+         ORDER BY CASE kind WHEN 'shared' THEN 0 ELSE 1 END, name COLLATE NOCASE, id`,
+        )
+        .all(sharedAccess, profileId) as { id: string; name: string; kind: "shared" | "private" }[];
+    },
+    shoppingListAccessFor(profileId: string, listId: string): ShoppingListAccess {
+      const list = db
+        .prepare("SELECT kind, owner_profile_id FROM shopping_lists WHERE id = ?")
+        .get(listId) as { kind: "shared" | "private"; owner_profile_id: string | null } | undefined;
+      if (list === undefined) return "none";
+      if (list.kind === "private") return list.owner_profile_id === profileId ? "edit" : "none";
+      return profileId === "owner" ? "edit" : this.shoppingListAccess(profileId);
+    },
+    createPrivateShoppingList(profileId: string, name: string): string {
+      const id = randomUUID();
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        db.prepare("INSERT INTO shopping_lists VALUES (?, ?, ?, 'private')").run(
+          id,
+          profileId,
+          name,
+        );
+        db.prepare(
+          "INSERT INTO shopping_list_pages (profile_id, pinned, active_list_id) VALUES (?, 0, ?) ON CONFLICT(profile_id) DO UPDATE SET active_list_id = excluded.active_list_id",
+        ).run(profileId, id);
+        db.exec("COMMIT");
+        return id;
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    },
+    shoppingListActive(profileId: string, sharedAccess: ShoppingListAccess): string | null {
+      const selected = db
+        .prepare("SELECT active_list_id FROM shopping_list_pages WHERE profile_id = ?")
+        .get(profileId) as { active_list_id: string | null } | undefined;
+      const id = selected?.active_list_id;
+      if (id !== null && id !== undefined && this.shoppingListAccessFor(profileId, id) !== "none")
+        return id;
+      return this.shoppingListSummaries(profileId, sharedAccess)[0]?.id ?? null;
+    },
+    setShoppingListActive(profileId: string, listId: string): boolean {
+      if (this.shoppingListAccessFor(profileId, listId) === "none") return false;
+      db.prepare(
+        "INSERT INTO shopping_list_pages (profile_id, pinned, active_list_id) VALUES (?, 0, ?) ON CONFLICT(profile_id) DO UPDATE SET active_list_id = excluded.active_list_id",
+      ).run(profileId, listId);
+      return true;
+    },
     changeShoppingList(
+      listId: string,
       change:
-        | { action: "add"; text: string }
-        | { action: "edit"; id: string; text: string }
-        | { action: "check"; id: string; checked: boolean }
-        | { action: "remove"; id: string },
+        | { action: "add"; text: string; listId?: string | undefined }
+        | { action: "edit"; id: string; text: string; listId?: string | undefined }
+        | { action: "check"; id: string; checked: boolean; listId?: string | undefined }
+        | { action: "remove"; id: string; listId?: string | undefined },
     ): boolean {
       if (change.action === "add") {
         db.prepare(
-          "INSERT INTO shopping_list_items VALUES (?, ?, 0, COALESCE((SELECT MAX(position) + 1 FROM shopping_list_items), 0))",
-        ).run(randomUUID(), change.text);
+          "INSERT INTO shopping_list_entries VALUES (?, ?, ?, 0, COALESCE((SELECT MAX(position) + 1 FROM shopping_list_entries WHERE list_id = ?), 0))",
+        ).run(randomUUID(), listId, change.text, listId);
         return true;
       }
       if (change.action === "edit")
         return (
           db
-            .prepare("UPDATE shopping_list_items SET text = ? WHERE id = ?")
-            .run(change.text, change.id).changes === 1
+            .prepare("UPDATE shopping_list_entries SET text = ? WHERE id = ? AND list_id = ?")
+            .run(change.text, change.id, listId).changes === 1
         );
       if (change.action === "check")
         return (
           db
-            .prepare("UPDATE shopping_list_items SET checked = ? WHERE id = ?")
-            .run(Number(change.checked), change.id).changes === 1
+            .prepare("UPDATE shopping_list_entries SET checked = ? WHERE id = ? AND list_id = ?")
+            .run(Number(change.checked), change.id, listId).changes === 1
         );
       return (
-        db.prepare("DELETE FROM shopping_list_items WHERE id = ?").run(change.id).changes === 1
+        db
+          .prepare("DELETE FROM shopping_list_entries WHERE id = ? AND list_id = ?")
+          .run(change.id, listId).changes === 1
       );
     },
     shoppingListPinned(profileId: string): boolean {
@@ -256,7 +346,7 @@ export function openProfiles(path: string) {
     },
     setShoppingListPinned(profileId: string, pinned: boolean): void {
       db.prepare(
-        "INSERT INTO shopping_list_pages VALUES (?, ?) ON CONFLICT(profile_id) DO UPDATE SET pinned = excluded.pinned",
+        "INSERT INTO shopping_list_pages (profile_id, pinned) VALUES (?, ?) ON CONFLICT(profile_id) DO UPDATE SET pinned = excluded.pinned",
       ).run(profileId, Number(pinned));
     },
     shoppingListSettings() {

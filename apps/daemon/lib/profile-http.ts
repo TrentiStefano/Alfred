@@ -53,29 +53,31 @@ export function profileHttp(store: ProfileStore) {
         reply(404, { error: "module_disabled" });
         return;
       }
-      const access = identity.owner ? "edit" : store.shoppingListAccess(identity.id);
-      if (access === "none") {
-        reply(403, { error: "access_denied" });
-        return;
-      }
-      if (method === "GET") {
-        reply(200, {
+      const currentSharedAccess = () =>
+        identity!.owner ? "edit" : store.shoppingListAccess(identity!.id);
+      const snapshot = () => {
+        const sharedAccess = currentSharedAccess();
+        const lists = store.shoppingListSummaries(identity!.id, sharedAccess);
+        const activeListId = store.shoppingListActive(identity!.id, sharedAccess);
+        const access =
+          activeListId === null ? "none" : store.shoppingListAccessFor(identity!.id, activeListId);
+        return {
           enabled: true,
           access,
-          pinned: store.shoppingListPinned(identity.id),
-          items: store.shoppingListItems(),
-        });
+          pinned: store.shoppingListPinned(identity!.id),
+          lists,
+          activeListId,
+          items: activeListId === null ? [] : store.shoppingListItems(activeListId),
+        };
+      };
+      if (method === "GET") {
+        reply(200, snapshot());
         return;
       }
       const body = await readJson(req);
       identity = store.identity(bearer);
       if (identity === undefined || !store.shoppingListEnabled()) {
         unauthorized();
-        return;
-      }
-      const currentAccess = identity.owner ? "edit" : store.shoppingListAccess(identity.id);
-      if (currentAccess === "none") {
-        reply(403, { error: "access_denied" });
         return;
       }
       if (
@@ -88,25 +90,40 @@ export function profileHttp(store: ProfileStore) {
         reply(200, { pinned: body.pinned });
         return;
       }
-      if (currentAccess !== "edit") {
-        reply(403, { error: "access_denied" });
-        return;
-      }
       const change = ShoppingListItemChangeSchema.safeParse(body);
       if (!change.success) {
         reply(400, { error: "invalid_item_change" });
         return;
       }
-      if (!store.changeShoppingList(change.data)) {
+      if (change.data.action === "create_list") {
+        store.createPrivateShoppingList(identity.id, change.data.name);
+        reply(200, snapshot());
+        return;
+      }
+      if (change.data.action === "select_list") {
+        if (!store.setShoppingListActive(identity.id, change.data.listId)) {
+          reply(404, { error: "access_denied" });
+          return;
+        }
+        reply(200, snapshot());
+        return;
+      }
+      const targetListId =
+        "listId" in change.data && change.data.listId !== undefined ? change.data.listId : "shared";
+      const listAccess = store.shoppingListAccessFor(identity.id, targetListId);
+      if (listAccess === "none") {
+        reply(404, { error: "access_denied" });
+        return;
+      }
+      if (listAccess !== "edit") {
+        reply(403, { error: "access_denied" });
+        return;
+      }
+      if (!store.changeShoppingList(targetListId, change.data)) {
         reply(404, { error: "item_not_found" });
         return;
       }
-      reply(200, {
-        enabled: true,
-        access,
-        pinned: store.shoppingListPinned(identity.id),
-        items: store.shoppingListItems(),
-      });
+      reply(200, snapshot());
       return;
     }
     if (path === "/auth/shopping-list/settings" && (method === "GET" || method === "POST")) {

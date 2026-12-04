@@ -72,10 +72,58 @@ describe("shared Shopping List HTTP boundary", () => {
     expect(
       (await request("/auth/shopping-list/settings", owner.token, { enabled: true })).status,
     ).toBe(200);
-    expect((await request("/auth/shopping-list", guest.token)).status).toBe(403);
+    const privateListResponse = await request("/auth/shopping-list", guest.token, {
+      action: "create_list",
+      name: "Personal",
+    });
+    expect(privateListResponse.status).toBe(200);
+    const privateList = (await privateListResponse.json()) as {
+      activeListId: string;
+      lists: { id: string; name: string; kind: string }[];
+      items: { text: string }[];
+    };
+    expect(privateList.lists).toContainEqual({
+      id: privateList.activeListId,
+      name: "Personal",
+      kind: "private",
+    });
+    expect(privateList.items).toEqual([]);
     expect(
-      (await request("/auth/shopping-list", guest.token, { action: "add", text: "Milk" })).status,
-    ).toBe(403);
+      (
+        await request("/auth/shopping-list", guest.token, {
+          action: "add",
+          text: "Private tea",
+          listId: privateList.activeListId,
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await request("/auth/shopping-list", owner.token, {
+          action: "select_list",
+          listId: privateList.activeListId,
+        })
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await request("/auth/shopping-list", owner.token, {
+          action: "add",
+          text: "Should stay private",
+          listId: privateList.activeListId,
+        })
+      ).status,
+    ).toBe(404);
+    expect((await request("/auth/shopping-list", owner.token)).status).toBe(200);
+    expect((await request("/auth/shopping-list", guest.token)).status).toBe(200);
+    expect(
+      (
+        await request("/auth/shopping-list", guest.token, {
+          action: "select_list",
+          listId: "shared",
+        })
+      ).status,
+    ).toBe(404);
     expect(
       (
         await request("/auth/shopping-list/settings", owner.token, {
@@ -86,6 +134,14 @@ describe("shared Shopping List HTTP boundary", () => {
       ).status,
     ).toBe(200);
     expect((await request("/auth/shopping-list", guest.token)).status).toBe(200);
+    expect(
+      (
+        await request("/auth/shopping-list", guest.token, {
+          action: "select_list",
+          listId: "shared",
+        })
+      ).status,
+    ).toBe(200);
     expect(
       (await request("/auth/shopping-list", guest.token, { action: "add", text: "Bread" })).status,
     ).toBe(403);
@@ -154,13 +210,21 @@ describe("shared Shopping List HTTP boundary", () => {
         })
       ).status,
     ).toBe(200);
-    expect((await request("/auth/shopping-list", guest.token)).status).toBe(403);
+    expect((await request("/auth/shopping-list", guest.token)).status).toBe(200);
     expect(
       (
         await request("/auth/shopping-list/settings", owner.token, {
           enabled: true,
           username: "guest",
           access: "view",
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await request("/auth/shopping-list", guest.token, {
+          action: "select_list",
+          listId: privateList.activeListId,
         })
       ).status,
     ).toBe(200);
@@ -181,8 +245,9 @@ describe("shared Shopping List HTTP boundary", () => {
       { headers: { authorization: `Bearer ${guest.token}` } },
     );
     expect(await guestAfterRestart.json()).toMatchObject({
-      access: "view",
-      items: [{ text: "Oat milk", checked: true }],
+      access: "edit",
+      activeListId: privateList.activeListId,
+      items: [{ text: "Private tea", checked: false }],
       pinned: true,
     });
   });
