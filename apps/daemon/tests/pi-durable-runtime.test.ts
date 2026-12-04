@@ -217,6 +217,25 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
       },
       fauxAssistantMessage(
         fauxToolCall(
+          "shopping_list_add_batch",
+          { listId: "shared", items: ["Review me"], review: true },
+          { id: "shopping-draft-review" },
+        ),
+        { stopReason: "toolUse" },
+      ),
+      (context) => {
+        const result = context.messages.find(
+          (message) =>
+            message.role === "toolResult" && message.toolCallId === "shopping-draft-review",
+        );
+        const text =
+          result?.role === "toolResult" && result.content[0]?.type === "text"
+            ? result.content[0].text
+            : "";
+        return fauxAssistantMessage(text);
+      },
+      fauxAssistantMessage(
+        fauxToolCall(
           "shopping_list_propose_batch",
           { items: ["Cancel me"], listId: "shared" },
           { id: "shopping-draft-cancel" },
@@ -370,6 +389,7 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
       }
     ).createSurface;
     expect(preview?.status).toBe("draft");
+    expect(preview?.reviewRequested).toBe(false);
     expect(previewSurface.components).toContainEqual({
       id: "items",
       component: "TextField",
@@ -426,6 +446,57 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
     client.sendJson(
       createSubmitMessage({
         threadId: DEFAULT_MAIN_THREAD_ID,
+        requestId: "req-shopping-review",
+        text: "Add the requested items with Approval",
+      }),
+    );
+    await client.nextMessage();
+    await collectTurnDeltas(client);
+    const reviewPayload = (await (
+      await fetch(`http://127.0.0.1:${String(server.port)}/auth/shopping-list/drafts`, {
+        headers: { authorization: `Bearer ${session.token}` },
+      })
+    ).json()) as { surfaces: Array<Record<string, unknown>> };
+    const reviewDraft = reviewPayload.surfaces[0];
+    expect(reviewDraft?.status).toBe("draft");
+    expect(reviewDraft?.reviewRequested).toBe(true);
+    const reviewSurface = (
+      reviewDraft?.surface as {
+        createSurface: { surfaceId: string };
+      }
+    ).createSurface;
+    const reviewResponse = await fetch(
+      `http://127.0.0.1:${String(server.port)}/auth/shopping-list/drafts/${String(reviewDraft?.id)}`,
+      {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${session.token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          version: "1.0",
+          action: {
+            name: "submit",
+            surfaceId: reviewSurface.surfaceId,
+            sourceComponentId: "submit",
+            timestamp: new Date().toISOString(),
+            context: { itemsText: "Review me" },
+          },
+        }),
+      },
+    );
+    expect(reviewResponse.status).toBe(200);
+    await expect(reviewResponse.json()).resolves.toMatchObject({ approval: true });
+    expect(shoppingProfiles.store.shoppingListItems("shared").map((item) => item.text)).toEqual([
+      "Flour",
+      "Olive oil",
+      "Tea",
+      "Brown rice",
+    ]);
+
+    client.sendJson(
+      createSubmitMessage({
+        threadId: DEFAULT_MAIN_THREAD_ID,
         requestId: "req-shopping-cancel",
         text: "Prepare another batch",
       }),
@@ -438,6 +509,7 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
       })
     ).json()) as { surfaces: Array<Record<string, unknown>> };
     const cancelDraft = cancelPayload.surfaces[0];
+    expect(cancelDraft?.reviewRequested).toBe(false);
     const cancelSurface = (cancelDraft?.surface as { createSurface: { surfaceId: string } })
       .createSurface;
     expect(
@@ -470,7 +542,7 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
       "Tea",
       "Brown rice",
     ]);
-    expect(faux.state.callCount).toBe(6);
+    expect(faux.state.callCount).toBe(8);
     await client.close();
   });
 

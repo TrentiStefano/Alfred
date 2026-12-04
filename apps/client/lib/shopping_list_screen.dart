@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
@@ -27,6 +26,10 @@ class ShoppingListScreen extends StatefulWidget {
 
 class _ShoppingListScreenState extends State<ShoppingListScreen> {
   late final http.Client _client = widget.httpClient ?? http.Client();
+  late final ProfileClient _profileClient = ProfileClient(
+    widget.baseUri,
+    _client,
+  );
   Timer? _refreshTimer;
   List<Map<String, Object?>> _items = <Map<String, Object?>>[];
   List<Map<String, Object?>> _lists = <Map<String, Object?>>[];
@@ -63,33 +66,16 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
   Future<void> _refresh() async {
     final int version = ++_requestVersion;
     try {
-      final http.Response response = await _client.get(
-        widget.baseUri.resolve('/auth/shopping-list'),
-        headers: <String, String>{'authorization': 'Bearer ${widget.token}'},
+      final Map<String, Object?> data = await _profileClient.shoppingList(
+        widget.token,
       );
       if (!mounted || version != _requestVersion) {
         return;
       }
-      if (response.statusCode != 200) {
-        setState(() {
-          _error = response.statusCode == 403
-              ? 'You do not have access to the shared Shopping List.'
-              : response.statusCode == 404
-              ? 'The Shopping List Module is disabled.'
-              : 'Could not load the Shopping List.';
-          _items = <Map<String, Object?>>[];
-        });
-        return;
-      }
-      final Map<String, Object?> data =
-          jsonDecode(response.body) as Map<String, Object?>;
       final bool pinned = data['pinned'] as bool;
       List<Map<String, Object?>> operations = <Map<String, Object?>>[];
       try {
-        operations = await ProfileClient(
-          widget.baseUri,
-          _client,
-        ).shoppingListOperations(widget.token);
+        operations = await _profileClient.shoppingListOperations(widget.token);
       } catch (_) {
         operations = <Map<String, Object?>>[];
       }
@@ -117,6 +103,17 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
         _items = (data['items'] as List<Object?>).cast<Map<String, Object?>>();
       });
       widget.onPinnedChanged?.call(pinned);
+    } on ProfileRequestFailure catch (failure) {
+      if (mounted) {
+        setState(() {
+          _error = failure.status == 403
+              ? 'You do not have access to the shared Shopping List.'
+              : failure.status == 404
+              ? 'The Shopping List Module is disabled.'
+              : 'Could not load the Shopping List.';
+          _items = <Map<String, Object?>>[];
+        });
+      }
     } catch (_) {
       if (mounted) {
         setState(() => _error = 'Could not connect to the Shopping List.');
@@ -131,17 +128,10 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
     ++_requestVersion;
     setState(() => _busy = true);
     try {
-      final http.Response response = await _client.post(
-        widget.baseUri.resolve('/auth/shopping-list'),
-        headers: <String, String>{
-          'authorization': 'Bearer ${widget.token}',
-          'content-type': 'application/json',
-        },
-        body: jsonEncode(change),
-      );
-      if (response.statusCode == 200) {
-        await _refresh();
-      } else if (mounted) {
+      await _profileClient.updateShoppingList(widget.token, change);
+      await _refresh();
+    } on ProfileRequestFailure {
+      if (mounted) {
         setState(() => _error = 'The Shopping List change was rejected.');
       }
     } catch (_) {
@@ -157,10 +147,11 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
     final String? listId = _activeListId;
     if (listId == null) return;
     try {
-      final bool saved = await ProfileClient(
-        widget.baseUri,
-        _client,
-      ).setShoppingListStandingApproval(widget.token, listId, granted);
+      final bool saved = await _profileClient.setShoppingListStandingApproval(
+        widget.token,
+        listId,
+        granted,
+      );
       if (mounted) setState(() => _standingApproval = saved);
     } catch (_) {
       if (mounted) {
@@ -241,7 +232,7 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
     String decision,
   ) async {
     try {
-      await ProfileClient(widget.baseUri, _client).decideShoppingListOperation(
+      await _profileClient.decideShoppingListOperation(
         widget.token,
         operation['id']! as String,
         decision,

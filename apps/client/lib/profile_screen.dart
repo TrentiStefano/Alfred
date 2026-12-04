@@ -335,8 +335,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                 .updateShoppingListSettings(
                                   session.token,
                                   enabled: _shoppingEnabled,
-                                  agentMode: mode,
-                                  ownerExplicit: _ownerExplicit,
+                                  agentPolicy: ShoppingListAgentPolicy(
+                                    mode: mode,
+                                    ownerExplicit: _ownerExplicit,
+                                  ),
                                 );
                             final Map<String, Object?> policy =
                                 settings['agentPolicy']!
@@ -364,8 +366,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             .updateShoppingListSettings(
                               session.token,
                               enabled: _shoppingEnabled,
-                              agentMode: _shoppingAgentMode,
-                              ownerExplicit: required,
+                              agentPolicy: ShoppingListAgentPolicy(
+                                mode: _shoppingAgentMode,
+                                ownerExplicit: required,
+                              ),
                             );
                         final Map<String, Object?> policy =
                             settings['agentPolicy']! as Map<String, Object?>;

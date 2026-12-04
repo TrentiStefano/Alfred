@@ -107,6 +107,7 @@ export function openProfiles(path: string) {
       id TEXT PRIMARY KEY, profile_id TEXT NOT NULL REFERENCES profiles(id),
       request_key TEXT NOT NULL, list_id TEXT REFERENCES shopping_lists(id),
       items TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL,
+      review_requested INTEGER NOT NULL DEFAULT 0,
       UNIQUE(profile_id, request_key)
     );
     CREATE TABLE IF NOT EXISTS shopping_list_migrations (name TEXT PRIMARY KEY);
@@ -117,6 +118,14 @@ export function openProfiles(path: string) {
   }[];
   if (!pageColumns.some((column) => column.name === "active_list_id")) {
     db.exec("ALTER TABLE shopping_list_pages ADD COLUMN active_list_id TEXT");
+  }
+  const draftColumns = db.prepare("PRAGMA table_info(shopping_list_drafts)").all() as {
+    name: string;
+  }[];
+  if (!draftColumns.some((column) => column.name === "review_requested")) {
+    db.exec(
+      "ALTER TABLE shopping_list_drafts ADD COLUMN review_requested INTEGER NOT NULL DEFAULT 0",
+    );
   }
   const legacyItemsCopied = db
     .prepare("SELECT name FROM shopping_list_migrations WHERE name = 'shared_items_copied'")
@@ -426,20 +435,29 @@ export function openProfiles(path: string) {
       requestKey: string,
       items: string[],
       listId?: string,
+      reviewRequested = false,
     ) {
       if (!this.shoppingListEnabled()) return undefined;
       const existing = db
         .prepare(
-          "SELECT id, list_id, items, status FROM shopping_list_drafts WHERE profile_id = ? AND request_key = ?",
+          "SELECT id, list_id, items, status, review_requested FROM shopping_list_drafts WHERE profile_id = ? AND request_key = ?",
         )
         .get(profileId, requestKey) as
-        { id: string; list_id: string | null; items: string; status: string } | undefined;
+        | {
+            id: string;
+            list_id: string | null;
+            items: string;
+            status: string;
+            review_requested: number;
+          }
+        | undefined;
       if (existing !== undefined) {
         return {
           id: existing.id,
           listId: existing.list_id,
           items: JSON.parse(existing.items) as string[],
           status: existing.status,
+          reviewRequested: existing.review_requested === 1,
         };
       }
       const eligible = this.eligibleShoppingLists(profileId);
@@ -450,7 +468,9 @@ export function openProfiles(path: string) {
         return undefined;
       const id = randomUUID();
       const status = listId === undefined ? "picker" : "draft";
-      db.prepare("INSERT INTO shopping_list_drafts VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+      db.prepare(
+        "INSERT INTO shopping_list_drafts (id, profile_id, request_key, list_id, items, status, created_at, review_requested) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      ).run(
         id,
         profileId,
         requestKey,
@@ -458,22 +478,36 @@ export function openProfiles(path: string) {
         JSON.stringify(items),
         status,
         new Date().toISOString(),
+        reviewRequested ? 1 : 0,
       );
-      return { id, listId: listId ?? null, items: [...items], status };
+      return {
+        id,
+        listId: listId ?? null,
+        items: [...items],
+        status,
+        reviewRequested,
+      };
     },
     shoppingListDrafts(profileId: string) {
       if (!this.shoppingListEnabled()) return [];
       return (
         db
           .prepare(
-            "SELECT id, list_id, items, status FROM shopping_list_drafts WHERE profile_id = ? AND status IN ('picker', 'draft') ORDER BY created_at",
+            "SELECT id, list_id, items, status, review_requested FROM shopping_list_drafts WHERE profile_id = ? AND status IN ('picker', 'draft') ORDER BY created_at",
           )
-          .all(profileId) as { id: string; list_id: string | null; items: string; status: string }[]
+          .all(profileId) as {
+          id: string;
+          list_id: string | null;
+          items: string;
+          status: string;
+          review_requested: number;
+        }[]
       ).map((draft) => ({
         id: draft.id,
         listId: draft.list_id,
         items: JSON.parse(draft.items) as string[],
         status: draft.status,
+        reviewRequested: draft.review_requested === 1,
       }));
     },
     transitionShoppingListDraft(
@@ -485,10 +519,17 @@ export function openProfiles(path: string) {
     ) {
       const draft = db
         .prepare(
-          "SELECT request_key, list_id, items, status FROM shopping_list_drafts WHERE id = ? AND profile_id = ?",
+          "SELECT request_key, list_id, items, status, review_requested FROM shopping_list_drafts WHERE id = ? AND profile_id = ?",
         )
         .get(id, profileId) as
-        { request_key: string; list_id: string | null; items: string; status: string } | undefined;
+        | {
+            request_key: string;
+            list_id: string | null;
+            items: string;
+            status: string;
+            review_requested: number;
+          }
+        | undefined;
       if (draft === undefined || !this.shoppingListEnabled()) return undefined;
       if (action === "cancel") {
         if (draft.status !== "picker" && draft.status !== "draft") return undefined;
@@ -545,7 +586,7 @@ export function openProfiles(path: string) {
         `draft:${id}:${draft.request_key}`,
         draft.list_id,
         batch,
-        false,
+        draft.review_requested === 1,
       );
       if (submitted === undefined || submitted.status === "conflict") return undefined;
       db.prepare(

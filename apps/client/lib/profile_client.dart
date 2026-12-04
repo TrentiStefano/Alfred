@@ -63,6 +63,21 @@ class ProfileRequestFailure implements Exception {
   final int status;
 }
 
+class ShoppingListAgentPolicy {
+  const ShoppingListAgentPolicy({
+    required this.mode,
+    required this.ownerExplicit,
+  });
+
+  final String mode;
+  final bool ownerExplicit;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'mode': mode,
+    'ownerExplicit': ownerExplicit,
+  };
+}
+
 class ProfileClient {
   ProfileClient(this.baseUri, this.httpClient);
 
@@ -112,17 +127,13 @@ class ProfileClient {
     required bool enabled,
     String? username,
     String? access,
-    String? agentMode,
-    bool? ownerExplicit,
+    ShoppingListAgentPolicy? agentPolicy,
   }) async {
     final Map<String, Object?> body = <String, Object?>{'enabled': enabled};
     if (username != null) body['username'] = username;
     if (access != null) body['access'] = access;
-    if (agentMode != null || ownerExplicit != null) {
-      body['agentPolicy'] = <String, Object?>{
-        'mode': agentMode ?? 'explicit',
-        'ownerExplicit': ownerExplicit ?? false,
-      };
+    if (agentPolicy != null) {
+      body['agentPolicy'] = agentPolicy.toJson();
     }
     return (await _request(
       '/auth/shopping-list/settings',
@@ -130,6 +141,17 @@ class ProfileClient {
       body: body,
     )) as Map<String, Object?>;
   }
+
+  Future<Map<String, Object?>> shoppingList(String token) async =>
+      (await _request('/auth/shopping-list', token: token))
+          as Map<String, Object?>;
+
+  Future<Map<String, Object?>> updateShoppingList(
+    String token,
+    Map<String, Object?> change,
+  ) async =>
+      (await _request('/auth/shopping-list', token: token, body: change))
+          as Map<String, Object?>;
 
   Future<List<Map<String, Object?>>> shoppingListOperations(
     String token,

@@ -35,6 +35,7 @@ export function createShoppingListTools(store: ProfileStore, profileId: string) 
           `${String(api.taskId)}:${api.callId}`,
           items,
           listId,
+          true,
         );
         const text =
           draft === undefined
