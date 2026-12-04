@@ -40,11 +40,13 @@ class _AgentEditorState extends State<AgentEditor> {
         AgentAppearance(name: name, avatar: _avatar, ink: _ink),
       );
       if (mounted) Navigator.of(context).pop(saved);
-    } catch (_) {
+    } catch (error) {
       if (!mounted) return;
       setState(() {
         _saving = false;
-        _error = 'Could not save Agent appearance. Try again.';
+        _error = error is DuplicateAgentName
+            ? 'An Agent in this Profile already uses that name.'
+            : 'Could not save Agent appearance. Try again.';
       });
     }
   }

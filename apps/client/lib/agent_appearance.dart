@@ -33,9 +33,30 @@ class AgentAppearance {
     this.ink = AgentInk.black,
   });
 
+  factory AgentAppearance.fromJson(Object? value) {
+    final Map<String, Object?> data = value as Map<String, Object?>;
+    return AgentAppearance(
+      name: data['name'] as String,
+      avatar: AgentAvatar.values.firstWhere(
+        (AgentAvatar avatar) => avatar.assetName == data['avatarId'],
+      ),
+      ink: AgentInk.values.byName(data['ink'] as String),
+    );
+  }
+
   final String name;
   final AgentAvatar avatar;
   final AgentInk ink;
+
+  Map<String, String> toJson() => <String, String>{
+    'name': name,
+    'avatarId': avatar.assetName,
+    'ink': ink.name,
+  };
+}
+
+class DuplicateAgentName implements Exception {
+  const DuplicateAgentName();
 }
 
 /// Returns the appearance accepted by the daemon.

@@ -3,7 +3,13 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
-import { ProfileCredentialsSchema, ProfilePasswordSchema, type Profile } from "@alfred/protocol";
+import {
+  AgentAppearanceSchema,
+  ProfileCredentialsSchema,
+  ProfilePasswordSchema,
+  type AgentAppearance,
+  type Profile,
+} from "@alfred/protocol";
 import type { AgentRuntime } from "./agent-runtime.ts";
 
 const derive = promisify(scrypt);
@@ -53,6 +59,16 @@ export function openProfiles(path: string) {
       expires INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS sessions_by_profile ON profile_sessions(profile_id);
+    CREATE TABLE IF NOT EXISTS agent_appearances (
+      profile_id TEXT NOT NULL REFERENCES profiles(id),
+      agent_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      name_key TEXT NOT NULL,
+      avatar_id TEXT NOT NULL,
+      ink TEXT NOT NULL,
+      PRIMARY KEY (profile_id, agent_id),
+      UNIQUE (profile_id, name_key)
+    );
   `);
 
   function byUsername(username: string): Account | undefined {
@@ -104,6 +120,42 @@ export function openProfiles(path: string) {
     profile(token: string) {
       const account = authenticate(token);
       return account === undefined ? undefined : publicProfile(account);
+    },
+    appearanceProfile(token: string, username: string | undefined) {
+      const account = authenticate(token);
+      if (account === undefined || account.temporary !== 0) return "unauthorized";
+      if (username === undefined || username === account.username) return { id: account.id };
+      if (account.id !== "owner") return "unauthorized";
+      const target = byUsername(username);
+      return target === undefined ? "not_found" : { id: target.id };
+    },
+    mainAgentAppearance(profileId: string): AgentAppearance | null {
+      const row = db
+        .prepare(
+          `SELECT name, avatar_id AS avatarId, ink FROM agent_appearances
+           WHERE profile_id = ? AND agent_id = 'main'`,
+        )
+        .get(profileId);
+      return row === undefined ? null : AgentAppearanceSchema.parse(row);
+    },
+    saveMainAgentAppearance(profileId: string, appearance: AgentAppearance): boolean {
+      const { name, avatarId, ink } = appearance;
+      const nameKey = name.normalize("NFC").toLowerCase();
+      return (
+        db
+          .prepare(
+            `INSERT INTO agent_appearances (profile_id, agent_id, name, name_key, avatar_id, ink)
+             SELECT ?, 'main', ?, ?, ?, ?
+             WHERE NOT EXISTS (
+               SELECT 1 FROM agent_appearances
+               WHERE profile_id = ? AND name_key = ? AND agent_id <> 'main'
+             )
+             ON CONFLICT (profile_id, agent_id) DO UPDATE SET
+               name = excluded.name, name_key = excluded.name_key,
+               avatar_id = excluded.avatar_id, ink = excluded.ink`,
+          )
+          .run(profileId, name, nameKey, avatarId, ink, profileId, nameKey).changes === 1
+      );
     },
     signOut(token: string): void {
       db.prepare("DELETE FROM profile_sessions WHERE token = ?").run(digest(token));

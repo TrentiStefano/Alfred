@@ -483,6 +483,128 @@ void main() {
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
   testWidgets(
+    'saves Agent appearance through the daemon and reloads on iPhone',
+    (WidgetTester tester) async {
+      const String token = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      final _MemorySessionStorage storage = _MemorySessionStorage()
+        ..token = token;
+      final List<_FakeWebSocketChannel> channels = <_FakeWebSocketChannel>[];
+      Map<String, Object?>? storedAppearance;
+      final http.Client api = MockClient((http.Request request) async {
+        expect(request.headers['authorization'], 'Bearer $token');
+        if (request.url.path == '/auth/session') {
+          return http.Response(
+            '{"username":"test-owner","owner":true,"passwordChangeRequired":false}',
+            200,
+          );
+        }
+        expect(request.url.path, '/auth/agents/main/appearance');
+        if (request.method == 'POST') {
+          final Map<String, Object?> appearance =
+              jsonDecode(request.body) as Map<String, Object?>;
+          if (appearance['name'] == 'Fixture Agent') {
+            return http.Response('{"error":"duplicate_agent_name"}', 409);
+          }
+          storedAppearance = appearance;
+        }
+        return http.Response(jsonEncode(storedAppearance), 200);
+      });
+      final AlfredApp app = AlfredApp(
+        daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+        httpClient: api,
+        profileStorage: storage,
+        reconnectDelay: (int _) => const Duration(milliseconds: 100),
+        webSocketChannelFactory: (Uri _) {
+          final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+          channels.add(channel);
+          return channel;
+        },
+      );
+      Future<void> connect() async {
+        await tester.pumpAndSettle();
+        expect(
+          (await channels.last.nextClientMessage() as ClientHelloMessage)
+              .sessionToken,
+          token,
+        );
+        channels.last.sendFromServer(
+          const DaemonSnapshotMessage(
+            protocolVersion: 1,
+            seq: 0,
+            thread: ThreadSnapshot(
+              id: 'main',
+              agentName: 'Alfred',
+              status: ThreadStatus.idle,
+              messages: <ThreadMessage>[],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await tester.pumpWidget(app);
+      await connect();
+      await tester.tap(
+        find.widgetWithText(TextButton, 'Alfred'),
+        buttons: kSecondaryMouseButton,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Edit Agent'));
+      await tester.pumpAndSettle();
+      final Finder name = find.widgetWithText(TextField, 'Name');
+      final Finder save = find.widgetWithText(FilledButton, 'Save');
+      await tester.enterText(name, 'Fixture Agent');
+      await tester.tap(find.byTooltip('Pair right'));
+      await tester.tap(find.text('Plum'));
+      await tester.pumpAndSettle();
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      expect(
+        find.text('An Agent in this Profile already uses that name.'),
+        findsOneWidget,
+      );
+      expect(find.widgetWithText(TextButton, 'Alfred'), findsOneWidget);
+      await tester.enterText(name, 'Kitchen Agent');
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      expect(storedAppearance, <String, Object>{
+        'name': 'Kitchen Agent',
+        'avatarId': 'pair-right',
+        'ink': 'plum',
+      });
+      expect(find.widgetWithText(TextButton, 'Kitchen Agent'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox());
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      await tester.pumpWidget(app);
+      await connect();
+      expect(find.text('Kitchen Agent'), findsOneWidget);
+      expect(
+        tester.widget<AgentAvatarImage>(find.byType(AgentAvatarImage)).avatar,
+        AgentAvatar.pairRight,
+      );
+
+      storedAppearance = <String, Object>{
+        'name': 'Pantry Agent',
+        'avatarId': 'pair-left',
+        'ink': 'green',
+      };
+      channels.last.closeFromServer();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      await connect();
+      expect(find.text('Pantry Agent'), findsOneWidget);
+      expect(
+        tester.widget<AgentAvatarImage>(find.byType(AgentAvatarImage)).ink,
+        AgentInk.green,
+      );
+    },
+  );
+
+  testWidgets(
     'restores a Profile and clears its Thread when switching or signing out on iPhone',
     (WidgetTester tester) async {
       tester.view.devicePixelRatio = 1;

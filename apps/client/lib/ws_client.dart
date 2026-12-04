@@ -69,6 +69,7 @@ class AlfredWsClient extends ChangeNotifier {
     this.maxReconnectAttempts = 5,
     this.sessionToken,
     this.onSessionExpired,
+    this.onSnapshot,
   }) : _channelFactory = channelFactory ?? WebSocketChannel.connect,
        _requestIdGenerator = requestIdGenerator ?? _defaultRequestIdGenerator,
        _reconnectDelay = reconnectDelay ?? _defaultReconnectDelay;
@@ -76,6 +77,7 @@ class AlfredWsClient extends ChangeNotifier {
   final Uri daemonBaseUri;
   final String? sessionToken;
   final VoidCallback? onSessionExpired;
+  final VoidCallback? onSnapshot;
   final WebSocketChannelFactory _channelFactory;
   final String Function() _requestIdGenerator;
   final ReconnectDelayBuilder _reconnectDelay;
@@ -268,6 +270,7 @@ class AlfredWsClient extends ChangeNotifier {
       }
     }
 
+    onSnapshot?.call();
     notifyListeners();
   }
 
