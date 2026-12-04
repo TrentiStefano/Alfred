@@ -4,6 +4,8 @@ import {
   ProfileCredentialsSchema,
   ProfilePasswordSchema,
   ProfileSessionTokenSchema,
+  ShoppingListItemChangeSchema,
+  ShoppingListAccessSchema,
 } from "@alfred/protocol";
 import type { ProfileStore } from "./profiles.ts";
 
@@ -40,6 +42,117 @@ export function profileHttp(store: ProfileStore) {
       reply(401, { error: "unauthorized" });
     };
     const method = req.method;
+
+    if (path === "/auth/shopping-list" && (method === "GET" || method === "POST")) {
+      let identity = store.identity(bearer);
+      if (identity === undefined) {
+        unauthorized();
+        return;
+      }
+      if (!store.shoppingListEnabled()) {
+        reply(404, { error: "module_disabled" });
+        return;
+      }
+      const access = identity.owner ? "edit" : store.shoppingListAccess(identity.id);
+      if (access === "none") {
+        reply(403, { error: "access_denied" });
+        return;
+      }
+      if (method === "GET") {
+        reply(200, {
+          enabled: true,
+          access,
+          pinned: store.shoppingListPinned(identity.id),
+          items: store.shoppingListItems(),
+        });
+        return;
+      }
+      const body = await readJson(req);
+      identity = store.identity(bearer);
+      if (identity === undefined || !store.shoppingListEnabled()) {
+        unauthorized();
+        return;
+      }
+      const currentAccess = identity.owner ? "edit" : store.shoppingListAccess(identity.id);
+      if (currentAccess === "none") {
+        reply(403, { error: "access_denied" });
+        return;
+      }
+      if (
+        body !== null &&
+        typeof body === "object" &&
+        "pinned" in body &&
+        typeof body.pinned === "boolean"
+      ) {
+        store.setShoppingListPinned(identity.id, body.pinned);
+        reply(200, { pinned: body.pinned });
+        return;
+      }
+      if (currentAccess !== "edit") {
+        reply(403, { error: "access_denied" });
+        return;
+      }
+      const change = ShoppingListItemChangeSchema.safeParse(body);
+      if (!change.success) {
+        reply(400, { error: "invalid_item_change" });
+        return;
+      }
+      if (!store.changeShoppingList(change.data)) {
+        reply(404, { error: "item_not_found" });
+        return;
+      }
+      reply(200, {
+        enabled: true,
+        access,
+        pinned: store.shoppingListPinned(identity.id),
+        items: store.shoppingListItems(),
+      });
+      return;
+    }
+    if (path === "/auth/shopping-list/settings" && (method === "GET" || method === "POST")) {
+      const identity = store.identity(bearer);
+      if (identity === undefined || !identity.owner) {
+        unauthorized();
+        return;
+      }
+      if (method === "GET") {
+        reply(200, store.shoppingListSettings());
+        return;
+      }
+      const body = await readJson(req);
+      const currentIdentity = store.identity(bearer);
+      if (currentIdentity === undefined || !currentIdentity.owner) {
+        unauthorized();
+        return;
+      }
+      if (
+        body === null ||
+        typeof body !== "object" ||
+        !("enabled" in body) ||
+        typeof body.enabled !== "boolean"
+      ) {
+        reply(400, { error: "invalid_settings" });
+        return;
+      }
+      if ("username" in body || "access" in body) {
+        if (!("username" in body) || typeof body.username !== "string" || !("access" in body)) {
+          reply(400, { error: "invalid_settings" });
+          return;
+        }
+        const access = ShoppingListAccessSchema.safeParse(body.access);
+        if (!access.success) {
+          reply(400, { error: "invalid_settings" });
+          return;
+        }
+        if (!store.setShoppingListAccess(body.username, access.data)) {
+          reply(404, { error: "profile_not_found" });
+          return;
+        }
+      }
+      store.setShoppingListEnabled(body.enabled);
+      reply(200, store.shoppingListSettings());
+      return;
+    }
 
     const managedAgent =
       /^\/auth\/profiles\/([a-zA-Z0-9._-]{1,64})\/agents\/main\/appearance$/.exec(path);

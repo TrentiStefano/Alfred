@@ -66,6 +66,7 @@ class _AlfredAppState extends State<AlfredApp> {
     return MaterialApp(
       title: 'Alfred',
       debugShowCheckedModeBanner: false,
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
       theme: alfredTheme(Brightness.light),
       darkTheme: alfredTheme(Brightness.dark),
       themeMode: _themeMode,

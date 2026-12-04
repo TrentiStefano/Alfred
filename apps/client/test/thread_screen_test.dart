@@ -133,6 +133,76 @@ class _MemorySessionStorage implements ProfileSessionStorage {
 }
 
 void main() {
+  testWidgets('signed-in Alfred opens and pins the Shopping List Page', (
+    WidgetTester tester,
+  ) async {
+    final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+    bool pinned = false;
+    await tester.pumpWidget(
+      AlfredApp(
+        daemonBaseUri: Uri.parse('https://alfred.example'),
+        profileStorage: _MemorySessionStorage()..token = 'session-token',
+        httpClient: MockClient((http.Request request) async {
+          if (request.url.path == '/auth/session') {
+            return http.Response(
+              jsonEncode(<String, Object?>{
+                'username': 'owner',
+                'owner': true,
+                'passwordChangeRequired': false,
+              }),
+              200,
+            );
+          }
+          if (request.url.path == '/auth/agents/main/appearance') {
+            return http.Response('null', 200);
+          }
+          if (request.url.path == '/auth/shopping-list' &&
+              request.method == 'GET') {
+            return http.Response(
+              jsonEncode(<String, Object?>{
+                'enabled': true,
+                'access': 'edit',
+                'pinned': pinned,
+                'items': <Object?>[],
+              }),
+              200,
+            );
+          }
+          if (request.url.path == '/auth/shopping-list' &&
+              request.method == 'POST') {
+            final Map<String, Object?> body =
+                jsonDecode(request.body) as Map<String, Object?>;
+            pinned = body['pinned']! as bool;
+            return http.Response('{}', 200);
+          }
+          return http.Response('{}', 200);
+        }),
+        webSocketChannelFactory: (Uri _) => channel,
+      ),
+    );
+    await tester.pump();
+    channel.sendFromServer(
+      const DaemonSnapshotMessage(
+        protocolVersion: 1,
+        seq: 0,
+        thread: ThreadSnapshot(
+          id: 'main',
+          agentName: 'Alfred',
+          status: ThreadStatus.idle,
+          messages: <ThreadMessage>[],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Shopping List'));
+    await tester.pumpAndSettle();
+    expect(find.text('Shopping List'), findsOneWidget);
+    await tester.tap(find.byTooltip('Pin Shopping List Page'));
+    await tester.pumpAndSettle();
+    expect(pinned, isTrue);
+    expect(find.text('Shopping List'), findsWidgets);
+  });
+
   testWidgets('desktop menus navigate without replacing the live Thread', (
     WidgetTester tester,
   ) async {

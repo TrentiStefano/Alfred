@@ -1,0 +1,256 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+import 'package:material_ui/material_ui.dart';
+
+class ShoppingListScreen extends StatefulWidget {
+  const ShoppingListScreen({
+    super.key,
+    required this.baseUri,
+    required this.token,
+    this.httpClient,
+    required this.onBack,
+    this.onPinnedChanged,
+  });
+  final Uri baseUri;
+  final String token;
+  final http.Client? httpClient;
+  final VoidCallback onBack;
+  final ValueChanged<bool>? onPinnedChanged;
+
+  @override
+  State<ShoppingListScreen> createState() => _ShoppingListScreenState();
+}
+
+class _ShoppingListScreenState extends State<ShoppingListScreen> {
+  late final http.Client _client = widget.httpClient ?? http.Client();
+  Timer? _refreshTimer;
+  List<Map<String, Object?>> _items = <Map<String, Object?>>[];
+  final TextEditingController _item = TextEditingController();
+  String? _error;
+  String _access = 'none';
+  bool _pinned = false;
+  bool _busy = false;
+  int _requestVersion = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_refresh());
+    _refreshTimer = Timer.periodic(
+      const Duration(seconds: 2),
+      (_) => unawaited(_refresh()),
+    );
+  }
+
+  @override
+  void dispose() {
+    _refreshTimer?.cancel();
+    _item.dispose();
+    if (widget.httpClient == null) _client.close();
+    super.dispose();
+  }
+
+  Future<void> _refresh() async {
+    final int version = ++_requestVersion;
+    try {
+      final http.Response response = await _client.get(
+        widget.baseUri.resolve('/auth/shopping-list'),
+        headers: <String, String>{'authorization': 'Bearer ${widget.token}'},
+      );
+      if (!mounted || version != _requestVersion) {
+        return;
+      }
+      if (response.statusCode != 200) {
+        setState(() {
+          _error = response.statusCode == 403
+              ? 'You do not have access to the shared Shopping List.'
+              : response.statusCode == 404
+              ? 'The Shopping List Module is disabled.'
+              : 'Could not load the Shopping List.';
+          _items = <Map<String, Object?>>[];
+        });
+        return;
+      }
+      final Map<String, Object?> data =
+          jsonDecode(response.body) as Map<String, Object?>;
+      final bool pinned = data['pinned'] as bool;
+      setState(() {
+        _error = null;
+        _access = data['access'] as String;
+        _pinned = pinned;
+        _items = (data['items'] as List<Object?>).cast<Map<String, Object?>>();
+      });
+      widget.onPinnedChanged?.call(pinned);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'Could not connect to the Shopping List.');
+      }
+    }
+  }
+
+  Future<void> _change(Map<String, Object?> change) async {
+    if (_busy) {
+      return;
+    }
+    ++_requestVersion;
+    setState(() => _busy = true);
+    try {
+      final http.Response response = await _client.post(
+        widget.baseUri.resolve('/auth/shopping-list'),
+        headers: <String, String>{
+          'authorization': 'Bearer ${widget.token}',
+          'content-type': 'application/json',
+        },
+        body: jsonEncode(change),
+      );
+      if (response.statusCode == 200) {
+        await _refresh();
+      } else if (mounted) {
+        setState(() => _error = 'The Shopping List change was rejected.');
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'Could not save the Shopping List change.');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      title: const Text('Shopping List'),
+      leading: IconButton(
+        tooltip: 'Back to Thread',
+        icon: const Icon(Icons.arrow_back),
+        onPressed: widget.onBack,
+      ),
+      actions: <Widget>[
+        IconButton(
+          tooltip: _pinned
+              ? 'Unpin Shopping List Page'
+              : 'Pin Shopping List Page',
+          icon: Icon(_pinned ? Icons.push_pin : Icons.push_pin_outlined),
+          onPressed: _error == null
+              ? () => _change(<String, Object?>{'pinned': !_pinned})
+              : null,
+        ),
+      ],
+    ),
+    body: SafeArea(
+      child: Column(
+        children: <Widget>[
+          if (_error case final String error)
+            Padding(
+              padding: const EdgeInsets.all(20),
+              child: Text(
+                error,
+                key: const ValueKey<String>('shopping-list-error'),
+              ),
+            ),
+          if (_access == 'edit' && _error == null)
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: TextField(
+                      controller: _item,
+                      decoration: const InputDecoration(
+                        labelText: 'Add an item',
+                      ),
+                      onSubmitted: (_) => _add(),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Add item',
+                    icon: const Icon(Icons.add),
+                    onPressed: _busy ? null : _add,
+                  ),
+                ],
+              ),
+            ),
+          Expanded(
+            child: ListView(
+              children: _items
+                  .map(
+                    (Map<String, Object?> item) => ListTile(
+                      title: Text(item['text'] as String),
+                      leading: Checkbox(
+                        value: item['checked'] as bool,
+                        onChanged: _access == 'edit' && _error == null
+                            ? (bool? value) => _change(<String, Object?>{
+                                'action': 'check',
+                                'id': item['id'],
+                                'checked': value ?? false,
+                              })
+                            : null,
+                      ),
+                      onTap: _access == 'edit' && _error == null
+                          ? () => _edit(item)
+                          : null,
+                      trailing: _access == 'edit' && _error == null
+                          ? IconButton(
+                              tooltip: 'Remove ${item['text']}',
+                              icon: const Icon(Icons.delete_outline),
+                              onPressed: _busy
+                                  ? null
+                                  : () => _change(<String, Object?>{
+                                      'action': 'remove',
+                                      'id': item['id'],
+                                    }),
+                            )
+                          : null,
+                    ),
+                  )
+                  .toList(),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  void _add() {
+    final String text = _item.text.trim();
+    if (text.isEmpty) return;
+    _item.clear();
+    unawaited(_change(<String, Object?>{'action': 'add', 'text': text}));
+  }
+
+  Future<void> _edit(Map<String, Object?> item) async {
+    String editedText = item['text']! as String;
+    final String? result = await showDialog<String>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        title: const Text('Edit item'),
+        content: TextFormField(
+          initialValue: editedText,
+          autofocus: true,
+          decoration: const InputDecoration(labelText: 'Item'),
+          onChanged: (String value) => editedText = value,
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, editedText.trim()),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    if (result != null && result.isNotEmpty) {
+      await _change(<String, Object?>{
+        'action': 'edit',
+        'id': item['id'],
+        'text': result,
+      });
+    }
+  }
+}

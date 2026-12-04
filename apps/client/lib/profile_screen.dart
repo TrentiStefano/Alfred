@@ -38,6 +38,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
   List<AlfredProfile> _profiles = <AlfredProfile>[];
   String? _resetUsername;
   bool _createProfile = false;
+  bool _shoppingEnabled = false;
+  Map<String, String> _shoppingAccess = <String, String>{};
 
   @override
   void initState() {
@@ -128,8 +130,20 @@ class _ProfileScreenState extends State<ProfileScreen> {
         final List<AlfredProfile> profiles = await _client.profiles(
           session.token,
         );
+        final Map<String, Object?> settings = await _client
+            .shoppingListSettings(session.token);
+        final List<Object?> grants = settings['profiles'] as List<Object?>;
+        final Map<String, String> access = <String, String>{
+          for (final Object? grant in grants)
+            (grant as Map<String, Object?>)['username']! as String:
+                grant['access']! as String,
+        };
         if (mounted && identical(session, _session)) {
-          setState(() => _profiles = profiles);
+          setState(() {
+            _profiles = profiles;
+            _shoppingEnabled = settings['enabled']! as bool;
+            _shoppingAccess = access;
+          });
         }
       }, 'Could not load Profiles.');
     }
@@ -265,6 +279,62 @@ class _ProfileScreenState extends State<ProfileScreen> {
             child: const Text('Sign out'),
           ),
           if (session.profile.owner) ...<Widget>[
+            const Divider(),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Enable Shopping List Module'),
+              value: _shoppingEnabled,
+              onChanged: _busy
+                  ? null
+                  : (bool enabled) => _run(() async {
+                      final Map<String, Object?> settings = await _client
+                          .updateShoppingListSettings(
+                            session.token,
+                            enabled: enabled,
+                          );
+                      if (mounted && identical(session, _session)) {
+                        setState(
+                          () => _shoppingEnabled = settings['enabled']! as bool,
+                        );
+                      }
+                    }, 'Could not update Shopping List settings.'),
+            ),
+            for (final AlfredProfile profile in _profiles.where(
+              (AlfredProfile value) => !value.owner,
+            ))
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text('${profile.username} · shared list'),
+                trailing: DropdownButton<String>(
+                  value: _shoppingAccess[profile.username] ?? 'none',
+                  items: const <DropdownMenuItem<String>>[
+                    DropdownMenuItem(value: 'none', child: Text('No access')),
+                    DropdownMenuItem(value: 'view', child: Text('View')),
+                    DropdownMenuItem(value: 'edit', child: Text('Edit')),
+                  ],
+                  onChanged: _busy
+                      ? null
+                      : (String? access) {
+                          if (access == null) return;
+                          unawaited(
+                            _run(() async {
+                              await _client.updateShoppingListSettings(
+                                session.token,
+                                enabled: _shoppingEnabled,
+                                username: profile.username,
+                                access: access,
+                              );
+                              if (mounted && identical(session, _session)) {
+                                setState(
+                                  () => _shoppingAccess[profile.username] =
+                                      access,
+                                );
+                              }
+                            }, 'Could not update Shopping List access.'),
+                          );
+                        },
+                ),
+              ),
             const Divider(),
             for (final AlfredProfile profile in _profiles.where(
               (AlfredProfile profile) => !profile.owner,

@@ -10,6 +10,7 @@ import 'desktop_menu_bar.dart';
 import 'desktop_shell.dart';
 import 'health_screen.dart';
 import 'profile_client.dart';
+import 'shopping_list_screen.dart';
 import 'ws_client.dart';
 import 'ws_protocol.dart';
 
@@ -53,6 +54,8 @@ class _ThreadScreenState extends State<ThreadScreen> {
   final TextEditingController _composerController = TextEditingController();
   bool _hasDraft = false;
   bool _showDetails = false;
+  bool _showShoppingList = false;
+  bool _shoppingListPinned = false;
   AgentAppearance? _savedAppearance;
   bool _appearanceLoaded = false;
   int _appearanceRequest = 0;
@@ -209,6 +212,12 @@ class _ThreadScreenState extends State<ThreadScreen> {
                   )
                 : null,
             actions: <Widget>[
+              if (widget.sessionToken != null)
+                IconButton(
+                  tooltip: 'Shopping List',
+                  icon: const Icon(Icons.shopping_basket_outlined),
+                  onPressed: () => setState(() => _showShoppingList = true),
+                ),
               if (wide)
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -280,7 +289,22 @@ class _ThreadScreenState extends State<ThreadScreen> {
             ],
           ),
         );
-        if (!wide && menuPlatform == null) return threadView;
+        final String? token = widget.sessionToken;
+        final Widget? shoppingListPage = _showShoppingList && token != null
+            ? ShoppingListScreen(
+                key: ValueKey<String>('shopping-list-$token'),
+                baseUri: widget.daemonBaseUri,
+                token: token,
+                httpClient: widget.httpClient,
+                onBack: () => setState(() => _showShoppingList = false),
+                onPinnedChanged: (bool pinned) =>
+                    setState(() => _shoppingListPinned = pinned),
+              )
+            : null;
+        if (!wide && menuPlatform == null) {
+          return shoppingListPage ?? threadView;
+        }
+        final Widget mainView = shoppingListPage ?? threadView;
         return DesktopShell(
           agent: agent,
           onEditAgent: () => _editAgent(agent),
@@ -290,7 +314,10 @@ class _ThreadScreenState extends State<ThreadScreen> {
           toggleThreadDetails: _toggleDetails,
           toggleTheme: widget.toggleTheme,
           onProfile: widget.onProfile,
-          thread: threadView,
+          onShoppingList: () => setState(() => _showShoppingList = true),
+          shoppingListPinned:
+              widget.sessionToken != null && _shoppingListPinned,
+          thread: mainView,
           settings: HealthCheckScreen(
             daemonBaseUri: widget.daemonBaseUri,
             httpClient: widget.httpClient,

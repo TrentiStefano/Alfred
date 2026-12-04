@@ -1,4 +1,4 @@
-import { createHash, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -9,6 +9,8 @@ import {
   ProfilePasswordSchema,
   type AgentAppearance,
   type Profile,
+  type ShoppingListAccess,
+  type ShoppingListItem,
 } from "@alfred/protocol";
 import type { AgentRuntime } from "./agent-runtime.ts";
 
@@ -69,6 +71,17 @@ export function openProfiles(path: string) {
       PRIMARY KEY (profile_id, agent_id),
       UNIQUE (profile_id, name_key)
     );
+    CREATE TABLE IF NOT EXISTS shopping_list_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    INSERT OR IGNORE INTO shopping_list_settings VALUES ('enabled', 'false');
+    CREATE TABLE IF NOT EXISTS shopping_list_access (
+      profile_id TEXT PRIMARY KEY REFERENCES profiles(id), access TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS shopping_list_items (
+      id TEXT PRIMARY KEY, text TEXT NOT NULL, checked INTEGER NOT NULL DEFAULT 0, position INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS shopping_list_pages (
+      profile_id TEXT PRIMARY KEY REFERENCES profiles(id), pinned INTEGER NOT NULL DEFAULT 0
+    );
   `);
 
   function byUsername(username: string): Account | undefined {
@@ -121,6 +134,12 @@ export function openProfiles(path: string) {
       const account = authenticate(token);
       return account === undefined ? undefined : publicProfile(account);
     },
+    identity(token: string) {
+      const account = authenticate(token);
+      return account === undefined || account.temporary !== 0
+        ? undefined
+        : { id: account.id, owner: account.id === "owner" };
+    },
     appearanceProfile(token: string, username: string | undefined) {
       const account = authenticate(token);
       if (account === undefined || account.temporary !== 0) return "unauthorized";
@@ -164,6 +183,93 @@ export function openProfiles(path: string) {
       return (
         db.prepare("SELECT * FROM profiles ORDER BY username").all() as unknown as Account[]
       ).map(publicProfile);
+    },
+    shoppingListEnabled(): boolean {
+      return (
+        db.prepare("SELECT value FROM shopping_list_settings WHERE key = 'enabled'").get()
+          ?.value === "true"
+      );
+    },
+    setShoppingListEnabled(enabled: boolean): void {
+      db.prepare("UPDATE shopping_list_settings SET value = ? WHERE key = 'enabled'").run(
+        String(enabled),
+      );
+    },
+    shoppingListAccess(profileId: string): ShoppingListAccess {
+      const row = db
+        .prepare("SELECT access FROM shopping_list_access WHERE profile_id = ?")
+        .get(profileId) as { access: ShoppingListAccess } | undefined;
+      return row?.access ?? "none";
+    },
+    setShoppingListAccess(username: string, access: ShoppingListAccess): boolean {
+      const account = byUsername(username);
+      if (account === undefined || account.id === "owner") return false;
+      if (access === "none")
+        db.prepare("DELETE FROM shopping_list_access WHERE profile_id = ?").run(account.id);
+      else
+        db.prepare(
+          "INSERT INTO shopping_list_access VALUES (?, ?) ON CONFLICT(profile_id) DO UPDATE SET access = excluded.access",
+        ).run(account.id, access);
+      return true;
+    },
+    shoppingListItems(): ShoppingListItem[] {
+      return (
+        db
+          .prepare("SELECT id, text, checked FROM shopping_list_items ORDER BY position, id")
+          .all() as { id: string; text: string; checked: number }[]
+      ).map((item) => ({ id: item.id, text: item.text, checked: item.checked === 1 }));
+    },
+    changeShoppingList(
+      change:
+        | { action: "add"; text: string }
+        | { action: "edit"; id: string; text: string }
+        | { action: "check"; id: string; checked: boolean }
+        | { action: "remove"; id: string },
+    ): boolean {
+      if (change.action === "add") {
+        db.prepare(
+          "INSERT INTO shopping_list_items VALUES (?, ?, 0, COALESCE((SELECT MAX(position) + 1 FROM shopping_list_items), 0))",
+        ).run(randomUUID(), change.text);
+        return true;
+      }
+      if (change.action === "edit")
+        return (
+          db
+            .prepare("UPDATE shopping_list_items SET text = ? WHERE id = ?")
+            .run(change.text, change.id).changes === 1
+        );
+      if (change.action === "check")
+        return (
+          db
+            .prepare("UPDATE shopping_list_items SET checked = ? WHERE id = ?")
+            .run(Number(change.checked), change.id).changes === 1
+        );
+      return (
+        db.prepare("DELETE FROM shopping_list_items WHERE id = ?").run(change.id).changes === 1
+      );
+    },
+    shoppingListPinned(profileId: string): boolean {
+      return (
+        db.prepare("SELECT pinned FROM shopping_list_pages WHERE profile_id = ?").get(profileId)
+          ?.pinned === 1
+      );
+    },
+    setShoppingListPinned(profileId: string, pinned: boolean): void {
+      db.prepare(
+        "INSERT INTO shopping_list_pages VALUES (?, ?) ON CONFLICT(profile_id) DO UPDATE SET pinned = excluded.pinned",
+      ).run(profileId, Number(pinned));
+    },
+    shoppingListSettings() {
+      return {
+        enabled:
+          db.prepare("SELECT value FROM shopping_list_settings WHERE key = 'enabled'").get()
+            ?.value === "true",
+        profiles: db
+          .prepare(
+            "SELECT p.username, COALESCE(a.access, 'none') AS access FROM profiles p LEFT JOIN shopping_list_access a ON p.id = a.profile_id WHERE p.id <> 'owner' ORDER BY p.username",
+          )
+          .all() as { username: string; access: ShoppingListAccess }[],
+      };
     },
     async create(ownerToken: string, username: string, password: string) {
       const hash = await passwordHash(password);

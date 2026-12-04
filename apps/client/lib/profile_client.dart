@@ -103,6 +103,26 @@ class ProfileClient {
     return (result as List<Object?>).map(AlfredProfile.fromJson).toList();
   }
 
+  Future<Map<String, Object?>> shoppingListSettings(String token) async =>
+      (await _request('/auth/shopping-list/settings', token: token))
+          as Map<String, Object?>;
+
+  Future<Map<String, Object?>> updateShoppingListSettings(
+    String token, {
+    required bool enabled,
+    String? username,
+    String? access,
+  }) async {
+    final Map<String, Object?> body = <String, Object?>{'enabled': enabled};
+    if (username != null) body['username'] = username;
+    if (access != null) body['access'] = access;
+    return (await _request(
+      '/auth/shopping-list/settings',
+      token: token,
+      body: body,
+    )) as Map<String, Object?>;
+  }
+
   Future<AgentAppearance?> loadAgentAppearance(String token) async {
     final Object? result = await _request(_appearancePath, token: token);
     return result == null ? null : AgentAppearance.fromJson(result);
@@ -142,7 +162,7 @@ class ProfileClient {
   Future<Object?> _request(
     String path, {
     String? token,
-    Map<String, String>? body,
+    Map<String, Object?>? body,
   }) async {
     final Uri uri = baseUri.resolve(path);
     final Map<String, String> headers = <String, String>{
