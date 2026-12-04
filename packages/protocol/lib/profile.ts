@@ -23,3 +23,11 @@ export const ProfileSessionSchema = z.strictObject({
 });
 
 export type Profile = z.infer<typeof ProfileSchema>;
+
+export const AgentAppearanceSchema = z.strictObject({
+  name: z.string().trim().min(1),
+  avatarId: z.enum(["solo", "pair-left", "pair-right"]),
+  ink: z.enum(["black", "blue", "green", "plum", "rust", "ochre"]),
+});
+
+export type AgentAppearance = z.infer<typeof AgentAppearanceSchema>;

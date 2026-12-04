@@ -3,6 +3,7 @@ import { execFile, spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
@@ -221,6 +222,60 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
     await client.close();
   });
 
+  it("restores the saved Main Agent appearance and Thread identity after daemon restart", async () => {
+    const dir = makeTempDir();
+    const credentials = { username: "test-owner", password: "example-owner-password" };
+    const profiles = openProfiles(join(dir, "profiles.sqlite"));
+    try {
+      expect(await profiles.bootstrap(credentials.username, credentials.password)).toBe(true);
+    } finally {
+      profiles.close();
+    }
+    const start = () =>
+      startDaemonServer({
+        profiles: openProfileRuntimes(dir, () => Promise.resolve(createStubAgentRuntime())),
+      });
+    server = await start();
+    const signedIn = await fetch(`http://127.0.0.1:${String(server.port)}/auth/sign-in`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(credentials),
+    });
+    expect(signedIn.status).toBe(200);
+    const session = ProfileSessionSchema.parse(await signedIn.json());
+
+    const appearancePath = "/auth/agents/main/appearance";
+    const headers = {
+      authorization: `Bearer ${session.token}`,
+      "content-type": "application/json",
+    };
+    const appearance = { name: "Kitchen Agent", avatarId: "pair-right", ink: "plum" };
+    const saved = await fetch(`http://127.0.0.1:${String(server.port)}${appearancePath}`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ ...appearance, name: "  Kitchen Agent  " }),
+    });
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toEqual(appearance);
+
+    await server.close();
+    server = undefined;
+    server = await start();
+    const appearanceAfterRestart = await fetch(
+      `http://127.0.0.1:${String(server.port)}${appearancePath}`,
+      { headers },
+    );
+    expect(appearanceAfterRestart.status).toBe(200);
+    expect(await appearanceAfterRestart.json()).toEqual(appearance);
+    const client = await connectWs(server.port);
+    client.sendJson({ ...createHelloMessage(), sessionToken: session.token });
+    expect(await client.nextMessage()).toMatchObject({
+      type: "snapshot",
+      thread: { id: DEFAULT_MAIN_THREAD_ID, agentName: "Kitchen Agent", messages: [] },
+    });
+    await client.close();
+  });
+
   it("claims a legacy Thread once and isolates authenticated streaming, retries and resets", async () => {
     const dir = makeTempDir();
     const owner = { username: "test-owner", password: "example-owner-password" };
@@ -294,6 +349,9 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
     );
     expect(temporary.profile.passwordChangeRequired).toBe(true);
     expect((await request("/auth/profiles", undefined, temporary.token)).status).toBe(401);
+    expect((await request("/auth/agents/main/appearance", undefined, temporary.token)).status).toBe(
+      401,
+    );
     const restricted = await connectWs(server.port);
     restricted.sendJson({ ...createHelloMessage(), sessionToken: temporary.token });
     expect(await restricted.closed).toBe(4001);
@@ -302,11 +360,66 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
     );
     expect((await request("/auth/session", undefined, temporary.token)).status).toBe(401);
 
+    const appearancePath = "/auth/agents/main/appearance";
+    const ownerAppearancePath = `/auth/profiles/${owner.username}/agents/main/appearance`;
+    const guestAppearancePath = `/auth/profiles/${guest.username}/agents/main/appearance`;
+    const appearance = { name: "Kitchen Agent", avatarId: "pair-left", ink: "ochre" };
+    expect(await (await request(appearancePath, undefined, ownerSession.token)).json()).toBeNull();
+    expect((await request(appearancePath, appearance)).status).toBe(401);
+    expect((await request(appearancePath, appearance, temporary.token)).status).toBe(401);
+    expect((await request(ownerAppearancePath, appearance, guestSession.token)).status).toBe(401);
+    expect((await request(ownerAppearancePath, undefined, guestSession.token)).status).toBe(401);
+    expect(
+      (await request(appearancePath, { ...appearance, name: " \t " }, ownerSession.token)).status,
+    ).toBe(400);
+    expect(
+      (await request(appearancePath, { ...appearance, avatarId: "unknown" }, ownerSession.token))
+        .status,
+    ).toBe(400);
+    expect((await request(appearancePath, appearance, ownerSession.token)).status).toBe(200);
+    // Fixture for a Profile that already has another Agent. Agent creation has no HTTP API yet.
+    const roster = new DatabaseSync(join(dir, "profiles.sqlite"));
+    try {
+      roster.exec(`
+        INSERT INTO agent_appearances (profile_id, agent_id, name, name_key, avatar_id, ink)
+        VALUES ('owner', 'fixtures', 'Fixture Agent', 'fixture agent', 'solo', 'black')
+      `);
+    } finally {
+      roster.close();
+    }
+    const duplicate = await request(
+      appearancePath,
+      { ...appearance, name: " FIXTURE AGENT " },
+      ownerSession.token,
+    );
+    expect(duplicate.status).toBe(409);
+    expect(await duplicate.json()).toEqual({ error: "duplicate_agent_name" });
+    expect(
+      (await request(appearancePath, { ...appearance, name: "KITCHEN AGENT" }, ownerSession.token))
+        .status,
+    ).toBe(200);
+    expect((await request(appearancePath, appearance, ownerSession.token)).status).toBe(200);
+    expect(await (await request(appearancePath, undefined, guestSession.token)).json()).toBeNull();
+    const guestAppearance = { ...appearance, name: "kitchen agent", ink: "green" };
+    expect((await request(appearancePath, guestAppearance, guestSession.token)).status).toBe(200);
+    expect(await (await request(appearancePath, undefined, ownerSession.token)).json()).toEqual(
+      appearance,
+    );
+    expect(
+      (
+        await request(
+          guestAppearancePath,
+          { ...guestAppearance, name: "Guest Agent" },
+          ownerSession.token,
+        )
+      ).status,
+    ).toBe(200);
+
     const guestClient = await connectWs(server.port);
     guestClient.sendJson({ ...createHelloMessage(), sessionToken: guestSession.token });
     expect(await guestClient.nextMessage()).toMatchObject({
       type: "snapshot",
-      thread: { messages: [] },
+      thread: { agentName: "Guest Agent", messages: [] },
     });
     guestClient.sendJson(submit("Guest fixture prompt."));
     expect(await guestClient.nextMessage()).toMatchObject({ type: "ack", deduplicated: false });
@@ -320,7 +433,11 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
     reconnect.sendJson({ ...createHelloMessage(), sessionToken: guestSession.token });
     expect(await reconnect.nextMessage()).toMatchObject({
       type: "snapshot",
-      thread: { messages: [{ text: "Guest fixture prompt." }, { text: "Guest fixture reply." }] },
+      thread: {
+        id: DEFAULT_MAIN_THREAD_ID,
+        agentName: "Guest Agent",
+        messages: [{ text: "Guest fixture prompt." }, { text: "Guest fixture reply." }],
+      },
     });
     expect((await request("/auth/session", undefined, guestSession.token)).status).toBe(200);
     expect((await request("/auth/reset", guest, ownerSession.token)).status).toBe(200);

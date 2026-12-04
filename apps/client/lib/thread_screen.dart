@@ -9,6 +9,7 @@ import 'agent_editor.dart';
 import 'desktop_menu_bar.dart';
 import 'desktop_shell.dart';
 import 'health_screen.dart';
+import 'profile_client.dart';
 import 'ws_client.dart';
 import 'ws_protocol.dart';
 
@@ -47,14 +48,23 @@ class ThreadScreen extends StatefulWidget {
 
 class _ThreadScreenState extends State<ThreadScreen> {
   late final AlfredWsClient _client;
+  http.Client? _ownedHttpClient;
+  ProfileClient? _profiles;
   final TextEditingController _composerController = TextEditingController();
   bool _hasDraft = false;
   bool _showDetails = false;
   AgentAppearance? _savedAppearance;
+  bool _appearanceLoaded = false;
+  int _appearanceRequest = 0;
 
   @override
   void initState() {
     super.initState();
+    if (widget.sessionToken != null) {
+      final http.Client client =
+          widget.httpClient ?? (_ownedHttpClient = http.Client());
+      _profiles = ProfileClient(widget.daemonBaseUri, client);
+    }
     _client = AlfredWsClient(
       daemonBaseUri: widget.daemonBaseUri,
       channelFactory: widget.webSocketChannelFactory,
@@ -63,6 +73,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
       maxReconnectAttempts: widget.maxReconnectAttempts,
       sessionToken: widget.sessionToken,
       onSessionExpired: widget.onSessionExpired,
+      onSnapshot: () => unawaited(_loadAgentAppearance()),
     );
     _composerController.addListener(_onDraftChanged);
     _client.connect();
@@ -73,6 +84,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
     _composerController.removeListener(_onDraftChanged);
     _composerController.dispose();
     _client.dispose();
+    _ownedHttpClient?.close();
     super.dispose();
   }
 
@@ -108,12 +120,43 @@ class _ThreadScreenState extends State<ThreadScreen> {
     );
   }
 
+  Future<void> _loadAgentAppearance() async {
+    final ProfileClient? profiles = _profiles;
+    if (profiles == null) return;
+    final int request = ++_appearanceRequest;
+    try {
+      final AgentAppearance? appearance = await profiles.loadAgentAppearance(
+        widget.sessionToken!,
+      );
+      if (!mounted || request != _appearanceRequest) return;
+      setState(() {
+        _appearanceLoaded = true;
+        _savedAppearance = appearance;
+      });
+    } catch (_) {
+      // Keep the last confirmed appearance, or fall back to the Thread name.
+    }
+  }
+
+  Future<AgentAppearance> _saveAgentAppearance(
+    AgentAppearance appearance,
+  ) async {
+    final AgentAppearance saved = await _profiles!.saveAgentAppearance(
+      widget.sessionToken!,
+      appearance,
+    );
+    ++_appearanceRequest;
+    return saved;
+  }
+
   Future<void> _editAgent(AgentAppearance appearance) async {
     final AgentAppearance? saved = await showDialog<AgentAppearance>(
       context: context,
       builder: (BuildContext context) => AgentEditor(
         appearance: appearance,
-        onSave: widget.saveAgentAppearance,
+        onSave:
+            widget.saveAgentAppearance ??
+            (_appearanceLoaded ? _saveAgentAppearance : null),
       ),
     );
     if (saved != null && mounted) {
@@ -146,6 +189,12 @@ class _ThreadScreenState extends State<ThreadScreen> {
                 ? Text(agentName, overflow: TextOverflow.ellipsis)
                 : Row(
                     children: <Widget>[
+                      AgentAvatarImage(
+                        avatar: agent.avatar,
+                        ink: agent.ink,
+                        size: 24,
+                      ),
+                      const SizedBox(width: 8),
                       Expanded(
                         child: Text(agentName, overflow: TextOverflow.ellipsis),
                       ),

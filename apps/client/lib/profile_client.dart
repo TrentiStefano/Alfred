@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 
+import 'agent_appearance.dart';
+
 abstract interface class ProfileSessionStorage {
   Future<String?> read(String key);
   Future<void> write(String key, String? token);
@@ -64,6 +66,8 @@ class ProfileRequestFailure implements Exception {
 class ProfileClient {
   ProfileClient(this.baseUri, this.httpClient);
 
+  static const String _appearancePath = '/auth/agents/main/appearance';
+
   final Uri baseUri;
   final http.Client httpClient;
   String get storageKey => 'alfred-profile-${baseUri.origin}';
@@ -97,6 +101,29 @@ class ProfileClient {
   Future<List<AlfredProfile>> profiles(String token) async {
     final Object? result = await _request('/auth/profiles', token: token);
     return (result as List<Object?>).map(AlfredProfile.fromJson).toList();
+  }
+
+  Future<AgentAppearance?> loadAgentAppearance(String token) async {
+    final Object? result = await _request(_appearancePath, token: token);
+    return result == null ? null : AgentAppearance.fromJson(result);
+  }
+
+  Future<AgentAppearance> saveAgentAppearance(
+    String token,
+    AgentAppearance appearance,
+  ) async {
+    try {
+      return AgentAppearance.fromJson(
+        await _request(
+          _appearancePath,
+          token: token,
+          body: appearance.toJson(),
+        ),
+      );
+    } on ProfileRequestFailure catch (error) {
+      if (error.status == 409) throw const DuplicateAgentName();
+      rethrow;
+    }
   }
 
   Future<void> saveProfile(

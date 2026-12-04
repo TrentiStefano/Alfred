@@ -178,9 +178,15 @@ export function attachWebSocketServer(
       };
       snapshotSeq = subscription.seq;
       subscribed = true;
+      const thread = subscription.snapshot;
+      const appearance =
+        account === undefined ? undefined : profiles?.store.mainAgentAppearance(account.id);
       sendMessage(
         conn.socket,
-        createSnapshotMessage({ seq: subscription.seq, thread: subscription.snapshot }),
+        createSnapshotMessage({
+          seq: subscription.seq,
+          thread: { ...thread, agentName: appearance?.name ?? thread.agentName },
+        }),
       );
       for (const delta of bufferedDuringSubscribe) {
         if (delta.seq > snapshotSeq) {

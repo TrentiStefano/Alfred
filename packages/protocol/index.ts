@@ -1,10 +1,12 @@
 // Public entry point of @alfred/protocol: pure schemas and types, zero I/O.
 export {
+  AgentAppearanceSchema,
   ProfileCredentialsSchema,
   ProfilePasswordSchema,
   ProfileSchema,
   ProfileSessionSchema,
   ProfileSessionTokenSchema,
+  type AgentAppearance,
   type Profile,
 } from "./lib/profile.ts";
 export { PROTOCOL_VERSION, isSupportedProtocolVersion } from "./lib/version.ts";
