@@ -1,0 +1,4 @@
+{
+  "*": "prettier --ignore-unknown --write",
+  "apps/client/{lib,test}/**/*.dart": "dart format"
+}

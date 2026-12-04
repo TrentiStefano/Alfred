@@ -36,7 +36,7 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      - run: cd apps/client && flutter pub get
+      - run: cd apps/client && flutter pub get --enforce-lockfile
 
       - run: pnpm --filter @alfred/e2e exec playwright install --with-deps chromium
 
