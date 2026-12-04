@@ -125,65 +125,66 @@ void main() {
     },
   );
 
-  testWidgets('a profile without shared access creates and edits a private list', (
-    WidgetTester tester,
-  ) async {
-    final List<Map<String, Object?>> lists = <Map<String, Object?>>[];
-    final List<Map<String, Object?>> items = <Map<String, Object?>>[];
-    String? activeListId;
-    await tester.pumpWidget(
-      MaterialApp(
-        localizationsDelegates: GlobalMaterialLocalizations.delegates,
-        supportedLocales: const <Locale>[Locale('en', 'US')],
-        home: ShoppingListScreen(
-          baseUri: Uri.parse('https://alfred.example'),
-          token: 'private-profile-token',
-          onBack: () {},
-          httpClient: MockClient((http.Request request) async {
-            if (request.method == 'GET') {
-              return http.Response(
-                jsonEncode(<String, Object?>{
-                  'enabled': true,
-                  'access': activeListId == null ? 'none' : 'edit',
-                  'pinned': false,
-                  'lists': lists,
-                  'activeListId': activeListId,
-                  'items': items,
-                }),
-                200,
-              );
-            }
-            final Map<String, Object?> action =
-                jsonDecode(request.body) as Map<String, Object?>;
-            if (action['action'] == 'create_list') {
-              activeListId = 'private-1';
-              lists.add(<String, Object?>{
-                'id': activeListId,
-                'name': action['name'],
-                'kind': 'private',
-              });
-            } else if (action['action'] == 'add') {
-              items.add(<String, Object?>{
-                'id': 'private-item-1',
-                'text': action['text'],
-                'checked': false,
-              });
-            }
-            return http.Response('{}', 200);
-          }),
+  testWidgets(
+    'a profile without shared access creates and edits a private list',
+    (WidgetTester tester) async {
+      final List<Map<String, Object?>> lists = <Map<String, Object?>>[];
+      final List<Map<String, Object?>> items = <Map<String, Object?>>[];
+      String? activeListId;
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: GlobalMaterialLocalizations.delegates,
+          supportedLocales: const <Locale>[Locale('en', 'US')],
+          home: ShoppingListScreen(
+            baseUri: Uri.parse('https://alfred.example'),
+            token: 'private-profile-token',
+            onBack: () {},
+            httpClient: MockClient((http.Request request) async {
+              if (request.method == 'GET') {
+                return http.Response(
+                  jsonEncode(<String, Object?>{
+                    'enabled': true,
+                    'access': activeListId == null ? 'none' : 'edit',
+                    'pinned': false,
+                    'lists': lists,
+                    'activeListId': activeListId,
+                    'items': items,
+                  }),
+                  200,
+                );
+              }
+              final Map<String, Object?> action =
+                  jsonDecode(request.body) as Map<String, Object?>;
+              if (action['action'] == 'create_list') {
+                activeListId = 'private-1';
+                lists.add(<String, Object?>{
+                  'id': activeListId,
+                  'name': action['name'],
+                  'kind': 'private',
+                });
+              } else if (action['action'] == 'add') {
+                items.add(<String, Object?>{
+                  'id': 'private-item-1',
+                  'text': action['text'],
+                  'checked': false,
+                });
+              }
+              return http.Response('{}', 200);
+            }),
+          ),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Create private list'));
-    await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField), 'Personal');
-    await tester.tap(find.text('Create'));
-    await tester.pumpAndSettle();
-    expect(find.text('Personal'), findsOneWidget);
-    await tester.enterText(find.byType(TextField), 'Tea');
-    await tester.tap(find.byTooltip('Add item'));
-    await tester.pumpAndSettle();
-    expect(find.text('Tea'), findsOneWidget);
-  });
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Create private list'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'Personal');
+      await tester.tap(find.text('Create'));
+      await tester.pumpAndSettle();
+      expect(find.text('Personal'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'Tea');
+      await tester.tap(find.byTooltip('Add item'));
+      await tester.pumpAndSettle();
+      expect(find.text('Tea'), findsOneWidget);
+    },
+  );
 }
