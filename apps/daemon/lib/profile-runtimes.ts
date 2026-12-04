@@ -5,7 +5,12 @@ import { openProfiles, type ProfileAccess } from "./profiles.ts";
 /** The Owner keeps the legacy database path. Other Profiles get separate Harnesses. */
 export function openProfileRuntimes(
   dataDir: string,
-  createRuntime: (sqlitePath: string, owner: boolean) => Promise<AgentRuntime>,
+  createRuntime: (
+    sqlitePath: string,
+    owner: boolean,
+    profileId: string,
+    store: ReturnType<typeof openProfiles>,
+  ) => Promise<AgentRuntime>,
 ): ProfileAccess {
   const store = openProfiles(join(dataDir, "profiles.sqlite"));
   const runtimes = new Map<string, Promise<AgentRuntime>>();
@@ -17,7 +22,7 @@ export function openProfileRuntimes(
     const path = owner
       ? join(dataDir, "main.sqlite")
       : join(dataDir, "profiles", id, "main.sqlite");
-    const pending = createRuntime(path, owner);
+    const pending = createRuntime(path, owner, id, store);
     runtimes.set(id, pending);
     void pending.catch(() => runtimes.delete(id));
     return pending;

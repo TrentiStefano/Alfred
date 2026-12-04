@@ -73,8 +73,21 @@ export function openProfiles(path: string) {
     );
     CREATE TABLE IF NOT EXISTS shopping_list_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     INSERT OR IGNORE INTO shopping_list_settings VALUES ('enabled', 'false');
+    INSERT OR IGNORE INTO shopping_list_settings VALUES ('agent_policy', 'explicit');
+    INSERT OR IGNORE INTO shopping_list_settings VALUES ('owner_explicit', 'false');
+    CREATE TABLE IF NOT EXISTS shopping_list_operations (
+      id TEXT PRIMARY KEY, profile_id TEXT NOT NULL REFERENCES profiles(id),
+      request_key TEXT NOT NULL, list_id TEXT NOT NULL REFERENCES shopping_lists(id),
+      items TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL,
+      UNIQUE(profile_id, request_key)
+    );
     CREATE TABLE IF NOT EXISTS shopping_list_access (
       profile_id TEXT PRIMARY KEY REFERENCES profiles(id), access TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS shopping_list_standing_grants (
+      profile_id TEXT NOT NULL REFERENCES profiles(id), tool TEXT NOT NULL,
+      list_id TEXT NOT NULL REFERENCES shopping_lists(id),
+      PRIMARY KEY(profile_id, tool, list_id)
     );
     CREATE TABLE IF NOT EXISTS shopping_list_items (
       id TEXT PRIMARY KEY, text TEXT NOT NULL, checked INTEGER NOT NULL DEFAULT 0, position INTEGER NOT NULL
@@ -349,6 +362,236 @@ export function openProfiles(path: string) {
         "INSERT INTO shopping_list_pages (profile_id, pinned) VALUES (?, ?) ON CONFLICT(profile_id) DO UPDATE SET pinned = excluded.pinned",
       ).run(profileId, Number(pinned));
     },
+    shoppingListAgentPolicy() {
+      return {
+        mode:
+          db.prepare("SELECT value FROM shopping_list_settings WHERE key = 'agent_policy'").get()
+            ?.value ?? "explicit",
+        ownerExplicit:
+          db.prepare("SELECT value FROM shopping_list_settings WHERE key = 'owner_explicit'").get()
+            ?.value === "true",
+      } as { mode: "explicit" | "automatic" | "standing"; ownerExplicit: boolean };
+    },
+    setShoppingListAgentPolicy(
+      mode: "explicit" | "automatic" | "standing",
+      ownerExplicit: boolean,
+    ): void {
+      db.prepare("UPDATE shopping_list_settings SET value = ? WHERE key = 'agent_policy'").run(
+        mode,
+      );
+      db.prepare("UPDATE shopping_list_settings SET value = ? WHERE key = 'owner_explicit'").run(
+        String(ownerExplicit),
+      );
+    },
+    shoppingListStandingGranted(profileId: string, listId: string): boolean {
+      return (
+        db
+          .prepare(
+            "SELECT 1 FROM shopping_list_standing_grants WHERE profile_id = ? AND tool = 'shopping_list_add_batch' AND list_id = ?",
+          )
+          .get(profileId, listId) !== undefined
+      );
+    },
+    setShoppingListStandingGranted(profileId: string, listId: string, granted: boolean): boolean {
+      if (
+        granted &&
+        this.shoppingListAgentPolicy().mode === "standing" &&
+        this.shoppingListAccessFor(profileId, listId) === "edit"
+      ) {
+        db.prepare(
+          "INSERT OR IGNORE INTO shopping_list_standing_grants VALUES (?, 'shopping_list_add_batch', ?)",
+        ).run(profileId, listId);
+      } else {
+        db.prepare(
+          "DELETE FROM shopping_list_standing_grants WHERE profile_id = ? AND tool = 'shopping_list_add_batch' AND list_id = ?",
+        ).run(profileId, listId);
+      }
+      return this.shoppingListStandingGranted(profileId, listId);
+    },
+    eligibleShoppingLists(profileId: string) {
+      if (!this.shoppingListEnabled()) return [];
+      return this.shoppingListSummaries(
+        profileId,
+        profileId === "owner" ? "edit" : this.shoppingListAccess(profileId),
+      ).filter((list) => this.shoppingListAccessFor(profileId, list.id) === "edit");
+    },
+    submitShoppingListBatch(
+      profileId: string,
+      requestKey: string,
+      listId: string,
+      items: string[],
+      review: boolean,
+    ) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const existing = db
+          .prepare(
+            "SELECT id, status, list_id, items FROM shopping_list_operations WHERE profile_id = ? AND request_key = ?",
+          )
+          .get(profileId, requestKey) as
+          { id: string; status: string; list_id: string; items: string } | undefined;
+        if (existing !== undefined) {
+          const samePayload =
+            existing.list_id === listId && existing.items === JSON.stringify(items);
+          db.exec("COMMIT");
+          return {
+            id: existing.id,
+            status: samePayload ? existing.status : "conflict",
+            deduplicated: true,
+          };
+        }
+        if (
+          !this.shoppingListEnabled() ||
+          this.shoppingListAccessFor(profileId, listId) !== "edit"
+        ) {
+          db.exec("ROLLBACK");
+          return undefined;
+        }
+        const policy = this.shoppingListAgentPolicy();
+        const pending =
+          review ||
+          policy.ownerExplicit ||
+          policy.mode === "explicit" ||
+          (policy.mode === "standing" && !this.shoppingListStandingGranted(profileId, listId));
+        const id = randomUUID();
+        const status = pending ? "pending" : "approved";
+        db.prepare("INSERT INTO shopping_list_operations VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+          id,
+          profileId,
+          requestKey,
+          listId,
+          JSON.stringify(items),
+          status,
+          new Date().toISOString(),
+        );
+        if (!pending) insertShoppingListItems(db, listId, items);
+        db.exec("COMMIT");
+        return { id, status, deduplicated: false };
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    },
+    resolveShoppingListOperation(
+      profileId: string,
+      id: string,
+      decision: "approve" | "deny" | "cancel",
+    ) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const operation = db
+          .prepare(
+            "SELECT profile_id, list_id, items, status FROM shopping_list_operations WHERE id = ?",
+          )
+          .get(id) as
+          { profile_id: string; list_id: string; items: string; status: string } | undefined;
+        const ownerDecision = profileId === "owner";
+        if (
+          operation === undefined ||
+          (!ownerDecision && operation.profile_id !== profileId) ||
+          operation.status !== "pending"
+        ) {
+          db.exec("ROLLBACK");
+          return false;
+        }
+        const policy = this.shoppingListAgentPolicy();
+        if (ownerDecision && operation.profile_id !== "owner" && !policy.ownerExplicit) {
+          db.exec("ROLLBACK");
+          return false;
+        }
+        if (decision === "approve") {
+          if (policy.ownerExplicit && !ownerDecision) {
+            db.exec("ROLLBACK");
+            return false;
+          }
+          if (
+            !this.shoppingListEnabled() ||
+            this.shoppingListAccessFor(operation.profile_id, operation.list_id) !== "edit"
+          ) {
+            db.prepare("UPDATE shopping_list_operations SET status = 'denied' WHERE id = ?").run(
+              id,
+            );
+            db.exec("COMMIT");
+            return false;
+          }
+          insertShoppingListItems(db, operation.list_id, JSON.parse(operation.items) as string[]);
+          db.prepare("UPDATE shopping_list_operations SET status = 'approved' WHERE id = ?").run(
+            id,
+          );
+        } else
+          db.prepare("UPDATE shopping_list_operations SET status = ? WHERE id = ?").run(
+            decision === "cancel" ? "canceled" : "denied",
+            id,
+          );
+        db.exec("COMMIT");
+        return true;
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    },
+    shoppingListOperations(profileId: string, owner: boolean) {
+      const ownerCanReview = this.shoppingListAgentPolicy().ownerExplicit;
+      const rows =
+        owner && ownerCanReview
+          ? db
+              .prepare(
+                "SELECT id, profile_id, list_id, status, created_at FROM shopping_list_operations WHERE status = 'pending' ORDER BY created_at",
+              )
+              .all()
+          : owner
+            ? []
+            : db
+                .prepare(
+                  "SELECT id, profile_id, list_id, status, created_at FROM shopping_list_operations WHERE profile_id = ? AND status = 'pending' ORDER BY created_at",
+                )
+                .all(profileId);
+      return (
+        rows as {
+          id: string;
+          profile_id: string;
+          list_id: string;
+          status: string;
+          created_at: string;
+        }[]
+      ).map((row) => ({
+        id: row.id,
+        status: row.status,
+        createdAt: row.created_at,
+        ...(row.profile_id === profileId
+          ? {
+              listId: row.list_id,
+              items: JSON.parse(
+                (
+                  db
+                    .prepare("SELECT items FROM shopping_list_operations WHERE id = ?")
+                    .get(row.id) as { items: string }
+                ).items,
+              ) as string[],
+            }
+          : { requiresOwnerReview: true }),
+      }));
+    },
+    suggestShoppingListPin(profileId: string) {
+      const operation = db
+        .prepare(
+          "INSERT INTO shopping_list_settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )
+        .run(`pin_suggestion:${profileId}`, "true");
+      return operation.changes === 1;
+    },
+    shoppingListPinSuggested(profileId: string): boolean {
+      return (
+        db
+          .prepare("SELECT value FROM shopping_list_settings WHERE key = ?")
+          .get(`pin_suggestion:${profileId}`)?.value === "true"
+      );
+    },
+    dismissShoppingListPinSuggestion(profileId: string): void {
+      db.prepare("DELETE FROM shopping_list_settings WHERE key = ?").run(
+        `pin_suggestion:${profileId}`,
+      );
+    },
     shoppingListSettings() {
       return {
         enabled:
@@ -416,6 +659,13 @@ export function openProfiles(path: string) {
       throw error;
     }
   }
+}
+
+function insertShoppingListItems(db: DatabaseSync, listId: string, items: string[]): void {
+  const insert = db.prepare(
+    "INSERT INTO shopping_list_entries VALUES (?, ?, ?, 0, COALESCE((SELECT MAX(position) + 1 FROM shopping_list_entries WHERE list_id = ?), 0))",
+  );
+  for (const text of items) insert.run(randomUUID(), listId, text, listId);
 }
 
 export type ProfileStore = ReturnType<typeof openProfiles>;

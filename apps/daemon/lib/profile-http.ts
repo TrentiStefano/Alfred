@@ -53,25 +53,32 @@ export function profileHttp(store: ProfileStore) {
         reply(404, { error: "module_disabled" });
         return;
       }
-      const currentSharedAccess = () =>
-        identity!.owner ? "edit" : store.shoppingListAccess(identity!.id);
-      const snapshot = () => {
-        const sharedAccess = currentSharedAccess();
-        const lists = store.shoppingListSummaries(identity!.id, sharedAccess);
-        const activeListId = store.shoppingListActive(identity!.id, sharedAccess);
+      const currentSharedAccess = (profileId: string, owner: boolean) =>
+        owner ? "edit" : store.shoppingListAccess(profileId);
+      const snapshot = (profileId: string, owner: boolean) => {
+        const sharedAccess = currentSharedAccess(profileId, owner);
+        const lists = store.shoppingListSummaries(profileId, sharedAccess);
+        const activeListId = store.shoppingListActive(profileId, sharedAccess);
         const access =
-          activeListId === null ? "none" : store.shoppingListAccessFor(identity!.id, activeListId);
+          activeListId === null ? "none" : store.shoppingListAccessFor(profileId, activeListId);
         return {
           enabled: true,
           access,
-          pinned: store.shoppingListPinned(identity!.id),
+          pinned: store.shoppingListPinned(profileId),
+          pinSuggested: store.shoppingListPinSuggested(profileId),
+          standingApproval:
+            activeListId === null
+              ? false
+              : store.shoppingListStandingGranted(profileId, activeListId),
+          standingApprovalAvailable:
+            access === "edit" && store.shoppingListAgentPolicy().mode === "standing",
           lists,
           activeListId,
           items: activeListId === null ? [] : store.shoppingListItems(activeListId),
         };
       };
       if (method === "GET") {
-        reply(200, snapshot());
+        reply(200, snapshot(identity.id, identity.owner));
         return;
       }
       const body = await readJson(req);
@@ -87,7 +94,18 @@ export function profileHttp(store: ProfileStore) {
         typeof body.pinned === "boolean"
       ) {
         store.setShoppingListPinned(identity.id, body.pinned);
+        store.dismissShoppingListPinSuggestion(identity.id);
         reply(200, { pinned: body.pinned });
+        return;
+      }
+      if (
+        body !== null &&
+        typeof body === "object" &&
+        "dismissPinSuggestion" in body &&
+        body.dismissPinSuggestion === true
+      ) {
+        store.dismissShoppingListPinSuggestion(identity.id);
+        reply(200, { pinSuggested: false });
         return;
       }
       const change = ShoppingListItemChangeSchema.safeParse(body);
@@ -97,7 +115,7 @@ export function profileHttp(store: ProfileStore) {
       }
       if (change.data.action === "create_list") {
         store.createPrivateShoppingList(identity.id, change.data.name);
-        reply(200, snapshot());
+        reply(200, snapshot(identity.id, identity.owner));
         return;
       }
       if (change.data.action === "select_list") {
@@ -105,7 +123,7 @@ export function profileHttp(store: ProfileStore) {
           reply(404, { error: "access_denied" });
           return;
         }
-        reply(200, snapshot());
+        reply(200, snapshot(identity.id, identity.owner));
         return;
       }
       const targetListId =
@@ -123,7 +141,38 @@ export function profileHttp(store: ProfileStore) {
         reply(404, { error: "item_not_found" });
         return;
       }
-      reply(200, snapshot());
+      reply(200, snapshot(identity.id, identity.owner));
+      return;
+    }
+
+    if (path === "/auth/shopping-list/standing" && method === "POST") {
+      const identity = store.identity(bearer);
+      if (identity === undefined) {
+        unauthorized();
+        return;
+      }
+      const body = await readJson(req);
+      if (
+        body === null ||
+        typeof body !== "object" ||
+        !("granted" in body) ||
+        typeof body.granted !== "boolean" ||
+        !("listId" in body) ||
+        typeof body.listId !== "string"
+      ) {
+        reply(400, { error: "invalid_standing_approval" });
+        return;
+      }
+      if (!store.shoppingListEnabled() || store.shoppingListAgentPolicy().mode !== "standing") {
+        reply(409, { error: "standing_approval_unavailable" });
+        return;
+      }
+      const granted = store.setShoppingListStandingGranted(identity.id, body.listId, body.granted);
+      if (body.granted && !granted) {
+        reply(403, { error: "access_denied" });
+        return;
+      }
+      reply(200, { granted });
       return;
     }
     if (path === "/auth/shopping-list/settings" && (method === "GET" || method === "POST")) {
@@ -133,7 +182,10 @@ export function profileHttp(store: ProfileStore) {
         return;
       }
       if (method === "GET") {
-        reply(200, store.shoppingListSettings());
+        reply(200, {
+          ...store.shoppingListSettings(),
+          agentPolicy: store.shoppingListAgentPolicy(),
+        });
         return;
       }
       const body = await readJson(req);
@@ -166,8 +218,61 @@ export function profileHttp(store: ProfileStore) {
           return;
         }
       }
+      if ("agentPolicy" in body) {
+        if (body.agentPolicy === null || typeof body.agentPolicy !== "object") {
+          reply(400, { error: "invalid_settings" });
+          return;
+        }
+        const policy = body.agentPolicy as Record<string, unknown>;
+        if (
+          !["explicit", "automatic", "standing"].includes(String(policy.mode)) ||
+          typeof policy.ownerExplicit !== "boolean"
+        ) {
+          reply(400, { error: "invalid_settings" });
+          return;
+        }
+        store.setShoppingListAgentPolicy(
+          policy.mode as "explicit" | "automatic" | "standing",
+          policy.ownerExplicit,
+        );
+      }
       store.setShoppingListEnabled(body.enabled);
-      reply(200, store.shoppingListSettings());
+      reply(200, { ...store.shoppingListSettings(), agentPolicy: store.shoppingListAgentPolicy() });
+      return;
+    }
+
+    if (path === "/auth/shopping-list/operations" && method === "GET") {
+      const identity = store.identity(bearer);
+      if (identity === undefined) {
+        unauthorized();
+        return;
+      }
+      reply(200, { operations: store.shoppingListOperations(identity.id, identity.owner) });
+      return;
+    }
+    const operationRoute = /^\/auth\/shopping-list\/operations\/([a-zA-Z0-9-]{36})$/.exec(path);
+    if (operationRoute !== null && method === "POST") {
+      const identity = store.identity(bearer);
+      if (identity === undefined) {
+        unauthorized();
+        return;
+      }
+      const body = await readJson(req);
+      if (
+        body === null ||
+        typeof body !== "object" ||
+        !("decision" in body) ||
+        !["approve", "deny", "cancel"].includes(String(body.decision))
+      ) {
+        reply(400, { error: "invalid_decision" });
+        return;
+      }
+      const accepted = store.resolveShoppingListOperation(
+        identity.id,
+        operationRoute[1] ?? "",
+        body.decision as "approve" | "deny" | "cancel",
+      );
+      reply(accepted ? 200 : 409, { resolved: accepted });
       return;
     }
 

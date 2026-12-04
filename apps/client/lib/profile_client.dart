@@ -112,16 +112,58 @@ class ProfileClient {
     required bool enabled,
     String? username,
     String? access,
+    String? agentMode,
+    bool? ownerExplicit,
   }) async {
     final Map<String, Object?> body = <String, Object?>{'enabled': enabled};
     if (username != null) body['username'] = username;
     if (access != null) body['access'] = access;
+    if (agentMode != null || ownerExplicit != null) {
+      body['agentPolicy'] = <String, Object?>{
+        'mode': agentMode ?? 'explicit',
+        'ownerExplicit': ownerExplicit ?? false,
+      };
+    }
     return (await _request(
       '/auth/shopping-list/settings',
       token: token,
       body: body,
     )) as Map<String, Object?>;
   }
+
+  Future<List<Map<String, Object?>>> shoppingListOperations(
+    String token,
+  ) async {
+    final Map<String, Object?> result = (await _request(
+      '/auth/shopping-list/operations',
+      token: token,
+    )) as Map<String, Object?>;
+    return (result['operations'] as List<Object?>).cast<Map<String, Object?>>();
+  }
+
+  Future<void> decideShoppingListOperation(
+    String token,
+    String id,
+    String decision,
+  ) async {
+    await _request(
+      '/auth/shopping-list/operations/$id',
+      token: token,
+      body: <String, Object?>{'decision': decision},
+    );
+  }
+
+  Future<bool> setShoppingListStandingApproval(
+    String token,
+    String listId,
+    bool granted,
+  ) async =>
+      ((await _request(
+            '/auth/shopping-list/standing',
+            token: token,
+            body: <String, Object?>{'listId': listId, 'granted': granted},
+          )) as Map<String, Object?>)['granted']!
+          as bool;
 
   Future<AgentAppearance?> loadAgentAppearance(String token) async {
     final Object? result = await _request(_appearancePath, token: token);

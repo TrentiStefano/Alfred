@@ -139,6 +139,7 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
   const tempDirs: string[] = [];
   let server: DaemonServer | undefined;
   let runtime: AgentRuntime | undefined;
+  let shoppingProfiles: ReturnType<typeof openProfileRuntimes> | undefined;
 
   function makeTempDir(): string {
     const dir = mkdtempSync(join(tmpdir(), "alfred-daemon-test-"));
@@ -147,6 +148,7 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
   }
 
   afterEach(async () => {
+    const daemonWasRunning = server !== undefined;
     if (server !== undefined) {
       await server.close();
       server = undefined;
@@ -155,6 +157,8 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
       await runtime.close?.();
       runtime = undefined;
     }
+    if (!daemonWasRunning) await shoppingProfiles?.close();
+    shoppingProfiles = undefined;
     for (const dir of tempDirs.splice(0)) {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -167,6 +171,77 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
     });
     expect(connector.searchToolContract).toEqual({ tool: "searxng_web_search", risk: "read" });
     await connector.close();
+  });
+
+  it("executes the real Shopping List Tool through the authenticated Profile runtime", async () => {
+    const dir = makeTempDir();
+    const faux = fauxProvider({ tokensPerSecond: 10_000 });
+    faux.setResponses([
+      fauxAssistantMessage(
+        fauxToolCall(
+          "shopping_list_add_batch",
+          { listId: "shared", items: ["Flour", "Olive oil"] },
+          { id: "shopping-add-1" },
+        ),
+        { stopReason: "toolUse" },
+      ),
+      (context) => {
+        const result = context.messages.find(
+          (message) => message.role === "toolResult" && message.toolCallId === "shopping-add-1",
+        );
+        const text =
+          result?.role === "toolResult"
+            ? result.content[0]?.type === "text"
+              ? result.content[0].text
+              : ""
+            : "";
+        return fauxAssistantMessage(text);
+      },
+    ]);
+    const models = createModels();
+    models.setProvider(faux.provider);
+    shoppingProfiles = openProfileRuntimes(dir, (sqlitePath, _owner, profileId, store) =>
+      createPiDurableAgentRuntime({
+        sqlitePath,
+        models,
+        model: { provider: faux.provider.id, modelId: faux.getModel().id },
+        retry: { enabled: false },
+        shoppingLists: { store, profileId },
+      }),
+    );
+    await shoppingProfiles.store.bootstrap("owner", "example-shopping-owner-password");
+    shoppingProfiles.store.setShoppingListEnabled(true);
+    shoppingProfiles.store.setShoppingListAgentPolicy("automatic", false);
+    server = await startDaemonServer({ host: "127.0.0.1", port: 0, profiles: shoppingProfiles });
+    const signIn = await fetch(`http://127.0.0.1:${String(server.port)}/auth/sign-in`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "owner", password: "example-shopping-owner-password" }),
+    });
+    const session = ProfileSessionSchema.parse(await signIn.json());
+    const client = await connectWs(server.port);
+    client.sendJson({ ...createHelloMessage(), sessionToken: session.token });
+    await client.nextMessage();
+    client.sendJson(
+      createSubmitMessage({
+        threadId: DEFAULT_MAIN_THREAD_ID,
+        requestId: "req-shopping-add",
+        text: "Add these ingredients",
+      }),
+    );
+    await client.nextMessage();
+    const deltas = await collectTurnDeltas(client);
+    const reply = deltas
+      .filter((delta) => delta.event.kind === "text_delta")
+      .map((delta) => (delta.event.kind === "text_delta" ? delta.event.delta : ""))
+      .join("");
+    expect(reply).toContain("Added 2 items");
+    expect(shoppingProfiles.store.shoppingListItems("shared").map((item) => item.text)).toEqual([
+      "Flour",
+      "Olive oil",
+    ]);
+    expect(faux.state.callCount).toBe(2);
+    await client.close();
   });
 
   it("boots a fresh installation from host setup and restores its session after restart", async () => {
