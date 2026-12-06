@@ -180,22 +180,7 @@ function startStream(_model: unknown, context: AiContext): AssistantMessageEvent
       return stream;
     }
     queueMicrotask(() => {
-      const reply = autoReply.replaceAll("{prompt}", prompt);
-      stream.push({ type: "start", partial: makeAssistantMessage("", "pending") });
-      stream.push({
-        type: "text_start",
-        contentIndex: 0,
-        partial: makeAssistantMessage("", "pending"),
-      });
-      stream.push({
-        type: "text_delta",
-        contentIndex: 0,
-        delta: reply,
-        partial: makeAssistantMessage(reply, "pending"),
-      });
-      const finalMsg = makeAssistantMessage(reply, "stop");
-      stream.push({ type: "text_end", contentIndex: 0, content: reply, partial: finalMsg });
-      stream.push({ type: "done", reason: "stop", message: finalMsg });
+      streamText(stream, autoReply.replaceAll("{prompt}", prompt));
     });
     return stream;
   }

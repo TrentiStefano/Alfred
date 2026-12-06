@@ -43,6 +43,22 @@ class AlfredApp extends StatefulWidget {
 class _AlfredAppState extends State<AlfredApp> {
   ThemeMode _themeMode = ThemeMode.light;
 
+  /// The session a `/approvals/<id>` link opened on; a Profile that signs in
+  /// after a switch must not land on another Profile's Approval.
+  Object? _deepLinkSession;
+  bool _deepLinkBound = false;
+
+  String? _approvalLinkFor(ProfileSession? session) {
+    if (widget.initialApprovalId == null) return null;
+    if (!_deepLinkBound) {
+      _deepLinkBound = true;
+      _deepLinkSession = session;
+    }
+    return identical(_deepLinkSession, session)
+        ? widget.initialApprovalId
+        : null;
+  }
+
   @override
   Widget build(BuildContext context) {
     Widget thread(
@@ -66,7 +82,7 @@ class _AlfredAppState extends State<AlfredApp> {
       sessionToken: session?.token,
       onProfile: profile,
       onSessionExpired: expired,
-      initialApprovalId: widget.initialApprovalId,
+      initialApprovalId: _approvalLinkFor(session),
     );
     return MaterialApp(
       title: 'Alfred',

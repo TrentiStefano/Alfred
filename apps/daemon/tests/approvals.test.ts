@@ -381,6 +381,49 @@ describe("Approval loop for a parked Tool call", () => {
     ]);
   });
 
+  it("keeps the inbox and the batch in step when approving can no longer apply it", async () => {
+    const { client, store, approval } = await parkShoppingBatch("shopping-disabled");
+    store.setShoppingListEnabled(false);
+
+    client.send({
+      type: "approval_decision",
+      requestId: "req-after-disable",
+      approvalId: approval.id,
+      decision: "approve",
+      digest: approval.digest,
+    });
+    const rejected = approvalOf(await client.next(approvalWithStatus("rejected")));
+    expect(rejected.note).toBe("This could no longer be applied, so nothing changed.");
+    expect(store.shoppingListOperations("owner", false)).toEqual([]);
+    expect(store.shoppingListItems("shared")).toEqual([]);
+  });
+
+  it("leaves batches that need the Owner's review out of the inbox", async () => {
+    const dir = await newDir();
+    const daemon = await startDaemon(dir, "shopping-owner-review", true, {
+      name: "shopping_list_add_batch",
+      arguments: { listId: "shared", items: ["Tea"] },
+    });
+    daemon.store.setShoppingListEnabled(true);
+    daemon.store.setShoppingListAgentPolicy("explicit", true);
+    await daemon.client.next(isSnapshot);
+    daemon.client.send(
+      createSubmitMessage({
+        threadId: DEFAULT_MAIN_THREAD_ID,
+        requestId: "req-owner-review",
+        text: "Add tea",
+      }),
+    );
+    await daemon.client.next(
+      (m) =>
+        m.type === "delta" &&
+        m.event.kind === "text_delta" &&
+        m.event.delta.includes("Approval requested"),
+    );
+    expect(daemon.store.approvals.waiting("owner")).toEqual([]);
+    expect(daemon.store.shoppingListOperations("owner", true)).toHaveLength(1);
+  });
+
   it("clears a Shopping List batch from the inbox when it is answered on the Page", async () => {
     const { client, store, origin, token, approval } = await parkShoppingBatch("shopping-page");
     const operation = store.shoppingListOperations("owner", false)[0];

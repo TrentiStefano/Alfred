@@ -870,15 +870,14 @@ export function openProfiles(path: string) {
     },
   };
   // An answer from the Approvals inbox applies or denies the Shopping List batch in its transaction.
-  store.approvals.settleWith(
-    "shopping_list_batch",
-    (operationId, decision, profileId) =>
-      store.applyShoppingListDecision(
-        profileId,
-        operationId,
-        decision === "approve" ? "approve" : "deny",
-      ) === true,
-  );
+  store.approvals.settleWith("shopping_list_batch", (operationId, decision, profileId) => {
+    const result = store.applyShoppingListDecision(
+      profileId,
+      operationId,
+      decision === "approve" ? "approve" : "deny",
+    );
+    return result === undefined ? "refused" : result ? "applied" : "denied";
+  });
   return store;
 
   function replacePassword(id: string, hash: string, temporary: number): void {

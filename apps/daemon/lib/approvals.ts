@@ -120,14 +120,23 @@ function toApproval(row: Row): Approval {
 export type ApprovalSource = "tool_call" | "shopping_list_batch";
 
 /**
- * Applies an answer to the thing an Approval stands for, inside the answer's transaction. Returns
- * false when it could not be applied (for example, edit access was revoked), which records a rejection.
+ * Applies an answer to the thing an Approval stands for, inside the answer's transaction:
+ * - `"applied"`: done as answered.
+ * - `"denied"`: approving found it can no longer be applied (for example, edit access was revoked),
+ *   so it was denied and the Approval records a rejection.
+ * - `"refused"`: the Profile may not decide it now (for example, the Owner must review it), so nothing
+ *   changes and the answer is refused.
  */
 export type ApprovalSettler = (
   ref: string,
   decision: ApprovalDecision,
   profileId: string,
-) => boolean;
+) => "applied" | "denied" | "refused";
+
+/** The status an Approval records for an answer. */
+function statusFor(decision: ApprovalDecision): "approved" | "rejected" {
+  return decision === "approve" ? "approved" : "rejected";
+}
 
 export interface ShoppingBatchApproval {
   profileId: string;
@@ -251,8 +260,15 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
     return changed.changes > 0 && row !== undefined ? toApproval(row) : undefined;
   }
 
+  /** Called only after the change is committed. A failing listener never undoes or hides it. */
   function announce(approval: Approval, profileId: string): void {
-    for (const listener of listeners.get(profileId) ?? []) listener(approval);
+    for (const listener of listeners.get(profileId) ?? []) {
+      try {
+        listener(approval);
+      } catch {
+        // A view that fails to update catches up from its next snapshot.
+      }
+    }
   }
 
   return {
@@ -261,7 +277,10 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
       const set = listeners.get(profileId) ?? new Set<Listener>();
       set.add(listener);
       listeners.set(profileId, set);
-      return () => set.delete(listener);
+      return () => {
+        set.delete(listener);
+        if (set.size === 0 && listeners.get(profileId) === set) listeners.delete(profileId);
+      };
     },
 
     /** Applies answers to Approvals of `source` inside the answer's transaction. */
@@ -316,7 +335,7 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
         .prepare("SELECT id, profile_id FROM approvals WHERE source = ? AND source_ref = ?")
         .get(source, ref) as { id: string; profile_id: string } | undefined;
       if (row === undefined) return undefined;
-      const changed = decide(row.id, decision === "approve" ? "approved" : "rejected", undefined);
+      const changed = decide(row.id, statusFor(decision), undefined);
       return changed === undefined ? undefined : { approval: changed, profileId: row.profile_id };
     },
 
@@ -348,20 +367,15 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
         }
         if (row.digest !== answer.digest) throw new ApprovalRefusal("approval_mismatch");
         const settler = row.source_ref === null ? undefined : settlers.get(row.source);
-        const applied =
+        const outcome =
           settler === undefined || row.source_ref === null
-            ? true
+            ? "applied"
             : settler(row.source_ref, answer.decision, profileId);
+        if (outcome === "refused") throw new ApprovalRefusal("approval_unavailable");
         const decided =
-          answer.decision === "approve" && applied
-            ? decide(row.id, "approved", answer.note)
-            : decide(
-                row.id,
-                "rejected",
-                answer.decision === "approve"
-                  ? "This could no longer be applied, so nothing changed."
-                  : answer.note,
-              );
+          outcome === "applied"
+            ? decide(row.id, statusFor(answer.decision), answer.note)
+            : decide(row.id, "rejected", "This could no longer be applied, so nothing changed.");
         if (decided === undefined) throw new ApprovalRefusal("approval_unavailable");
         claimed = { approval: decided, taskId: row.task_id, source: row.source };
         db.exec("COMMIT");
