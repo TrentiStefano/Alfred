@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:alfred_client/health_screen.dart';
 import 'package:alfred_client/daemon_health.dart';
+import 'package:alfred_client/notifications.dart';
+import 'package:alfred_client/push_bridge.dart';
 import 'package:alfred_client/web_install.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -48,7 +50,190 @@ Future<void> _pumpInstallState(
   await tester.pumpAndSettle();
 }
 
+const String _publicKey =
+    'BElzaWduYXR1cmUta2V5LWZvci1hbGZyZWQtdGVzdHMtb25seS0xMjM0NTY3ODkwYWJjZGVmZ2hpamtsbW4';
+
+final class _FakePushBridge implements PushBridge {
+  _FakePushBridge(this.permissionState);
+
+  PushPermission permissionState;
+  final List<String> subscribedWith = <String>[];
+  int unsubscribed = 0;
+  Map<String, Object?>? existing;
+
+  static const Map<String, Object?> subscription = <String, Object?>{
+    'endpoint': 'https://web.push.apple.com/fake-device',
+    'expirationTime': null,
+    'keys': <String, Object?>{'p256dh': 'device-key', 'auth': 'device-auth'},
+  };
+
+  @override
+  PushPermission permission() => permissionState;
+
+  @override
+  Future<Map<String, Object?>?> current(String publicKey) async => existing;
+
+  @override
+  Future<Map<String, Object?>> subscribe(String publicKey) async {
+    subscribedWith.add(publicKey);
+    permissionState = PushPermission.granted;
+    return subscription;
+  }
+
+  @override
+  Future<void> unsubscribe() async => unsubscribed += 1;
+}
+
+/// A daemon that answers /health and /auth/push, recording push requests.
+MockClient _pushDaemon(List<http.Request> requests, {bool enabled = false}) {
+  bool on = enabled;
+  return MockClient((http.Request request) async {
+    if (request.url.path == '/health') {
+      return http.Response(_healthJson(), 200);
+    }
+    requests.add(request);
+    if (request.url.path == '/auth/push/enable') on = true;
+    if (request.url.path == '/auth/push/disable') on = false;
+    return http.Response(
+      jsonEncode(<String, Object>{'publicKey': _publicKey, 'enabled': on}),
+      200,
+    );
+  });
+}
+
+Future<NotificationsController> _pumpNotifications(
+  WidgetTester tester,
+  _FakePushBridge bridge,
+  MockClient daemon, {
+  WebInstallState installState = WebInstallState.installed,
+}) async {
+  final NotificationsController controller = NotificationsController(
+    bridge: bridge,
+    daemonBaseUri: Uri.parse('https://alfred-dev.example.ts.net'),
+    token: 'session-token',
+    appOrigin: 'https://alfred-dev.example.ts.net',
+    httpClient: daemon,
+  );
+  await tester.pumpWidget(
+    MaterialApp(
+      home: HealthCheckScreen(
+        key: UniqueKey(),
+        daemonBaseUri: Uri.parse('https://alfred-dev.example.ts.net'),
+        httpClient: daemon,
+        title: 'Settings',
+        installState: installState,
+        notifications: controller,
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return controller;
+}
+
 void main() {
+  testWidgets(
+    'the installed app turns notifications on and off for this device',
+    (WidgetTester tester) async {
+      final List<http.Request> requests = <http.Request>[];
+      final _FakePushBridge bridge = _FakePushBridge(PushPermission.notAsked);
+      await _pumpNotifications(tester, bridge, _pushDaemon(requests));
+
+      await tester.tap(
+        find.widgetWithText(FilledButton, 'Enable notifications'),
+      );
+      await tester.pumpAndSettle();
+
+      expect(bridge.subscribedWith, <String>[_publicKey]);
+      final http.Request enable = requests.firstWhere(
+        (http.Request r) => r.url.path == '/auth/push/enable',
+      );
+      expect(enable.headers['authorization'], 'Bearer session-token');
+      expect(jsonDecode(enable.body), <String, Object?>{
+        'endpoint': 'https://web.push.apple.com/fake-device',
+        'keys': <String, Object?>{
+          'p256dh': 'device-key',
+          'auth': 'device-auth',
+        },
+        'appOrigin': 'https://alfred-dev.example.ts.net',
+      });
+      expect(
+        find.text('Notifications are on for this device.'),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.widgetWithText(TextButton, 'Turn off'));
+      await tester.pumpAndSettle();
+      expect(
+        requests.map((http.Request r) => r.url.path),
+        contains('/auth/push/disable'),
+      );
+      expect(bridge.unsubscribed, 1);
+      expect(
+        find.widgetWithText(FilledButton, 'Enable notifications'),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'Settings explains blocked, unsupported, and browser-tab devices',
+    (WidgetTester tester) async {
+      final List<http.Request> requests = <http.Request>[];
+      await _pumpNotifications(
+        tester,
+        _FakePushBridge(PushPermission.denied),
+        _pushDaemon(requests),
+      );
+      expect(find.textContaining('blocked for Alfred'), findsOneWidget);
+      expect(find.text('Enable notifications'), findsNothing);
+
+      await _pumpNotifications(
+        tester,
+        _FakePushBridge(PushPermission.unsupported),
+        _pushDaemon(requests),
+      );
+      expect(find.textContaining('iOS 18.4 or later'), findsOneWidget);
+      expect(find.text('Enable notifications'), findsNothing);
+
+      await _pumpNotifications(
+        tester,
+        _FakePushBridge(PushPermission.notAsked),
+        _pushDaemon(requests),
+        installState: WebInstallState.iosBrowserTab,
+      );
+      expect(find.text('Add Alfred to your Home Screen'), findsOneWidget);
+      expect(find.text('Enable notifications'), findsNothing);
+    },
+  );
+
+  test('launch refreshes only a subscription this session enabled', () async {
+    final List<http.Request> requests = <http.Request>[];
+    final _FakePushBridge bridge = _FakePushBridge(PushPermission.granted)
+      ..existing = _FakePushBridge.subscription;
+    NotificationsController controller({required bool enabled}) =>
+        NotificationsController(
+          bridge: bridge,
+          daemonBaseUri: Uri.parse('https://alfred-dev.example.ts.net'),
+          token: 'session-token',
+          appOrigin: 'https://alfred-dev.example.ts.net',
+          httpClient: _pushDaemon(requests, enabled: enabled),
+        );
+
+    await controller(enabled: true).syncOnLaunch();
+    expect(requests.map((http.Request r) => r.url.path), <String>[
+      '/auth/push',
+      '/auth/push/refresh',
+    ]);
+
+    requests.clear();
+    final NotificationsController fresh = controller(enabled: false);
+    await fresh.syncOnLaunch();
+    expect(requests.map((http.Request r) => r.url.path), <String>[
+      '/auth/push',
+    ]);
+    expect(fresh.state, NotificationsState.off);
+  });
+
   testWidgets(
     'Settings in an iPhone browser tab explains adding Alfred to the Home Screen',
     (WidgetTester tester) async {

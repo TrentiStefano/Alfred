@@ -34,3 +34,5 @@ export {
   type DaemonServer,
   type DaemonServerOptions,
 } from "./lib/http-server.ts";
+export { loadVapidKeys, rotateVapidKeys, type PushTarget, type VapidKeys } from "./lib/web-push.ts";
+export { startApprovalNotifications } from "./lib/push-notifications.ts";

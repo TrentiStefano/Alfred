@@ -5,8 +5,11 @@ import { ProfileCredentialsSchema } from "@alfred/protocol";
 import {
   createPiDurableAgentRuntime,
   installSignalShutdown,
+  loadVapidKeys,
   openProfileRuntimes,
   openProfiles,
+  rotateVapidKeys,
+  startApprovalNotifications,
   startDaemonServer,
 } from "./index.ts";
 import { loadMainAgentDefinition } from "./lib/agent-config.ts";
@@ -27,8 +30,22 @@ const defaultWebRoot = resolve(
   "web",
 );
 const webRoot = resolve(process.env.ALFRED_WEB_ROOT ?? defaultWebRoot);
+// Created on first start and kept as a secret in the data directory, never in `.env`.
+const vapidKeyPath = join(dataDir, "secrets", "vapid.json");
+const vapidSubject = process.env.ALFRED_VAPID_SUBJECT ?? "mailto:owner@example.invalid";
 
-if (process.argv[2] === "setup-owner") {
+if (process.argv[2] === "rotate-push-keys") {
+  const profiles = openProfiles(join(dataDir, "profiles.sqlite"));
+  try {
+    rotateVapidKeys(vapidKeyPath, vapidSubject);
+    profiles.pushSubscriptions.clear();
+    process.stdout.write(
+      "Push keys rotated. Each device turns notifications on again in Settings the next time it opens Alfred.\n",
+    );
+  } finally {
+    profiles.close();
+  }
+} else if (process.argv[2] === "setup-owner") {
   const profiles = openProfiles(join(dataDir, "profiles.sqlite"));
   try {
     let input = "";
@@ -98,10 +115,22 @@ async function serve() {
   );
   if (existsSync(join(dataDir, "main.sqlite"))) await profiles.runtimeFor("owner");
   const serveWeb = existsSync(join(webRoot, "index.html"));
+  const vapid = loadVapidKeys(vapidKeyPath, vapidSubject);
+  const stopNotifications = startApprovalNotifications({
+    approvals: profiles.store.approvals,
+    subscriptions: profiles.store.pushSubscriptions,
+    keys: () => vapid,
+    onError: (error) => {
+      process.stderr.write(
+        `alfred-daemon could not send a notification: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+    },
+  });
   const server = await startDaemonServer({
     host,
     port,
     profiles,
+    pushPublicKey: () => vapid.publicKey,
     ...(serveWeb ? { webRoot } : {}),
   });
   process.stdout.write(`alfred-daemon listening on http://${host}:${String(server.port)}\n`);
@@ -111,7 +140,10 @@ async function serve() {
       : "alfred-daemon is not serving the web app (run `flutter build web` in apps/client or set ALFRED_WEB_ROOT)\n",
   );
   installSignalShutdown({
-    close: () => server.close(),
+    close: () => {
+      stopNotifications();
+      return server.close();
+    },
     onSignal: (signal) => process.stdout.write(`alfred-daemon shutting down on ${signal}\n`),
   });
 }

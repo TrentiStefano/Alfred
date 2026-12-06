@@ -11,9 +11,12 @@ import 'approvals_screen.dart';
 import 'desktop_menu_bar.dart';
 import 'desktop_shell.dart';
 import 'health_screen.dart';
+import 'notifications.dart';
+import 'push_bridge.dart';
 import 'profile_client.dart';
 import 'shopping_list_screen.dart';
 import 'ws_client.dart';
+import 'web_install.dart';
 import 'ws_protocol.dart';
 
 /// Main Agent Thread screen backed by the daemon `/ws` protocol.
@@ -56,6 +59,7 @@ class ThreadScreen extends StatefulWidget {
 class _ThreadScreenState extends State<ThreadScreen> {
   late final AlfredWsClient _client;
   http.Client? _ownedHttpClient;
+  NotificationsController? _notifications;
   ProfileClient? _profiles;
   final TextEditingController _composerController = TextEditingController();
   bool _hasDraft = false;
@@ -79,6 +83,16 @@ class _ThreadScreenState extends State<ThreadScreen> {
       final http.Client client =
           widget.httpClient ?? (_ownedHttpClient = http.Client());
       _profiles = ProfileClient(widget.daemonBaseUri, client);
+      if (detectWebInstallState() == WebInstallState.installed) {
+        _notifications = NotificationsController(
+          bridge: platformPushBridge(),
+          daemonBaseUri: widget.daemonBaseUri,
+          token: widget.sessionToken!,
+          appOrigin: Uri.base.origin,
+          httpClient: client,
+        );
+        unawaited(_notifications!.syncOnLaunch());
+      }
     }
     _client = AlfredWsClient(
       daemonBaseUri: widget.daemonBaseUri,
@@ -209,6 +223,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
             daemonBaseUri: widget.daemonBaseUri,
             httpClient: widget.httpClient,
             toggleTheme: widget.toggleTheme,
+            notifications: _notifications,
           ),
         ),
       ),
@@ -438,6 +453,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
           thread: mainView,
           settings: HealthCheckScreen(
             daemonBaseUri: widget.daemonBaseUri,
+            notifications: _notifications,
             httpClient: widget.httpClient,
             title: 'Settings',
             toggleTheme: widget.toggleTheme,
