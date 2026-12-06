@@ -1,6 +1,7 @@
 import {
   DEFAULT_MAIN_AGENT_NAME,
   DEFAULT_MAIN_THREAD_ID,
+  type ApprovalDecisionMessage,
   type DeltaEvent,
   type ProtocolErrorCode,
   type ThreadMessage,
@@ -32,6 +33,9 @@ export interface ThreadSubscription {
   unsubscribe(): void;
 }
 
+/** A Profile's answer to one of its pending Approvals, as it was shown (`digest`). */
+export type ApprovalAnswer = Omit<ApprovalDecisionMessage, "type">;
+
 export interface AgentRuntime {
   getSnapshot(threadId?: string): Promise<ThreadSnapshot>;
   subscribeThread(
@@ -39,6 +43,8 @@ export interface AgentRuntime {
     listener: (delta: ThreadDeltaEvent) => void,
   ): Promise<ThreadSubscription>;
   submit(input: SubmitInput): Promise<SubmitResult>;
+  /** Wake a parked Tool call with its Approval's answer; the change arrives as an `approval` delta. */
+  answerApproval?(answer: ApprovalAnswer): Promise<void>;
   close?(): Promise<void>;
 }
 

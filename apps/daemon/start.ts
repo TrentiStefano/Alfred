@@ -56,6 +56,7 @@ function createOwnerRuntime(sqlitePath: string, store: ReturnType<typeof openPro
   return createPiDurableAgentRuntime({
     sqlitePath,
     shoppingLists: { store, profileId: "owner" },
+    approvals: { store: store.approvals, notes: store.demoNotes, profileId: "owner" },
     searxng: {
       enabled: process.env.ALFRED_SEARXNG_ENABLED === "true",
       ...(process.env.ALFRED_SEARXNG_IMAGE !== undefined
@@ -83,6 +84,7 @@ function createProfileRuntime(
   return createPiDurableAgentRuntime({
     sqlitePath,
     shoppingLists: { store, profileId },
+    approvals: { store: store.approvals, notes: store.demoNotes, profileId },
     agentDefinitionPath: fileURLToPath(new URL("./agents/profile.example.md", import.meta.url)),
     ...(model === undefined ? {} : { modelSpec: model }),
   });

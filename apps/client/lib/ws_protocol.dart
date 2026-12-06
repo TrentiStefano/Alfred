@@ -63,7 +63,9 @@ enum ProtocolErrorCode {
   invalidMessage('invalid_message'),
   unknownThread('unknown_thread'),
   invalidState('invalid_state'),
-  runtimeError('runtime_error');
+  runtimeError('runtime_error'),
+  approvalUnavailable('approval_unavailable'),
+  approvalMismatch('approval_mismatch');
 
   const ProtocolErrorCode(this.wireValue);
   final String wireValue;
@@ -121,6 +123,7 @@ sealed class ClientMessage {
     return switch (type) {
       'hello' => ClientHelloMessage.fromJsonObject(map),
       'submit' => ClientSubmitMessage.fromJsonObject(map),
+      'approval_decision' => ClientApprovalDecisionMessage.fromJsonObject(map),
       _ => throw FormatException('Unknown client message type: $type'),
     };
   }
@@ -210,6 +213,200 @@ final class ClientSubmitMessage extends ClientMessage {
   }
 }
 
+enum ApprovalDecision {
+  approve('approve'),
+  reject('reject');
+
+  const ApprovalDecision(this.wireValue);
+  final String wireValue;
+
+  static ApprovalDecision parse(Object? value) {
+    for (final ApprovalDecision decision in values) {
+      if (decision.wireValue == value) return decision;
+    }
+    throw FormatException('Invalid approval decision: $value');
+  }
+}
+
+/// Answers a pending Approval exactly as it was shown, identified by [digest].
+final class ClientApprovalDecisionMessage extends ClientMessage {
+  const ClientApprovalDecisionMessage({
+    required this.requestId,
+    required this.approvalId,
+    required this.decision,
+    required this.digest,
+    this.note,
+  });
+
+  final String requestId;
+  final String approvalId;
+  final ApprovalDecision decision;
+  final String digest;
+  final String? note;
+
+  static ClientApprovalDecisionMessage fromJsonObject(Object? decoded) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{
+        'type',
+        'requestId',
+        'approvalId',
+        'decision',
+        'digest',
+        'note',
+      },
+      context: 'approval_decision',
+    );
+    _expectLiteral(map['type'], 'approval_decision', 'approval_decision.type');
+    return ClientApprovalDecisionMessage(
+      requestId: _expectNonEmptyString(
+        map['requestId'],
+        'approval_decision.requestId',
+      ),
+      approvalId: _expectNonEmptyString(
+        map['approvalId'],
+        'approval_decision.approvalId',
+      ),
+      decision: ApprovalDecision.parse(map['decision']),
+      digest: _expectDigest(map['digest'], 'approval_decision.digest'),
+      note: _expectOptionalNote(map['note'], 'approval_decision.note'),
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() {
+    return <String, Object?>{
+      'type': 'approval_decision',
+      'requestId': requestId,
+      'approvalId': approvalId,
+      'decision': decision.wireValue,
+      'digest': digest,
+      if (note != null) 'note': note,
+    };
+  }
+}
+
+enum ApprovalRisk {
+  write('write'),
+  destructive('destructive');
+
+  const ApprovalRisk(this.wireValue);
+  final String wireValue;
+
+  static ApprovalRisk parse(Object? value) {
+    for (final ApprovalRisk risk in values) {
+      if (risk.wireValue == value) return risk;
+    }
+    throw FormatException('Invalid approval risk level: $value');
+  }
+}
+
+enum ApprovalStatus {
+  pending('pending'),
+  approved('approved'),
+  rejected('rejected'),
+  expired('expired');
+
+  const ApprovalStatus(this.wireValue);
+  final String wireValue;
+
+  static ApprovalStatus parse(Object? value) {
+    for (final ApprovalStatus status in values) {
+      if (status.wireValue == value) return status;
+    }
+    throw FormatException('Invalid approval status: $value');
+  }
+}
+
+/// A parked Tool call waiting for, or answered by, an Approval.
+class Approval {
+  const Approval({
+    required this.id,
+    required this.agentName,
+    required this.threadId,
+    required this.tool,
+    required this.toolLabel,
+    required this.risk,
+    required this.arguments,
+    required this.digest,
+    required this.status,
+    required this.createdAt,
+    required this.expiresAt,
+    this.note,
+  });
+
+  final String id;
+  final String agentName;
+  final String threadId;
+  final String tool;
+  final String toolLabel;
+  final ApprovalRisk risk;
+
+  /// The exact JSON arguments the call will run with.
+  final Map<String, Object?> arguments;
+  final String digest;
+  final ApprovalStatus status;
+  final String? note;
+  final String createdAt;
+  final String expiresAt;
+
+  static Approval fromJsonObject(Object? decoded) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{
+        'id',
+        'agentName',
+        'threadId',
+        'tool',
+        'toolLabel',
+        'risk',
+        'arguments',
+        'digest',
+        'status',
+        'note',
+        'createdAt',
+        'expiresAt',
+      },
+      context: 'Approval',
+    );
+    final Object? rawArguments = map['arguments'];
+    if (rawArguments is! Map<String, Object?>) {
+      throw const FormatException('Approval.arguments must be an object.');
+    }
+    return Approval(
+      id: _expectNonEmptyString(map['id'], 'Approval.id'),
+      agentName: _expectNonEmptyString(map['agentName'], 'Approval.agentName'),
+      threadId: _expectNonEmptyString(map['threadId'], 'Approval.threadId'),
+      tool: _expectNonEmptyString(map['tool'], 'Approval.tool'),
+      toolLabel: _expectNonEmptyString(map['toolLabel'], 'Approval.toolLabel'),
+      risk: ApprovalRisk.parse(map['risk']),
+      arguments: rawArguments,
+      digest: _expectDigest(map['digest'], 'Approval.digest'),
+      status: ApprovalStatus.parse(map['status']),
+      note: _expectOptionalNote(map['note'], 'Approval.note'),
+      createdAt: _expectTimestamp(map['createdAt'], 'Approval.createdAt'),
+      expiresAt: _expectTimestamp(map['expiresAt'], 'Approval.expiresAt'),
+    );
+  }
+
+  Map<String, Object?> toJson() {
+    return <String, Object?>{
+      'id': id,
+      'agentName': agentName,
+      'threadId': threadId,
+      'tool': tool,
+      'toolLabel': toolLabel,
+      'risk': risk.wireValue,
+      'arguments': arguments,
+      'digest': digest,
+      'status': status.wireValue,
+      if (note != null) 'note': note,
+      'createdAt': createdAt,
+      'expiresAt': expiresAt,
+    };
+  }
+}
+
 class ThreadMessage {
   const ThreadMessage({
     required this.id,
@@ -284,6 +481,7 @@ class ThreadSnapshot {
     required this.agentName,
     required this.status,
     required this.messages,
+    this.approvals,
   });
 
   final String id;
@@ -291,17 +489,33 @@ class ThreadSnapshot {
   final ThreadStatus status;
   final List<ThreadMessage> messages;
 
+  /// Approvals this Thread is waiting for; null when the daemon sent none.
+  final List<Approval>? approvals;
+
   static ThreadSnapshot fromJsonObject(Object? decoded) {
     final Map<String, Object?> map = _expectStrictObject(
       decoded,
-      allowedKeys: const <String>{'id', 'agentName', 'status', 'messages'},
+      allowedKeys: const <String>{
+        'id',
+        'agentName',
+        'status',
+        'messages',
+        'approvals',
+      },
       context: 'ThreadSnapshot',
     );
     final Object? rawMessages = map['messages'];
     if (rawMessages is! List<Object?>) {
       throw const FormatException('ThreadSnapshot.messages must be a list.');
     }
+    final Object? rawApprovals = map['approvals'];
+    if (rawApprovals != null && rawApprovals is! List<Object?>) {
+      throw const FormatException('ThreadSnapshot.approvals must be a list.');
+    }
     return ThreadSnapshot(
+      approvals: (rawApprovals as List<Object?>?)
+          ?.map(Approval.fromJsonObject)
+          .toList(growable: false),
       id: _expectNonEmptyString(map['id'], 'ThreadSnapshot.id'),
       agentName: _expectNonEmptyString(
         map['agentName'],
@@ -322,6 +536,10 @@ class ThreadSnapshot {
       'messages': messages
           .map((ThreadMessage message) => message.toJson())
           .toList(growable: false),
+      if (approvals != null)
+        'approvals': approvals!
+            .map((Approval approval) => approval.toJson())
+            .toList(growable: false),
     };
   }
 }
@@ -339,6 +557,7 @@ sealed class DeltaEvent {
       'text_delta' => DeltaTextDeltaEvent.fromJsonObject(map),
       'turn_finish' => DeltaTurnFinishEvent.fromJsonObject(map),
       'turn_error' => DeltaTurnErrorEvent.fromJsonObject(map),
+      'approval' => DeltaApprovalEvent.fromJsonObject(map),
       _ => throw FormatException('Unknown delta event kind: $kind'),
     };
   }
@@ -524,6 +743,30 @@ final class DeltaTurnErrorEvent extends DeltaEvent {
       'status': status.wireValue,
       'message': message,
     };
+  }
+}
+
+/// An Approval was created or changed status.
+final class DeltaApprovalEvent extends DeltaEvent {
+  const DeltaApprovalEvent({required this.approval});
+
+  final Approval approval;
+
+  static DeltaApprovalEvent fromJsonObject(Object? decoded) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{'kind', 'approval'},
+      context: 'delta.approval',
+    );
+    _expectLiteral(map['kind'], 'approval', 'delta.approval.kind');
+    return DeltaApprovalEvent(
+      approval: Approval.fromJsonObject(map['approval']),
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() {
+    return <String, Object?>{'kind': 'approval', 'approval': approval.toJson()};
   }
 }
 
@@ -809,6 +1052,31 @@ String? _expectOptionalNonEmptyString(Object? value, String field) {
     return null;
   }
   return _expectNonEmptyString(value, field);
+}
+
+final RegExp _digestPattern = RegExp(r'^[0-9a-f]{64}$');
+
+String _expectDigest(Object? value, String field) {
+  if (value is! String || !_digestPattern.hasMatch(value)) {
+    throw FormatException('$field must be a lowercase SHA-256 hex digest.');
+  }
+  return value;
+}
+
+String? _expectOptionalNote(Object? value, String field) {
+  if (value == null) return null;
+  if (value is! String || value.trim().isEmpty || value.trim().length > 500) {
+    throw FormatException('$field must be 1-500 characters.');
+  }
+  return value;
+}
+
+String _expectTimestamp(Object? value, String field) {
+  final String timestamp = _expectNonEmptyString(value, field);
+  if (DateTime.tryParse(timestamp) == null) {
+    throw FormatException('$field must be an ISO-8601 timestamp: $timestamp');
+  }
+  return timestamp;
 }
 
 int _expectPositiveInt(Object? value, String field) {

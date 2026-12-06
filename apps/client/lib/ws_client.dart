@@ -95,6 +95,13 @@ class AlfredWsClient extends ChangeNotifier {
   ThreadConnectionStatus _status = ThreadConnectionStatus.disconnected;
   ThreadSnapshot? _thread;
   int? _lastSeq;
+
+  /// Approval answers awaiting the daemon, by requestId → approvalId.
+  final Map<String, String> _answering = <String, String>{};
+  String? _approvalErrorMessage;
+
+  /// Why the daemon refused the last Approval answer, if it did.
+  String? get approvalErrorMessage => _approvalErrorMessage;
   String? _errorMessage;
   String? _turnErrorMessage;
   PendingSubmission? _pendingSubmission;
@@ -244,6 +251,8 @@ class AlfredWsClient extends ChangeNotifier {
     _reconnectAttempt = 0;
     _thread = message.thread;
     _lastSeq = message.seq;
+    // A fresh snapshot is the truth: answers sent before it either landed or can be sent again.
+    _answering.clear();
     _errorMessage = null;
     // A Thread whose last turn failed is still reachable: the connection is fine.
     _status = message.thread.status == ThreadStatus.streaming
@@ -298,10 +307,16 @@ class AlfredWsClient extends ChangeNotifier {
     final List<ThreadMessage> messages = List<ThreadMessage>.of(
       currentThread?.messages ?? const <ThreadMessage>[],
     );
+    List<Approval>? approvals = currentThread?.approvals;
     ThreadConnectionStatus nextStatus = _status;
     bool turnFailed = false;
 
     switch (message.event) {
+      case DeltaApprovalEvent(:final Approval approval):
+        approvals = _withApproval(approvals ?? const <Approval>[], approval);
+        if (approval.status != ApprovalStatus.pending) {
+          _answering.removeWhere((String _, String id) => id == approval.id);
+        }
       case DeltaTurnStartEvent(:final String messageId):
         final DeltaTurnStartEvent start = message.event as DeltaTurnStartEvent;
         if (start.requestId != null &&
@@ -428,12 +443,21 @@ class AlfredWsClient extends ChangeNotifier {
           ? ThreadStatus.streaming
           : ThreadStatus.idle,
       messages: List<ThreadMessage>.unmodifiable(messages),
+      approvals: approvals,
     );
     notifyListeners();
   }
 
   void _handleDaemonError(DaemonErrorMessage message) {
     final String formatted = _formatDaemonError(message);
+    final String? answeredRequest = message.requestId;
+    if (answeredRequest != null && _answering.containsKey(answeredRequest)) {
+      // A refused Approval answer: the Thread itself is fine and the card stays.
+      _answering.remove(answeredRequest);
+      _approvalErrorMessage = formatted;
+      notifyListeners();
+      return;
+    }
     if (message.code == ProtocolErrorCode.unsupportedProtocolVersion) {
       _errorMessage = formatted;
       _fatalProtocolError = true;
@@ -554,6 +578,49 @@ class AlfredWsClient extends ChangeNotifier {
     _cancelReconnectTimer();
     _reconnectAttempt = 0;
     _openChannel(ThreadConnectionStatus.reconnecting);
+  }
+
+  /// Approvals the Thread is waiting for, oldest first.
+  List<Approval> get pendingApprovals =>
+      _thread?.approvals ?? const <Approval>[];
+
+  /// Whether an answer for [approvalId] was sent and not yet confirmed.
+  bool isAnswering(String approvalId) => _answering.containsValue(approvalId);
+
+  /// Answers [approval] exactly as it was shown. The daemon confirms with an
+  /// `approval` delta, or refuses with an error carrying the same requestId.
+  void answerApproval(
+    Approval approval,
+    ApprovalDecision decision, {
+    String? note,
+  }) {
+    final WebSocketChannel? channel = _channel;
+    if (_disposed || channel == null || !_handshaked) return;
+    if (isAnswering(approval.id)) return;
+    final String? trimmedNote = note?.trim();
+    final String requestId = _requestIdGenerator();
+    final ClientApprovalDecisionMessage message = ClientApprovalDecisionMessage(
+      requestId: requestId,
+      approvalId: approval.id,
+      decision: decision,
+      digest: approval.digest,
+      note: trimmedNote == null || trimmedNote.isEmpty ? null : trimmedNote,
+    );
+    _answering[requestId] = approval.id;
+    _approvalErrorMessage = null;
+    channel.sink.add(jsonEncode(message.toJson()));
+    notifyListeners();
+  }
+
+  static List<Approval> _withApproval(
+    List<Approval> approvals,
+    Approval changed,
+  ) {
+    final List<Approval> next = approvals
+        .where((Approval approval) => approval.id != changed.id)
+        .toList();
+    if (changed.status == ApprovalStatus.pending) next.add(changed);
+    return List<Approval>.unmodifiable(next);
   }
 
   /// Sends an Owner prompt on the active Thread with a unique `requestId`.

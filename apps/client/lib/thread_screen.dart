@@ -6,6 +6,7 @@ import 'package:phosphor_icons/phosphor_icons.dart';
 
 import 'agent_appearance.dart';
 import 'agent_editor.dart';
+import 'approval_card.dart';
 import 'desktop_menu_bar.dart';
 import 'desktop_shell.dart';
 import 'health_screen.dart';
@@ -355,6 +356,12 @@ class _ThreadScreenState extends State<ThreadScreen> {
                         Expanded(
                           child: _buildMessages(thread, status, agentName),
                         ),
+                        if (_client.approvalErrorMessage != null)
+                          _ErrorBanner(
+                            message:
+                                'Your answer was not accepted: ${_client.approvalErrorMessage!}',
+                          ),
+                        _buildApprovals(),
                         _buildComposer(agentName),
                       ],
                     ),
@@ -455,6 +462,35 @@ class _ThreadScreenState extends State<ThreadScreen> {
         final ThreadMessage message = messages[index];
         return _MessageBubble(message: message, agentName: agentName);
       },
+    );
+  }
+
+  /// Waiting Approvals sit above the composer, so the Thread shows what it is
+  /// blocked on. Their area scrolls when several wait on a small screen.
+  Widget _buildApprovals() {
+    final List<Approval> approvals = _client.pendingApprovals;
+    if (approvals.isEmpty) return const SizedBox.shrink();
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * 0.5,
+      ),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+        child: Column(
+          children: <Widget>[
+            for (final Approval approval in approvals)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: ApprovalCard(
+                  approval: approval,
+                  answering: _client.isAnswering(approval.id),
+                  onAnswer: (ApprovalDecision decision, {String? note}) =>
+                      _client.answerApproval(approval, decision, note: note),
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 

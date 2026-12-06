@@ -1,0 +1,51 @@
+import { z } from "zod";
+
+/** Only `write` and `destructive` Tool calls wait for an Approval. */
+export const ApprovalRiskSchema = z.enum(["write", "destructive"]);
+export type ApprovalRisk = z.infer<typeof ApprovalRiskSchema>;
+
+export const ApprovalStatusSchema = z.enum(["pending", "approved", "rejected", "expired"]);
+export type ApprovalStatus = z.infer<typeof ApprovalStatusSchema>;
+
+/** SHA-256 hex of the Tool, arguments and Risk level that the Profile is shown. */
+export const ApprovalDigestSchema = z.string().regex(/^[0-9a-f]{64}$/);
+
+export const ApprovalNoteSchema = z.string().trim().min(1).max(500);
+
+/** A parked Tool call waiting for, or answered by, an Approval. */
+export const ApprovalSchema = z.strictObject({
+  id: z.string().min(1),
+  agentName: z.string().min(1),
+  threadId: z.string().min(1),
+  tool: z.string().min(1),
+  toolLabel: z.string().min(1),
+  risk: ApprovalRiskSchema,
+  arguments: z.record(z.string(), z.json()),
+  digest: ApprovalDigestSchema,
+  status: ApprovalStatusSchema,
+  note: ApprovalNoteSchema.exactOptional(),
+  createdAt: z.iso.datetime(),
+  expiresAt: z.iso.datetime(),
+});
+export type Approval = z.infer<typeof ApprovalSchema>;
+
+export const ApprovalDecisionSchema = z.enum(["approve", "reject"]);
+export type ApprovalDecision = z.infer<typeof ApprovalDecisionSchema>;
+
+/** Client → daemon: answer an Approval exactly as it was shown, identified by its digest. */
+export const ApprovalDecisionMessageSchema = z.strictObject({
+  type: z.literal("approval_decision"),
+  requestId: z.string().min(1),
+  approvalId: z.string().min(1),
+  decision: ApprovalDecisionSchema,
+  digest: ApprovalDigestSchema,
+  note: ApprovalNoteSchema.exactOptional(),
+});
+export type ApprovalDecisionMessage = z.infer<typeof ApprovalDecisionMessageSchema>;
+
+/** Daemon → client: an Approval was created or changed status. */
+export const DeltaApprovalEventSchema = z.strictObject({
+  kind: z.literal("approval"),
+  approval: ApprovalSchema,
+});
+export type DeltaApprovalEvent = z.infer<typeof DeltaApprovalEventSchema>;
