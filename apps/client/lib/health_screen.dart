@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:phosphor_icons/phosphor_icons.dart';
 
 import 'daemon_health.dart';
+import 'notifications.dart';
 import 'web_install.dart';
 
 const TextStyle _headingStyle = TextStyle(
@@ -21,6 +22,7 @@ class HealthCheckScreen extends StatefulWidget {
     this.title = 'Alfred',
     this.toggleTheme,
     this.installState,
+    this.notifications,
   });
 
   final Uri daemonBaseUri;
@@ -30,6 +32,9 @@ class HealthCheckScreen extends StatefulWidget {
 
   /// How the client runs. Detected from the platform when omitted.
   final WebInstallState? installState;
+
+  /// This device's notifications, for a signed-in session.
+  final NotificationsController? notifications;
 
   @override
   State<HealthCheckScreen> createState() => _HealthCheckScreenState();
@@ -59,6 +64,8 @@ class _HealthCheckScreenState extends State<HealthCheckScreen> {
   late final http.Client _client;
   late final bool _ownsClient;
   _HealthViewState _state = const _LoadingState();
+  late final WebInstallState _installState =
+      widget.installState ?? detectWebInstallState();
 
   @override
   void initState() {
@@ -66,6 +73,10 @@ class _HealthCheckScreenState extends State<HealthCheckScreen> {
     _ownsClient = widget.httpClient == null;
     _client = widget.httpClient ?? http.Client();
     unawaited(_checkHealth());
+    if (_installState == WebInstallState.installed) {
+      // Loaded before any tap, so "Enable notifications" can subscribe at once.
+      unawaited(widget.notifications?.load());
+    }
   }
 
   @override
@@ -129,10 +140,14 @@ class _HealthCheckScreenState extends State<HealthCheckScreen> {
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
                 _buildBody(),
-                if ((widget.installState ?? detectWebInstallState()) ==
-                    WebInstallState.iosBrowserTab) ...<Widget>[
+                if (_installState == WebInstallState.iosBrowserTab) ...<Widget>[
                   const SizedBox(height: 32),
                   const _AddToHomeScreenSteps(),
+                ],
+                if (_installState == WebInstallState.installed &&
+                    widget.notifications != null) ...<Widget>[
+                  const SizedBox(height: 32),
+                  _NotificationsSection(controller: widget.notifications!),
                 ],
               ],
             ),
@@ -231,6 +246,91 @@ class _AddToHomeScreenSteps extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Turns Alfred notifications on or off for this device.
+class _NotificationsSection extends StatelessWidget {
+  const _NotificationsSection({required this.controller});
+
+  final NotificationsController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final TextTheme text = Theme.of(context).textTheme;
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (BuildContext context, Widget? _) {
+        final NotificationsState state = controller.state;
+        return Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    const Icon(PhosphorIconsLight.bell, size: 20),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text('Notifications', style: text.titleMedium),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                switch (state) {
+                  NotificationsState.loading => const Text(
+                    'Checking notifications...',
+                  ),
+                  NotificationsState.unsupported => const Text(
+                    "This device can't receive Alfred notifications. On iPhone "
+                    'they need iOS 18.4 or later, with Alfred opened from the '
+                    'Home Screen.',
+                  ),
+                  NotificationsState.blocked => const Text(
+                    'Notifications are blocked for Alfred. Allow them in the '
+                    "iPhone's Settings, under Notifications, then Alfred.",
+                  ),
+                  NotificationsState.on => Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      const Text('Notifications are on for this device.'),
+                      TextButton(
+                        onPressed: controller.disable,
+                        child: const Text('Turn off'),
+                      ),
+                    ],
+                  ),
+                  NotificationsState.off => Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      const Text(
+                        'Get a notification when Alfred needs your Approval. '
+                        'It never shows the details.',
+                      ),
+                      const SizedBox(height: 8),
+                      FilledButton(
+                        onPressed: controller.enable,
+                        child: const Text('Enable notifications'),
+                      ),
+                    ],
+                  ),
+                },
+                if (controller.error case final String error) ...<Widget>[
+                  const SizedBox(height: 8),
+                  Text(
+                    error,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }

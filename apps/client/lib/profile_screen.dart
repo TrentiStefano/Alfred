@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'desktop_menu_bar.dart';
 import 'desktop_title_bar.dart';
 import 'profile_client.dart';
+import 'push_bridge.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({
@@ -14,11 +15,15 @@ class ProfileScreen extends StatefulWidget {
     required this.storage,
     required this.threadBuilder,
     this.httpClient,
+    this.pushBridge,
   });
 
   final Uri daemonBaseUri;
   final ProfileSessionStorage storage;
   final http.Client? httpClient;
+
+  /// The device's push API; a departing Profile's subscription is removed.
+  final PushBridge? pushBridge;
   final Widget Function(ProfileSession, VoidCallback, VoidCallback)
   threadBuilder;
 
@@ -34,6 +39,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   bool _showProfile = false;
   bool _switching = false;
   bool _restoreFailed = false;
+  Timer? _restoreRetry;
   String? _error;
   List<AlfredProfile> _profiles = <AlfredProfile>[];
   String? _resetUsername;
@@ -51,6 +57,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   @override
   void dispose() {
+    _restoreRetry?.cancel();
     if (widget.httpClient == null) _http.close();
     super.dispose();
   }
@@ -80,14 +87,24 @@ class _ProfileScreenState extends State<ProfileScreen> {
     } on ProfileRequestFailure catch (error) {
       if (error.status != 401) {
         _restoreFailed = true;
+        _retryRestoreSoon();
         rethrow;
       }
       await widget.storage.write(_client.storageKey, null);
     } catch (_) {
       _restoreFailed = true;
+      _retryRestoreSoon();
       rethrow;
     }
   }, 'Could not restore your session.');
+
+  /// While the daemon is unreachable, try again every few seconds.
+  void _retryRestoreSoon() {
+    _restoreRetry?.cancel();
+    _restoreRetry = Timer(const Duration(seconds: 5), () {
+      if (mounted && _restoreFailed && !_busy) unawaited(_restore());
+    });
+  }
 
   Future<void> _saveSession(ProfileSession session) async {
     await widget.storage.write(_client.storageKey, session.token);
@@ -115,6 +132,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
         }
       }
       return;
+    }
+    // Remove this device's subscription first: if the phone is off the
+    // tailnet the sign-out below fails, and the next Profile must not keep
+    // receiving the departing Profile's notifications.
+    try {
+      await (widget.pushBridge ?? platformPushBridge()).unsubscribe();
+    } catch (_) {
+      // Nothing was subscribed, or the browser refused; sign-out continues.
     }
     await _run(() async {
       try {
@@ -198,11 +223,32 @@ class _ProfileScreenState extends State<ProfileScreen> {
       );
     }
     if (_restoreFailed) {
+      // Usually the phone is off the tailnet: keep the session, keep trying,
+      // and continue to the Thread (or a notification's Approval) on its own.
       return Scaffold(
         body: Center(
-          child: FilledButton(
-            onPressed: _busy ? null : _restore,
-            child: const Text('Retry session restore'),
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Text(
+                  'Not connected',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  "Alfred can't reach your daemon. Turn on Tailscale, and "
+                  'Alfred continues on its own.',
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 16),
+                OutlinedButton(
+                  onPressed: _busy ? null : _restore,
+                  child: const Text('Try again now'),
+                ),
+              ],
+            ),
           ),
         ),
       );

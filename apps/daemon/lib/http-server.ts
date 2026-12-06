@@ -6,6 +6,7 @@ import { attachWebSocketServer } from "./ws-server.ts";
 import { profileHttp } from "./profile-http.ts";
 import type { ProfileAccess } from "./profiles.ts";
 import { webAppHandler } from "./web-app.ts";
+import { pushHttp, type PushEndpointPolicy } from "./push-http.ts";
 
 export interface DaemonServerOptions {
   host?: string;
@@ -14,6 +15,10 @@ export interface DaemonServerOptions {
   profiles?: ProfileAccess;
   /** Directory holding the built web client, served from the daemon's own origin. */
   webRoot?: string;
+  /** The VAPID public key devices subscribe with; enables `/auth/push`. */
+  pushPublicKey?: () => string;
+  /** Where pushes may go; Apple's push service unless a test allows a local endpoint. */
+  pushEndpoints?: PushEndpointPolicy;
 }
 
 export interface DaemonServer {
@@ -67,11 +72,23 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   const runtime = options.agentRuntime ?? createStubAgentRuntime();
   const auth = options.profiles === undefined ? undefined : profileHttp(options.profiles.store);
   const webApp = options.webRoot === undefined ? undefined : webAppHandler(options.webRoot);
+  const push =
+    options.profiles === undefined || options.pushPublicKey === undefined
+      ? undefined
+      : pushHttp(options.profiles.store, options.pushPublicKey, options.pushEndpoints);
   // The API always answers first; the web app only serves what no API route claims.
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const method = req.method ?? "GET";
     const path = (req.url ?? "/").split("?")[0] ?? "/";
     if (handleApiRequest(method, path, res)) return;
+    if (push !== undefined && (path === "/auth/push" || path.startsWith("/auth/push/"))) {
+      void push(req, path, (status, payload) => {
+        sendJson(res, status, payload);
+      }).catch(() => {
+        sendFailure(res);
+      });
+      return;
+    }
     if (path.startsWith("/auth/")) {
       if (auth === undefined) {
         sendNotFound(res);

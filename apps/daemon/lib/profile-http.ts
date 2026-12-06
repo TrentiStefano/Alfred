@@ -11,7 +11,15 @@ import type { ProfileStore } from "./profiles.ts";
 
 type Reply = (status: number, payload: unknown) => void;
 
-async function readJson(req: IncomingMessage, maxBytes = 4096): Promise<unknown> {
+/** The request's Profile session token, or "" when it has none. */
+export function bearerToken(req: IncomingMessage): string {
+  const token = ProfileSessionTokenSchema.safeParse(req.headers.authorization?.slice(7));
+  return req.headers.authorization?.startsWith("Bearer ") === true && token.success
+    ? token.data
+    : "";
+}
+
+export async function readJson(req: IncomingMessage, maxBytes = 4096): Promise<unknown> {
   if (req.headers["content-type"]?.split(";")[0] !== "application/json") {
     return undefined;
   }

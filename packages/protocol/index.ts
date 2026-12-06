@@ -11,6 +11,15 @@ export {
 } from "./lib/profile.ts";
 export { PROTOCOL_VERSION, isSupportedProtocolVersion } from "./lib/version.ts";
 export {
+  AppOriginSchema,
+  DeclarativePushSchema,
+  PushRegistrationSchema,
+  PushStatusSchema,
+  type DeclarativePush,
+  type PushRegistration,
+  type PushStatus,
+} from "./lib/push.ts";
+export {
   ApprovalDecisionMessageSchema,
   ApprovalDecisionSchema,
   ApprovalDigestSchema,

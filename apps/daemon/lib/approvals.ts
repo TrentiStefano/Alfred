@@ -198,6 +198,7 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
   );
 
   const listeners = new Map<string, Set<Listener>>();
+  const allProfileListeners = new Set<(approval: Approval, profileId: string) => void>();
   const settlers = new Map<ApprovalSource, ApprovalSettler>();
 
   const byId = (id: string) =>
@@ -262,9 +263,17 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
 
   /** Called only after the change is committed. A failing listener never undoes or hides it. */
   function announce(approval: Approval, profileId: string): void {
-    for (const listener of listeners.get(profileId) ?? []) {
-      try {
+    const calls = [
+      ...[...(listeners.get(profileId) ?? [])].map((listener) => () => {
         listener(approval);
+      }),
+      ...[...allProfileListeners].map((listener) => () => {
+        listener(approval, profileId);
+      }),
+    ];
+    for (const call of calls) {
+      try {
+        call();
       } catch {
         // A view that fails to update catches up from its next snapshot.
       }
@@ -272,6 +281,12 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
   }
 
   return {
+    /** Listen to every Profile's Approval changes, such as to notify devices. Returns `stop`. */
+    subscribeAll(listener: (approval: Approval, profileId: string) => void): () => void {
+      allProfileListeners.add(listener);
+      return () => allProfileListeners.delete(listener);
+    },
+
     /** Listen to every change of `profileId`'s Approvals. Returns the unsubscribe function. */
     subscribe(profileId: string, listener: Listener): () => void {
       const set = listeners.get(profileId) ?? new Set<Listener>();

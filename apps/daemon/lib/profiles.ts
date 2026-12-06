@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import { createApprovalStore, type ApprovalStore } from "./approvals.ts";
 import { createDemoNoteStore } from "./demo-note-tool.ts";
+import { createPushSubscriptionStore } from "./push-notifications.ts";
 import {
   AgentAppearanceSchema,
   DEFAULT_MAIN_AGENT_NAME,
@@ -179,6 +180,7 @@ export function openProfiles(path: string) {
   const store = {
     approvals: createApprovalStore(db),
     demoNotes: createDemoNoteStore(db),
+    pushSubscriptions: createPushSubscriptionStore(db, digest),
 
     async bootstrap(username: string, password: string): Promise<boolean> {
       ProfileCredentialsSchema.parse({ username, password });
@@ -245,6 +247,7 @@ export function openProfiles(path: string) {
       );
     },
     signOut(token: string): void {
+      this.pushSubscriptions.disable(token);
       db.prepare("DELETE FROM profile_sessions WHERE token = ?").run(digest(token));
     },
     list() {
