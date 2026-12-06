@@ -132,7 +132,170 @@ class _MemorySessionStorage implements ProfileSessionStorage {
   }
 }
 
+const String _digest =
+    '3f1c9a2be4d07a6655c1d0b8e9f2a7c4d3b1e0f9a8c7b6d5e4f3a2b1c0d9e8f7';
+
+const Approval _pendingNote = Approval(
+  id: 'apv-001',
+  agentName: 'Alfred',
+  threadId: kDefaultMainThreadId,
+  tool: 'alfred_save_note',
+  toolLabel: 'Save a note',
+  risk: ApprovalRisk.write,
+  arguments: <String, Object?>{'text': 'Buy stamps'},
+  digest: _digest,
+  status: ApprovalStatus.pending,
+  createdAt: '2026-12-06T12:00:00.000Z',
+  expiresAt: '2026-12-13T12:00:00.000Z',
+);
+
+Approval _answered(ApprovalStatus status, {String? note}) => Approval(
+  id: _pendingNote.id,
+  agentName: _pendingNote.agentName,
+  threadId: _pendingNote.threadId,
+  tool: _pendingNote.tool,
+  toolLabel: _pendingNote.toolLabel,
+  risk: _pendingNote.risk,
+  arguments: _pendingNote.arguments,
+  digest: _pendingNote.digest,
+  status: status,
+  note: note,
+  createdAt: _pendingNote.createdAt,
+  expiresAt: _pendingNote.expiresAt,
+);
+
+/// Pumps Alfred connected to a fake daemon whose Thread waits for [_pendingNote].
+Future<_FakeWebSocketChannel> _pumpWaitingThread(WidgetTester tester) async {
+  late _FakeWebSocketChannel channel;
+  int requests = 0;
+  await tester.pumpWidget(
+    AlfredApp(
+      daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+      webSocketChannelFactory: (Uri _) => channel = _FakeWebSocketChannel(),
+      requestIdGenerator: () => 'req-apv-${++requests}',
+    ),
+  );
+  await tester.pump();
+  expect(await channel.nextClientMessage(), isA<ClientHelloMessage>());
+  channel.sendFromServer(
+    const DaemonSnapshotMessage(
+      protocolVersion: 1,
+      seq: 0,
+      thread: ThreadSnapshot(
+        id: kDefaultMainThreadId,
+        agentName: kDefaultMainAgentName,
+        status: ThreadStatus.streaming,
+        messages: <ThreadMessage>[],
+        approvals: <Approval>[_pendingNote],
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return channel;
+}
+
 void main() {
+  testWidgets(
+    'a waiting Approval shows exactly what will run and is approved once',
+    (WidgetTester tester) async {
+      final _FakeWebSocketChannel channel = await _pumpWaitingThread(tester);
+
+      expect(find.text('Waiting for your Approval'), findsOneWidget);
+      expect(find.textContaining('Save a note'), findsOneWidget);
+      expect(find.textContaining('Alfred'), findsWidgets);
+      expect(find.textContaining('Write'), findsOneWidget);
+      expect(find.textContaining('Buy stamps'), findsOneWidget);
+
+      await tester.tap(find.widgetWithText(FilledButton, 'Approve'));
+      await tester.pump();
+
+      final ClientMessage sent = await channel.nextClientMessage();
+      expect(sent, isA<ClientApprovalDecisionMessage>());
+      final ClientApprovalDecisionMessage answer =
+          sent as ClientApprovalDecisionMessage;
+      expect(answer.approvalId, 'apv-001');
+      expect(answer.decision, ApprovalDecision.approve);
+      expect(answer.digest, _digest);
+      expect(answer.note, isNull);
+      expect(
+        tester
+            .widget<FilledButton>(find.widgetWithText(FilledButton, 'Approve'))
+            .onPressed,
+        isNull,
+        reason: 'the card waits for the daemon instead of sending twice',
+      );
+
+      channel.sendFromServer(
+        DaemonDeltaMessage(
+          protocolVersion: 1,
+          threadId: kDefaultMainThreadId,
+          seq: 1,
+          event: DeltaApprovalEvent(
+            approval: _answered(ApprovalStatus.approved),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Waiting for your Approval'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'on iPhone a Profile rejects with a note, and a refused answer keeps the card',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final _FakeWebSocketChannel channel = await _pumpWaitingThread(tester);
+
+      await tester.tap(find.widgetWithText(OutlinedButton, 'Reject'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Note for Alfred (optional)'),
+        'Not today',
+      );
+      await tester.tap(find.widgetWithText(FilledButton, 'Reject'));
+      await tester.pumpAndSettle();
+
+      final ClientApprovalDecisionMessage answer =
+          await channel.nextClientMessage() as ClientApprovalDecisionMessage;
+      expect(answer.decision, ApprovalDecision.reject);
+      expect(answer.note, 'Not today');
+
+      channel.sendFromServer(
+        const DaemonErrorMessage(
+          code: ProtocolErrorCode.approvalMismatch,
+          message: 'This Approval no longer matches the call that is waiting.',
+          requestId: 'req-apv-1',
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Waiting for your Approval'), findsOneWidget);
+      expect(find.textContaining('no longer matches the call'), findsOneWidget);
+      expect(
+        tester
+            .widget<OutlinedButton>(
+              find.widgetWithText(OutlinedButton, 'Reject'),
+            )
+            .onPressed,
+        isNotNull,
+      );
+
+      channel.sendFromServer(
+        DaemonDeltaMessage(
+          protocolVersion: 1,
+          threadId: kDefaultMainThreadId,
+          seq: 1,
+          event: DeltaApprovalEvent(
+            approval: _answered(ApprovalStatus.rejected, note: 'Not today'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Waiting for your Approval'), findsNothing);
+    },
+  );
+
   testWidgets('signed-in Alfred opens and pins the Shopping List Page', (
     WidgetTester tester,
   ) async {

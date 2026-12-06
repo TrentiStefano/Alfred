@@ -18,6 +18,21 @@
       "threadId": "main",
       "requestId": "req-001",
       "text": "What is on my schedule today?"
+    },
+    "approvalDecisionApprove": {
+      "type": "approval_decision",
+      "requestId": "req-apv-1",
+      "approvalId": "apv-001",
+      "decision": "approve",
+      "digest": "3f1c9a2be4d07a6655c1d0b8e9f2a7c4d3b1e0f9a8c7b6d5e4f3a2b1c0d9e8f7"
+    },
+    "approvalDecisionReject": {
+      "type": "approval_decision",
+      "requestId": "req-apv-2",
+      "approvalId": "apv-001",
+      "decision": "reject",
+      "digest": "3f1c9a2be4d07a6655c1d0b8e9f2a7c4d3b1e0f9a8c7b6d5e4f3a2b1c0d9e8f7",
+      "note": "Not today, please."
     }
   },
   "daemon": {
@@ -181,6 +196,71 @@
         "status": "interrupted",
         "message": "Response interrupted."
       }
+    },
+    "snapshotWithApproval": {
+      "type": "snapshot",
+      "protocolVersion": 1,
+      "seq": 8,
+      "thread": {
+        "id": "main",
+        "agentName": "Alfred",
+        "status": "streaming",
+        "messages": [],
+        "approvals": [
+          {
+            "id": "apv-001",
+            "agentName": "Alfred",
+            "threadId": "main",
+            "tool": "alfred_save_note",
+            "toolLabel": "Save a note",
+            "risk": "write",
+            "arguments": {
+              "text": "Buy stamps",
+              "tags": ["errands"],
+              "pinned": false,
+              "priority": 2
+            },
+            "digest": "3f1c9a2be4d07a6655c1d0b8e9f2a7c4d3b1e0f9a8c7b6d5e4f3a2b1c0d9e8f7",
+            "status": "pending",
+            "createdAt": "2026-12-06T12:00:00.000Z",
+            "expiresAt": "2026-12-13T12:00:00.000Z"
+          }
+        ]
+      }
+    },
+    "deltaApprovalRejected": {
+      "type": "delta",
+      "protocolVersion": 1,
+      "threadId": "main",
+      "seq": 9,
+      "event": {
+        "kind": "approval",
+        "approval": {
+          "id": "apv-001",
+          "agentName": "Alfred",
+          "threadId": "main",
+          "tool": "alfred_save_note",
+          "toolLabel": "Save a note",
+          "risk": "write",
+          "arguments": {
+            "text": "Buy stamps",
+            "tags": ["errands"],
+            "pinned": false,
+            "priority": 2
+          },
+          "digest": "3f1c9a2be4d07a6655c1d0b8e9f2a7c4d3b1e0f9a8c7b6d5e4f3a2b1c0d9e8f7",
+          "status": "rejected",
+          "createdAt": "2026-12-06T12:00:00.000Z",
+          "expiresAt": "2026-12-13T12:00:00.000Z",
+          "note": "Not today, please."
+        }
+      }
+    },
+    "errorApprovalMismatch": {
+      "type": "error",
+      "code": "approval_mismatch",
+      "message": "This Approval no longer matches the call that is waiting.",
+      "requestId": "req-apv-1"
     }
   }
 }

@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { PROTOCOL_VERSION } from "./version.ts";
 import { ProfileSessionTokenSchema } from "./profile.ts";
+import {
+  ApprovalDecisionMessageSchema,
+  ApprovalSchema,
+  DeltaApprovalEventSchema,
+} from "./approval.ts";
 
 export const DEFAULT_MAIN_THREAD_ID = "main";
 export const DEFAULT_MAIN_AGENT_NAME = "Alfred";
@@ -21,6 +26,8 @@ export const ProtocolErrorCodeSchema = z.enum([
   "unknown_thread",
   "invalid_state",
   "runtime_error",
+  "approval_unavailable",
+  "approval_mismatch",
 ]);
 export type ProtocolErrorCode = z.infer<typeof ProtocolErrorCodeSchema>;
 
@@ -53,6 +60,7 @@ export type SubmitMessage = z.infer<typeof SubmitMessageSchema>;
 export const ClientMessageSchema = z.discriminatedUnion("type", [
   HelloMessageSchema,
   SubmitMessageSchema,
+  ApprovalDecisionMessageSchema,
 ]);
 export type ClientMessage = z.infer<typeof ClientMessageSchema>;
 
@@ -71,6 +79,8 @@ export const ThreadSnapshotSchema = z.strictObject({
   agentName: z.string().min(1),
   status: ThreadStatusSchema,
   messages: z.array(ThreadMessageSchema),
+  /** Approvals this Thread is waiting for. */
+  approvals: z.array(ApprovalSchema).exactOptional(),
 });
 export type ThreadSnapshot = z.infer<typeof ThreadSnapshotSchema>;
 
@@ -128,6 +138,7 @@ export const DeltaEventSchema = z.discriminatedUnion("kind", [
   DeltaTextDeltaEventSchema,
   DeltaTurnFinishEventSchema,
   DeltaTurnErrorEventSchema,
+  DeltaApprovalEventSchema,
 ]);
 export type DeltaEvent = z.infer<typeof DeltaEventSchema>;
 

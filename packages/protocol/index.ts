@@ -11,6 +11,22 @@ export {
 } from "./lib/profile.ts";
 export { PROTOCOL_VERSION, isSupportedProtocolVersion } from "./lib/version.ts";
 export {
+  ApprovalDecisionMessageSchema,
+  ApprovalDecisionSchema,
+  ApprovalDigestSchema,
+  ApprovalNoteSchema,
+  ApprovalRiskSchema,
+  ApprovalSchema,
+  ApprovalStatusSchema,
+  DeltaApprovalEventSchema,
+  type Approval,
+  type ApprovalDecision,
+  type ApprovalDecisionMessage,
+  type ApprovalRisk,
+  type ApprovalStatus,
+  type DeltaApprovalEvent,
+} from "./lib/approval.ts";
+export {
   ShoppingListAccessSchema,
   ShoppingListItemSchema,
   ShoppingListSchema,

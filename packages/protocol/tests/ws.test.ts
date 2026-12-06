@@ -158,6 +158,28 @@ describe("WebSocket wire protocol contract", () => {
     );
   });
 
+  it("parses Approval decisions, cards and errors", () => {
+    expect(parseClientMessage(validFixture.client.approvalDecisionApprove)).toEqual(
+      validFixture.client.approvalDecisionApprove,
+    );
+    expect(parseClientMessage(validFixture.client.approvalDecisionReject)).toEqual(
+      validFixture.client.approvalDecisionReject,
+    );
+    expect(parseDaemonMessage(validFixture.daemon.snapshotWithApproval)).toEqual(
+      validFixture.daemon.snapshotWithApproval,
+    );
+    expect(parseDaemonMessage(validFixture.daemon.deltaApprovalRejected)).toEqual(
+      validFixture.daemon.deltaApprovalRejected,
+    );
+    expect(parseDaemonMessage(validFixture.daemon.errorApprovalMismatch)).toEqual(
+      createErrorMessage({
+        code: "approval_mismatch",
+        message: "This Approval no longer matches the call that is waiting.",
+        requestId: "req-apv-1",
+      }),
+    );
+  });
+
   it("rejects every invalid client fixture", () => {
     for (const testCase of invalidFixture.client) {
       expect(() => parseClientMessage(testCase.payload), testCase.name).toThrow();

@@ -10,6 +10,7 @@ import {
   createSnapshotMessage,
   isSupportedProtocolVersion,
   parseClientMessage,
+  type ApprovalDecisionMessage,
   type ClientMessage,
   type DaemonMessage,
 } from "@alfred/protocol";
@@ -98,6 +99,35 @@ export function attachWebSocketServer(
     const pending = conn.pendingSubmitDeltas.splice(0);
     for (const delta of pending) {
       sendDelta(conn, delta);
+    }
+  }
+
+  /** Answer a pending Approval; success arrives as an `approval` delta on the Thread. */
+  async function answerApproval(
+    conn: ConnectionState,
+    message: ApprovalDecisionMessage,
+  ): Promise<void> {
+    try {
+      if (conn.runtime.answerApproval === undefined) {
+        throw new AgentRuntimeError("approval_unavailable", "This Agent has no Approvals.");
+      }
+      await conn.runtime.answerApproval({
+        requestId: message.requestId,
+        approvalId: message.approvalId,
+        decision: message.decision,
+        digest: message.digest,
+        ...(message.note !== undefined ? { note: message.note } : {}),
+      });
+    } catch (error) {
+      if (!authorized(conn)) return;
+      sendMessage(
+        conn.socket,
+        createErrorMessage({
+          code: error instanceof AgentRuntimeError ? error.code : "runtime_error",
+          message: error instanceof Error ? error.message : "Approval failed.",
+          requestId: message.requestId,
+        }),
+      );
     }
   }
 
@@ -206,6 +236,11 @@ export function attachWebSocketServer(
           message: "hello handshake already completed on this connection.",
         }),
       );
+      return;
+    }
+
+    if (message.type === "approval_decision") {
+      await answerApproval(conn, message);
       return;
     }
 

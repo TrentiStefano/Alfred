@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
+import { createApprovalStore } from "./approvals.ts";
 import {
   AgentAppearanceSchema,
   ProfileCredentialsSchema,
@@ -173,6 +174,8 @@ export function openProfiles(path: string) {
   }
 
   return {
+    approvals: createApprovalStore(db),
+
     async bootstrap(username: string, password: string): Promise<boolean> {
       ProfileCredentialsSchema.parse({ username, password });
       ProfilePasswordSchema.parse({ password });
