@@ -82,7 +82,7 @@ _Avoid_: hook, event, job
 ### Human in the loop
 
 **Approval**:
-A `write` or `destructive` **Tool** call that has been parked until a person with the required authority accepts or rejects it.
+A `write` or `destructive` **Tool** call that has been parked until a person with the required authority accepts or rejects it exactly as shown. It goes to the **Profile** whose **Agent** made the call, and to the **Owner** only when an Owner rule requires it. An unanswered Approval expires and counts as rejected.
 _Avoid_: confirmation, permission request
 
 **Standing Approval**:
