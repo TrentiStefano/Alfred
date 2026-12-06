@@ -295,8 +295,32 @@ async function runViewportScenario(
       .getByText("Alfred (complete): Recovered reply after SIGKILL.", { exact: true })
       .waitFor({ state: "visible", timeout: 10_000 });
     assert.equal(await ownerMessageCount(page), 2);
-    assert.equal(pageErrors.length, 0, `Unexpected page errors: ${pageErrors.join("; ")}`);
     process.stdout.write(`  ✔ [${profile.name}] requestId idempotency verified\n`);
+
+    // 5. The Agent asks for an Approval; the Profile approves it in the inbox; the Tool runs.
+    await submitPromptInUi(page, "[save-note] Buy stamps");
+    const inboxEntry =
+      profile.name === "desktop"
+        ? page.getByRole("button", { name: "Approvals (1)" })
+        : page.getByRole("button", { name: "Approvals: 1 waiting" });
+    await inboxEntry.waitFor({ state: "visible", timeout: 15_000 });
+    process.stdout.write(`  · [${profile.name}] Approvals entry shows the waiting call\n`);
+    await inboxEntry.click();
+    await page.getByText("Approvals inbox", { exact: true }).waitFor({ timeout: 10_000 });
+    process.stdout.write(`  · [${profile.name}] inbox opened\n`);
+    await page.getByText(/wants to: Save a note/).waitFor({ timeout: 10_000 });
+    await page.getByRole("button", { name: "Approve", exact: true }).click();
+    await page
+      .getByText("Nothing is waiting for your Approval.")
+      .waitFor({ state: "visible", timeout: 10_000 });
+    await page.getByRole("button", { name: "Back to the Thread" }).click();
+    await page
+      .getByText("Alfred (complete): Tool result: Saved the note: Buy stamps", { exact: true })
+      .waitFor({ state: "visible", timeout: 15_000 });
+    assert.equal(pageErrors.length, 0, `Unexpected page errors: ${pageErrors.join("; ")}`);
+    process.stdout.write(
+      `  ✔ [${profile.name}] Agent asked, approved in the Approvals inbox, Tool ran\n`,
+    );
   } finally {
     await context.close();
     if (daemon1 !== undefined) {

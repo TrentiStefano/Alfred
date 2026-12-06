@@ -23,6 +23,12 @@ class ApprovalCard extends StatelessWidget {
   final bool answering;
   final void Function(ApprovalDecision decision, {String? note}) onAnswer;
 
+  /// What a screen reader announces for the card, ahead of its buttons.
+  static String spokenSummary(Approval approval, String arguments) =>
+      'Waiting for your Approval. ${approval.agentName} wants to: '
+      '${approval.toolLabel}. Risk level: ${riskLabel(approval.risk)}. '
+      'Details: $arguments';
+
   static String riskLabel(ApprovalRisk risk) => switch (risk) {
     ApprovalRisk.write => 'Write: changes data',
     ApprovalRisk.destructive => 'Destructive: hard to undo',
@@ -42,6 +48,8 @@ class ApprovalCard extends StatelessWidget {
     final ColorScheme colors = Theme.of(context).colorScheme;
     final TextTheme text = Theme.of(context).textTheme;
     final bool destructive = approval.risk == ApprovalRisk.destructive;
+    final String arguments = const JsonEncoder.withIndent('  ')
+        .convert(approval.arguments);
     return Card(
       key: ValueKey<String>('approval-${approval.id}'),
       margin: EdgeInsets.zero,
@@ -56,42 +64,61 @@ class ApprovalCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            Row(
-              children: <Widget>[
-                Icon(
-                  PhosphorIconsLight.handPalm,
-                  size: 20,
-                  color: destructive ? colors.error : colors.primary,
+            // Screen readers hear the whole call as one summary before the
+            // buttons, rather than fragments of the layout.
+            Semantics(
+              container: true,
+              label: spokenSummary(approval, arguments),
+              child: ExcludeSemantics(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        Icon(
+                          PhosphorIconsLight.handPalm,
+                          size: 20,
+                          color: destructive ? colors.error : colors.primary,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Waiting for your Approval',
+                            style: text.titleMedium,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      '${approval.agentName} wants to: ${approval.toolLabel}',
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Risk level: ${riskLabel(approval.risk)}',
+                      style: text.bodySmall?.copyWith(
+                        color: destructive
+                            ? colors.error
+                            : colors.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: colors.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: SelectableText(
+                        arguments,
+                        style: text.bodySmall?.copyWith(
+                          fontFamily: 'monospace',
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    'Waiting for your Approval',
-                    style: text.titleMedium,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Text('${approval.agentName} wants to: ${approval.toolLabel}'),
-            const SizedBox(height: 4),
-            Text(
-              'Risk level: ${riskLabel(approval.risk)}',
-              style: text.bodySmall?.copyWith(
-                color: destructive ? colors.error : colors.onSurfaceVariant,
-              ),
-            ),
-            const SizedBox(height: 12),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: colors.surfaceContainerHighest,
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: SelectableText(
-                const JsonEncoder.withIndent('  ').convert(approval.arguments),
-                style: text.bodySmall?.copyWith(fontFamily: 'monospace'),
               ),
             ),
             const SizedBox(height: 12),

@@ -116,9 +116,42 @@ function toApproval(row: Row): Approval {
   };
 }
 
+/** What an Approval stands for: a parked Tool call, or a Shopping List batch waiting to be applied. */
+export type ApprovalSource = "tool_call" | "shopping_list_batch";
+
+/**
+ * Applies an answer to the thing an Approval stands for, inside the answer's transaction. Returns
+ * false when it could not be applied (for example, edit access was revoked), which records a rejection.
+ */
+export type ApprovalSettler = (
+  ref: string,
+  decision: ApprovalDecision,
+  profileId: string,
+) => boolean;
+
+export interface ShoppingBatchApproval {
+  profileId: string;
+  operationId: string;
+  agentName: string;
+  threadId: string;
+  listName: string;
+  items: string[];
+}
+
+/** The fixed shape of a Shopping List batch on an Approval card. */
+export const SHOPPING_BATCH_TOOL = {
+  name: "shopping_list_add_batch",
+  label: "Add to a Shopping List",
+  risk: "write",
+} as const;
+
+type Listener = (approval: Approval) => void;
+
 /**
  * Durable Approval records, kept in the Profiles database beside the Profiles they belong to. The
- * record is the source of truth for an answer: a parked call's gate obeys it when it wakes.
+ * record is the source of truth for an answer: a parked call's gate obeys it when it wakes, and a
+ * Shopping List batch is applied in the same transaction that records it. Every change is announced
+ * to the Profile's listeners, so each of its devices sees it live.
  */
 export function createApprovalStore(db: DatabaseSync, now: () => number = Date.now) {
   db.exec(`
@@ -142,83 +175,202 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
     );
     CREATE INDEX IF NOT EXISTS approvals_waiting ON approvals (profile_id, thread_id, status);
   `);
+  const columns = new Set(
+    (db.prepare("PRAGMA table_info(approvals)").all() as unknown as { name: string }[]).map(
+      (column) => column.name,
+    ),
+  );
+  if (!columns.has("source")) {
+    db.exec("ALTER TABLE approvals ADD COLUMN source TEXT NOT NULL DEFAULT 'tool_call'");
+  }
+  if (!columns.has("source_ref")) db.exec("ALTER TABLE approvals ADD COLUMN source_ref TEXT");
+  db.exec(
+    "CREATE UNIQUE INDEX IF NOT EXISTS approvals_source_ref ON approvals (source, source_ref) WHERE source_ref IS NOT NULL",
+  );
+
+  const listeners = new Map<string, Set<Listener>>();
+  const settlers = new Map<ApprovalSource, ApprovalSettler>();
 
   const byId = (id: string) =>
-    db.prepare("SELECT * FROM approvals WHERE id = ?").get(id) as Row | undefined;
+    db.prepare("SELECT * FROM approvals WHERE id = ?").get(id) as
+      (Row & { source: ApprovalSource; source_ref: string | null }) | undefined;
+
+  function insert(
+    record: ShownCall & {
+      callKey: string;
+      taskId: number;
+      profileId: string;
+      agentName: string;
+      threadId: string;
+      source: ApprovalSource;
+      sourceRef: string | null;
+    },
+  ): { approval: Approval; created: boolean } {
+    const created = now();
+    const inserted = db
+      .prepare(
+        `INSERT OR IGNORE INTO approvals
+           (id, call_key, profile_id, task_id, agent_name, thread_id, tool, tool_label, risk,
+            arguments, digest, status, created_at, expires_at, source, source_ref)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
+      )
+      .run(
+        `apv-${randomUUID()}`,
+        record.callKey,
+        record.profileId,
+        record.taskId,
+        record.agentName,
+        record.threadId,
+        record.tool,
+        record.toolLabel,
+        record.risk,
+        JSON.stringify(record.arguments),
+        approvalDigest(record),
+        new Date(created).toISOString(),
+        new Date(created + APPROVAL_LIFETIME_MS).toISOString(),
+        record.source,
+        record.sourceRef,
+      );
+    const row = db
+      .prepare("SELECT * FROM approvals WHERE call_key = ?")
+      .get(record.callKey) as unknown as Row;
+    return { approval: toApproval(row), created: inserted.changes > 0 };
+  }
+
+  function decide(
+    id: string,
+    status: "approved" | "rejected",
+    note: string | undefined,
+  ): Approval | undefined {
+    const changed = db
+      .prepare(
+        "UPDATE approvals SET status = ?, note = ?, decided_at = ? WHERE id = ? AND status = 'pending'",
+      )
+      .run(status, note ?? null, new Date(now()).toISOString(), id);
+    const row = byId(id);
+    return changed.changes > 0 && row !== undefined ? toApproval(row) : undefined;
+  }
+
+  function announce(approval: Approval, profileId: string): void {
+    for (const listener of listeners.get(profileId) ?? []) listener(approval);
+  }
 
   return {
-    /**
-     * The Approval for a parked call, created on the first run of its gate. Reruns after a wake or a
-     * restart find the same record, so a call gets exactly one Approval.
-     */
-    park(call: ParkedCall): { approval: Approval; created: boolean } {
-      const created = now();
-      const inserted = db
-        .prepare(
-          `INSERT OR IGNORE INTO approvals
-             (id, call_key, profile_id, task_id, agent_name, thread_id, tool, tool_label, risk,
-              arguments, digest, status, created_at, expires_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
-        )
-        .run(
-          `apv-${randomUUID()}`,
-          call.callKey,
-          call.profileId,
-          call.taskId,
-          call.agentName,
-          call.threadId,
-          call.tool,
-          call.toolLabel,
-          call.risk,
-          JSON.stringify(call.arguments),
-          approvalDigest(call),
-          new Date(created).toISOString(),
-          new Date(created + APPROVAL_LIFETIME_MS).toISOString(),
-        );
-      const row = db
-        .prepare("SELECT * FROM approvals WHERE call_key = ?")
-        .get(call.callKey) as unknown as Row;
-      return { approval: toApproval(row), created: inserted.changes > 0 };
+    /** Listen to every change of `profileId`'s Approvals. Returns the unsubscribe function. */
+    subscribe(profileId: string, listener: Listener): () => void {
+      const set = listeners.get(profileId) ?? new Set<Listener>();
+      set.add(listener);
+      listeners.set(profileId, set);
+      return () => set.delete(listener);
     },
 
-    /** Pending Approvals a Profile's Thread is waiting for, oldest first. */
-    waiting(profileId: string, threadId: string): Approval[] {
+    /** Applies answers to Approvals of `source` inside the answer's transaction. */
+    settleWith(source: ApprovalSource, settler: ApprovalSettler): void {
+      settlers.set(source, settler);
+    },
+
+    /**
+     * The Approval for a parked call, created on the first run of its gate and announced then. Reruns
+     * after a wake or a restart find the same record, so a call gets exactly one Approval.
+     */
+    park(call: ParkedCall): Approval {
+      const { approval, created } = insert({ ...call, source: "tool_call", sourceRef: null });
+      if (created) announce(approval, call.profileId);
+      return approval;
+    },
+
+    /**
+     * Record a Shopping List batch waiting for its Profile, inside the caller's transaction. The caller
+     * announces it with `announce` once that transaction commits.
+     */
+    parkShoppingBatch(batch: ShoppingBatchApproval): Approval {
+      return insert({
+        callKey: `shopping:${batch.operationId}`,
+        taskId: 0,
+        profileId: batch.profileId,
+        agentName: batch.agentName,
+        threadId: batch.threadId,
+        tool: SHOPPING_BATCH_TOOL.name,
+        toolLabel: SHOPPING_BATCH_TOOL.label,
+        risk: SHOPPING_BATCH_TOOL.risk,
+        arguments: { list: batch.listName, items: batch.items },
+        source: "shopping_list_batch",
+        sourceRef: batch.operationId,
+      }).approval;
+    },
+
+    announce(approval: Approval, profileId: string): void {
+      announce(approval, profileId);
+    },
+
+    /**
+     * Record that the thing behind an Approval was resolved elsewhere (the Shopping List Page), inside
+     * the caller's transaction. Returns the changed Approval for the caller to announce.
+     */
+    settledElsewhere(
+      source: ApprovalSource,
+      ref: string,
+      decision: ApprovalDecision,
+    ): { approval: Approval; profileId: string } | undefined {
+      const row = db
+        .prepare("SELECT id, profile_id FROM approvals WHERE source = ? AND source_ref = ?")
+        .get(source, ref) as { id: string; profile_id: string } | undefined;
+      if (row === undefined) return undefined;
+      const changed = decide(row.id, decision === "approve" ? "approved" : "rejected", undefined);
+      return changed === undefined ? undefined : { approval: changed, profileId: row.profile_id };
+    },
+
+    /** Every Approval waiting for a Profile across its Threads and Modules, oldest first. */
+    waiting(profileId: string): Approval[] {
       const rows = db
         .prepare(
-          "SELECT * FROM approvals WHERE profile_id = ? AND thread_id = ? AND status = 'pending' ORDER BY created_at, id",
+          "SELECT * FROM approvals WHERE profile_id = ? AND status = 'pending' ORDER BY created_at, id",
         )
-        .all(profileId, threadId) as unknown as Row[];
+        .all(profileId) as unknown as Row[];
       return rows.map(toApproval);
     },
 
     /**
-     * Record `profileId`'s answer, once. Only a pending Approval of that Profile, answered with the
-     * digest it was shown, is accepted; the first answer wins atomically and later ones are refused.
+     * Record `profileId`'s answer, once, and announce it. Only a pending Approval of that Profile,
+     * answered with the digest it was shown, is accepted; the first answer wins atomically and later
+     * ones are refused. The thing behind it is settled in the same transaction.
      */
     claim(
       profileId: string,
       answer: { approvalId: string; digest: string; decision: ApprovalDecision; note?: string },
-    ): ClaimedAnswer {
-      const row = byId(answer.approvalId);
-      if (row?.profile_id !== profileId || row.status !== "pending") {
-        throw new ApprovalRefusal("approval_unavailable");
+    ): ClaimedAnswer & { source: ApprovalSource } {
+      db.exec("BEGIN IMMEDIATE");
+      let claimed: ClaimedAnswer & { source: ApprovalSource };
+      try {
+        const row = byId(answer.approvalId);
+        if (row?.profile_id !== profileId || row.status !== "pending") {
+          throw new ApprovalRefusal("approval_unavailable");
+        }
+        if (row.digest !== answer.digest) throw new ApprovalRefusal("approval_mismatch");
+        const settler = row.source_ref === null ? undefined : settlers.get(row.source);
+        const applied =
+          settler === undefined || row.source_ref === null
+            ? true
+            : settler(row.source_ref, answer.decision, profileId);
+        const decided =
+          answer.decision === "approve" && applied
+            ? decide(row.id, "approved", answer.note)
+            : decide(
+                row.id,
+                "rejected",
+                answer.decision === "approve"
+                  ? "This could no longer be applied, so nothing changed."
+                  : answer.note,
+              );
+        if (decided === undefined) throw new ApprovalRefusal("approval_unavailable");
+        claimed = { approval: decided, taskId: row.task_id, source: row.source };
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
       }
-      if (row.digest !== answer.digest) throw new ApprovalRefusal("approval_mismatch");
-      const changed = db
-        .prepare(
-          "UPDATE approvals SET status = ?, note = ?, decided_at = ? WHERE id = ? AND status = 'pending'",
-        )
-        .run(
-          answer.decision === "approve" ? "approved" : "rejected",
-          answer.note ?? null,
-          new Date(now()).toISOString(),
-          row.id,
-        );
-      const decided = byId(row.id);
-      if (changed.changes === 0 || decided === undefined) {
-        throw new ApprovalRefusal("approval_unavailable");
-      }
-      return { approval: toApproval(decided), taskId: decided.task_id };
+      announce(claimed.approval, profileId);
+      return claimed;
     },
   };
 }

@@ -3,10 +3,12 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
-import { createApprovalStore } from "./approvals.ts";
+import { createApprovalStore, type ApprovalStore } from "./approvals.ts";
 import { createDemoNoteStore } from "./demo-note-tool.ts";
 import {
   AgentAppearanceSchema,
+  DEFAULT_MAIN_AGENT_NAME,
+  DEFAULT_MAIN_THREAD_ID,
   ProfileCredentialsSchema,
   ProfilePasswordSchema,
   type AgentAppearance,
@@ -174,7 +176,7 @@ export function openProfiles(path: string) {
     return { token, profile: publicProfile(account) };
   }
 
-  return {
+  const store = {
     approvals: createApprovalStore(db),
     demoNotes: createDemoNoteStore(db),
 
@@ -295,6 +297,11 @@ export function openProfiles(path: string) {
          ORDER BY CASE kind WHEN 'shared' THEN 0 ELSE 1 END, name COLLATE NOCASE, id`,
         )
         .all(sharedAccess, profileId) as { id: string; name: string; kind: "shared" | "private" }[];
+    },
+    shoppingListName(listId: string): string | undefined {
+      const row = db.prepare("SELECT name FROM shopping_lists WHERE id = ?").get(listId) as
+        { name: string } | undefined;
+      return row?.name;
     },
     shoppingListAccessFor(profileId: string, listId: string): ShoppingListAccess {
       const list = db
@@ -653,70 +660,101 @@ export function openProfiles(path: string) {
           new Date().toISOString(),
         );
         if (!pending) insertShoppingListItems(db, listId, items);
+        // The Profile answers its own batch in the Approvals inbox. A batch the Owner must review
+        // keeps the Owner's Shopping List review until Approvals route to the Owner (#62).
+        const approval =
+          pending && !policy.ownerExplicit
+            ? this.approvals.parkShoppingBatch({
+                profileId,
+                operationId: id,
+                agentName: this.mainAgentAppearance(profileId)?.name ?? DEFAULT_MAIN_AGENT_NAME,
+                threadId: DEFAULT_MAIN_THREAD_ID,
+                listName: this.shoppingListName(listId) ?? "Shopping List",
+                items,
+              })
+            : undefined;
         db.exec("COMMIT");
+        if (approval !== undefined) this.approvals.announce(approval, profileId);
         return { id, status, deduplicated: false };
       } catch (error) {
         db.exec("ROLLBACK");
         throw error;
       }
     },
+    /**
+     * Apply a decision to a pending batch inside the caller's transaction. Returns true when it was
+     * applied, false when approving found edit access gone (the batch is denied instead), and
+     * undefined when `profileId` may not decide it now (nothing changes).
+     */
+    applyShoppingListDecision(
+      profileId: string,
+      id: string,
+      decision: "approve" | "deny" | "cancel",
+    ): boolean | undefined {
+      const operation = db
+        .prepare(
+          "SELECT profile_id, list_id, items, status FROM shopping_list_operations WHERE id = ?",
+        )
+        .get(id) as
+        { profile_id: string; list_id: string; items: string; status: string } | undefined;
+      const ownerDecision = profileId === "owner";
+      if (
+        operation === undefined ||
+        (!ownerDecision && operation.profile_id !== profileId) ||
+        operation.status !== "pending"
+      ) {
+        return undefined;
+      }
+      const policy = this.shoppingListAgentPolicy();
+      if (ownerDecision && operation.profile_id !== "owner" && !policy.ownerExplicit) {
+        return undefined;
+      }
+      if (decision !== "approve") {
+        db.prepare("UPDATE shopping_list_operations SET status = ? WHERE id = ?").run(
+          decision === "cancel" ? "canceled" : "denied",
+          id,
+        );
+        return true;
+      }
+      if (policy.ownerExplicit && !ownerDecision) return undefined;
+      if (
+        !this.shoppingListEnabled() ||
+        this.shoppingListAccessFor(operation.profile_id, operation.list_id) !== "edit"
+      ) {
+        db.prepare("UPDATE shopping_list_operations SET status = 'denied' WHERE id = ?").run(id);
+        return false;
+      }
+      insertShoppingListItems(db, operation.list_id, JSON.parse(operation.items) as string[]);
+      db.prepare("UPDATE shopping_list_operations SET status = 'approved' WHERE id = ?").run(id);
+      return true;
+    },
+    /** A decision from the Shopping List Page; its Approval in the inbox is resolved with it. */
     resolveShoppingListOperation(
       profileId: string,
       id: string,
       decision: "approve" | "deny" | "cancel",
     ) {
       db.exec("BEGIN IMMEDIATE");
+      let settled: ReturnType<ApprovalStore["settledElsewhere"]>;
+      let applied: boolean | undefined;
       try {
-        const operation = db
-          .prepare(
-            "SELECT profile_id, list_id, items, status FROM shopping_list_operations WHERE id = ?",
-          )
-          .get(id) as
-          { profile_id: string; list_id: string; items: string; status: string } | undefined;
-        const ownerDecision = profileId === "owner";
-        if (
-          operation === undefined ||
-          (!ownerDecision && operation.profile_id !== profileId) ||
-          operation.status !== "pending"
-        ) {
+        applied = this.applyShoppingListDecision(profileId, id, decision);
+        if (applied === undefined) {
           db.exec("ROLLBACK");
           return false;
         }
-        const policy = this.shoppingListAgentPolicy();
-        if (ownerDecision && operation.profile_id !== "owner" && !policy.ownerExplicit) {
-          db.exec("ROLLBACK");
-          return false;
-        }
-        if (decision === "approve") {
-          if (policy.ownerExplicit && !ownerDecision) {
-            db.exec("ROLLBACK");
-            return false;
-          }
-          if (
-            !this.shoppingListEnabled() ||
-            this.shoppingListAccessFor(operation.profile_id, operation.list_id) !== "edit"
-          ) {
-            db.prepare("UPDATE shopping_list_operations SET status = 'denied' WHERE id = ?").run(
-              id,
-            );
-            db.exec("COMMIT");
-            return false;
-          }
-          insertShoppingListItems(db, operation.list_id, JSON.parse(operation.items) as string[]);
-          db.prepare("UPDATE shopping_list_operations SET status = 'approved' WHERE id = ?").run(
-            id,
-          );
-        } else
-          db.prepare("UPDATE shopping_list_operations SET status = ? WHERE id = ?").run(
-            decision === "cancel" ? "canceled" : "denied",
-            id,
-          );
+        settled = this.approvals.settledElsewhere(
+          "shopping_list_batch",
+          id,
+          applied && decision === "approve" ? "approve" : "reject",
+        );
         db.exec("COMMIT");
-        return true;
       } catch (error) {
         db.exec("ROLLBACK");
         throw error;
       }
+      if (settled !== undefined) this.approvals.announce(settled.approval, settled.profileId);
+      return applied;
     },
     shoppingListOperations(profileId: string, owner: boolean) {
       const ownerCanReview = this.shoppingListAgentPolicy().ownerExplicit;
@@ -831,6 +869,17 @@ export function openProfiles(path: string) {
       db.close();
     },
   };
+  // An answer from the Approvals inbox applies or denies the Shopping List batch in its transaction.
+  store.approvals.settleWith(
+    "shopping_list_batch",
+    (operationId, decision, profileId) =>
+      store.applyShoppingListDecision(
+        profileId,
+        operationId,
+        decision === "approve" ? "approve" : "deny",
+      ) === true,
+  );
+  return store;
 
   function replacePassword(id: string, hash: string, temporary: number): void {
     db.exec("BEGIN IMMEDIATE");

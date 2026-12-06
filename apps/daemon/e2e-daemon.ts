@@ -119,6 +119,42 @@ const persistWithinMs = Number(process.env.ALFRED_E2E_PERSIST_WITHIN_MS ?? "0");
 let callCount = 0;
 let activeStream: ControlledStream | undefined;
 
+/** An auto-mode prompt containing this makes the model call the fake `write` Tool. */
+const SAVE_NOTE_MARKER = "[save-note]";
+
+function streamText(stream: AssistantMessageEventStream, text: string): void {
+  stream.push({ type: "start", partial: makeAssistantMessage("", "pending") });
+  stream.push({
+    type: "text_start",
+    contentIndex: 0,
+    partial: makeAssistantMessage("", "pending"),
+  });
+  stream.push({
+    type: "text_delta",
+    contentIndex: 0,
+    delta: text,
+    partial: makeAssistantMessage(text, "pending"),
+  });
+  const finalMsg = makeAssistantMessage(text, "stop");
+  stream.push({ type: "text_end", contentIndex: 0, content: text, partial: finalMsg });
+  stream.push({ type: "done", reason: "stop", message: finalMsg });
+}
+
+function streamSaveNoteCall(stream: AssistantMessageEventStream, call: number): void {
+  const toolCall = {
+    type: "toolCall" as const,
+    id: `e2e-save-note-${String(call)}`,
+    name: "alfred_save_note",
+    arguments: { text: "Buy stamps" },
+  };
+  const pending = makeAssistantMessage("", "pending");
+  const done: AssistantMessage = { ...makeAssistantMessage("", "toolUse"), content: [toolCall] };
+  stream.push({ type: "start", partial: pending });
+  stream.push({ type: "toolcall_start", contentIndex: 0, partial: pending });
+  stream.push({ type: "toolcall_end", contentIndex: 0, toolCall, partial: done });
+  stream.push({ type: "done", reason: "toolUse", message: done });
+}
+
 function startStream(_model: unknown, context: AiContext): AssistantMessageEventStream {
   callCount += 1;
   const currentCall = callCount;
@@ -127,6 +163,22 @@ function startStream(_model: unknown, context: AiContext): AssistantMessageEvent
 
   if (mode === "auto") {
     emitEvent({ event: "stream_started", callCount: currentCall, prompt });
+    const lastMessage = context.messages.at(-1);
+    if (lastMessage?.role !== "toolResult" && prompt.includes(SAVE_NOTE_MARKER)) {
+      queueMicrotask(() => {
+        streamSaveNoteCall(stream, currentCall);
+      });
+      return stream;
+    }
+    if (lastMessage?.role === "toolResult") {
+      const result = lastMessage.content
+        .map((block) => (block.type === "text" ? block.text : ""))
+        .join("");
+      queueMicrotask(() => {
+        streamText(stream, `Tool result: ${result}`);
+      });
+      return stream;
+    }
     queueMicrotask(() => {
       const reply = autoReply.replaceAll("{prompt}", prompt);
       stream.push({ type: "start", partial: makeAssistantMessage("", "pending") });
@@ -248,9 +300,15 @@ const exampleAgentPath = resolve(
   "main.example.md",
 );
 
+const store =
+  process.env.ALFRED_E2E_SIGN_IN === "true" ? openProfiles(`${sqlitePath}.profiles`) : undefined;
+
 const innerRuntime = await createPiDurableAgentRuntime({
   sqlitePath,
   agentDefinitionPath: exampleAgentPath,
+  ...(store === undefined
+    ? {}
+    : { approvals: { store: store.approvals, notes: store.demoNotes, profileId: "owner" } }),
   models,
   model: { provider: PROVIDER_ID, modelId: MODEL_ID },
   retry: {
@@ -273,13 +331,14 @@ const agentRuntime: AgentRuntime = {
     return subscription;
   },
   submit: (input) => innerRuntime.submit(input),
+  ...(innerRuntime.answerApproval !== undefined
+    ? { answerApproval: (answer) => innerRuntime.answerApproval?.(answer) ?? Promise.resolve() }
+    : {}),
   ...(innerRuntime.close !== undefined
     ? { close: () => innerRuntime.close?.() ?? Promise.resolve() }
     : {}),
 };
 
-const store =
-  process.env.ALFRED_E2E_SIGN_IN === "true" ? openProfiles(`${sqlitePath}.profiles`) : undefined;
 if (store !== undefined) await store.bootstrap("fixture-owner", "synthetic-password");
 const server = await startDaemonServer({
   host,

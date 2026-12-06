@@ -109,16 +109,26 @@ describe("Approval loop for a parked Tool call", () => {
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
-  /** Start a daemon whose model calls the fake `write` Tool, then reports its result. */
-  async function startDaemon(dir: string, callId: string, firstTurn: boolean) {
+  /**
+   * Start a daemon whose model makes `call` (on the first turn only), then reports the Tool's result.
+   * The default call is the fake `write` Tool.
+   */
+  async function startDaemon(
+    dir: string,
+    callId: string,
+    firstTurn: boolean,
+    call: { name: string; arguments: Record<string, unknown> } = {
+      name: "alfred_save_note",
+      arguments: { text: "Buy stamps" },
+    },
+  ) {
     const faux = fauxProvider({ tokensPerSecond: 10_000 });
     faux.setResponses([
       ...(firstTurn
         ? [
-            fauxAssistantMessage(
-              fauxToolCall("alfred_save_note", { text: "Buy stamps" }, { id: callId }),
-              { stopReason: "toolUse" },
-            ),
+            fauxAssistantMessage(fauxToolCall(call.name, call.arguments as never, { id: callId }), {
+              stopReason: "toolUse",
+            }),
           ]
         : []),
       (context: AiContext) => fauxAssistantMessage(`Result: ${toolResultText(context, callId)}`),
@@ -131,24 +141,39 @@ describe("Approval loop for a parked Tool call", () => {
         models,
         model: { provider: faux.provider.id, modelId: faux.getModel().id },
         retry: { enabled: false },
+        shoppingLists: { store, profileId },
         approvals: { store: store.approvals, notes: store.demoNotes, profileId },
       }),
     );
     if (firstTurn) await profiles.store.bootstrap("owner", OWNER_PASSWORD);
     server = await startDaemonServer({ host: "127.0.0.1", port: 0, profiles });
-    const signIn = await fetch(`http://127.0.0.1:${String(server.port)}/auth/sign-in`, {
+    const origin = `http://127.0.0.1:${String(server.port)}`;
+    const signIn = await fetch(`${origin}/auth/sign-in`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ username: "owner", password: OWNER_PASSWORD }),
     });
     const session = ProfileSessionSchema.parse(await signIn.json());
     client = await connect(server.port, session.token);
-    return { client, store: profiles.store };
+    const port = server.port;
+    return {
+      client,
+      store: profiles.store,
+      origin,
+      token: session.token,
+      /** Another device signed in as the same Profile. */
+      secondDevice: () => connect(port, session.token),
+    };
+  }
+
+  async function newDir(): Promise<string> {
+    const dir = mkdtempSync(join(tmpdir(), "alfred-approvals-"));
+    dirs.push(dir);
+    return Promise.resolve(dir);
   }
 
   async function parkSaveNote(callId: string) {
-    const dir = mkdtempSync(join(tmpdir(), "alfred-approvals-"));
-    dirs.push(dir);
+    const dir = await newDir();
     const daemon = await startDaemon(dir, callId, true);
     const snapshot = await daemon.client.next(isSnapshot);
     expect(snapshot.type === "snapshot" ? snapshot.thread.approvals : undefined).toEqual([]);
@@ -284,6 +309,101 @@ describe("Approval loop for a parked Tool call", () => {
     });
     await client.next(agentFinished);
     expect(store.demoNotes.list("owner")).toEqual(["Buy stamps"]);
+  });
+
+  it("shows an answer from one device on the Profile's other devices", async () => {
+    const parked = await parkSaveNote("note-devices");
+    const other = await parked.secondDevice();
+    const otherSnapshot = await other.next(isSnapshot);
+    expect(
+      otherSnapshot.type === "snapshot" ? otherSnapshot.thread.approvals?.map((a) => a.id) : [],
+    ).toEqual([parked.approval.id]);
+
+    other.send({
+      type: "approval_decision",
+      requestId: "req-other-device",
+      approvalId: parked.approval.id,
+      decision: "approve",
+      digest: parked.approval.digest,
+    });
+    expect(approvalOf(await parked.client.next(approvalWithStatus("approved"))).id).toBe(
+      parked.approval.id,
+    );
+    expect(approvalOf(await other.next(approvalWithStatus("approved"))).id).toBe(
+      parked.approval.id,
+    );
+    other.close();
+  });
+
+  async function parkShoppingBatch(callId: string) {
+    const dir = await newDir();
+    const daemon = await startDaemon(dir, callId, true, {
+      name: "shopping_list_add_batch",
+      arguments: { listId: "shared", items: ["Flour", "Olive oil"] },
+    });
+    daemon.store.setShoppingListEnabled(true);
+    daemon.store.setShoppingListAgentPolicy("explicit", false);
+    await daemon.client.next(isSnapshot);
+    daemon.client.send(
+      createSubmitMessage({
+        threadId: DEFAULT_MAIN_THREAD_ID,
+        requestId: `req-${callId}`,
+        text: "Add flour and olive oil",
+      }),
+    );
+    const approval = approvalOf(await daemon.client.next(approvalWithStatus("pending")));
+    await daemon.client.next(agentFinished);
+    return { ...daemon, approval };
+  }
+
+  it("puts a Shopping List batch in the inbox and applies it when approved there", async () => {
+    const { client, store, approval } = await parkShoppingBatch("shopping-inbox");
+
+    expect(approval).toMatchObject({
+      tool: "shopping_list_add_batch",
+      toolLabel: "Add to a Shopping List",
+      risk: "write",
+      arguments: { list: "Shared list", items: ["Flour", "Olive oil"] },
+    });
+    expect(store.shoppingListItems("shared")).toEqual([]);
+
+    client.send({
+      type: "approval_decision",
+      requestId: "req-shopping-approve",
+      approvalId: approval.id,
+      decision: "approve",
+      digest: approval.digest,
+    });
+    await client.next(approvalWithStatus("approved"));
+    expect(store.shoppingListItems("shared").map((item) => item.text)).toEqual([
+      "Flour",
+      "Olive oil",
+    ]);
+  });
+
+  it("clears a Shopping List batch from the inbox when it is answered on the Page", async () => {
+    const { client, store, origin, token, approval } = await parkShoppingBatch("shopping-page");
+    const operation = store.shoppingListOperations("owner", false)[0];
+
+    const response = await fetch(`${origin}/auth/shopping-list/operations/${operation?.id ?? ""}`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ decision: "deny" }),
+    });
+    expect(response.status).toBe(200);
+    expect(approvalOf(await client.next(approvalWithStatus("rejected"))).id).toBe(approval.id);
+
+    client.send({
+      type: "approval_decision",
+      requestId: "req-too-late",
+      approvalId: approval.id,
+      decision: "approve",
+      digest: approval.digest,
+    });
+    expect(await client.next((m) => m.type === "error")).toMatchObject({
+      code: "approval_unavailable",
+    });
+    expect(store.shoppingListItems("shared")).toEqual([]);
   });
 
   it("keeps a waiting call across a daemon restart and runs it once", async () => {
