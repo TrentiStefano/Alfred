@@ -36,22 +36,28 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.end(JSON.stringify(payload));
 }
 
-function handleRequest(req: IncomingMessage, res: ServerResponse): void {
-  const method = req.method ?? "GET";
-  const path = (req.url ?? "/").split("?")[0] ?? "/";
-
+/** Handles the daemon's own routes. Returns false when the request is not one of them. */
+function handleApiRequest(method: string, path: string, res: ServerResponse): boolean {
   if (method === "OPTIONS") {
     res.writeHead(204, CORS_HEADERS);
     res.end();
-    return;
+    return true;
   }
 
   if (method === "GET" && path === "/health") {
     sendJson(res, 200, createHealthResponse());
-    return;
+    return true;
   }
 
+  return false;
+}
+
+function sendNotFound(res: ServerResponse): void {
   sendJson(res, 404, { error: "not_found" });
+}
+
+function sendFailure(res: ServerResponse): void {
+  if (!res.headersSent) sendJson(res, 500, { error: "request_failed" });
 }
 
 /** Start the daemon HTTP and `/ws` WebSocket server. */
@@ -61,28 +67,34 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   const runtime = options.agentRuntime ?? createStubAgentRuntime();
   const auth = options.profiles === undefined ? undefined : profileHttp(options.profiles.store);
   const webApp = options.webRoot === undefined ? undefined : webAppHandler(options.webRoot);
-  const server = createServer((req, res) => {
-    const path = (req.url ?? "/").split("?")[0] ?? "/";
+  // The API always answers first; the web app only serves what no API route claims.
+  const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const method = req.method ?? "GET";
-    if (webApp !== undefined && path !== "/health" && !path.startsWith("/auth/")) {
-      void webApp(method, path, res)
-        .then((served) => {
-          if (!served) handleRequest(req, res);
-        })
-        .catch(() => {
-          if (!res.headersSent) sendJson(res, 500, { error: "request_failed" });
-        });
+    const path = (req.url ?? "/").split("?")[0] ?? "/";
+    if (handleApiRequest(method, path, res)) return;
+    if (path.startsWith("/auth/")) {
+      if (auth === undefined) {
+        sendNotFound(res);
+        return;
+      }
+      void auth(req, path, (status, payload) => {
+        sendJson(res, status, payload);
+      }).catch(() => {
+        sendFailure(res);
+      });
       return;
     }
-    if (auth === undefined || !path.startsWith("/auth/") || method === "OPTIONS") {
-      handleRequest(req, res);
+    if (webApp === undefined) {
+      sendNotFound(res);
       return;
     }
-    void auth(req, path, (status, payload) => {
-      sendJson(res, status, payload);
-    }).catch(() => {
-      if (!res.headersSent) sendJson(res, 500, { error: "request_failed" });
-    });
+    void webApp(method, path, res)
+      .then((served) => {
+        if (!served) sendNotFound(res);
+      })
+      .catch(() => {
+        sendFailure(res);
+      });
   });
   const wsServer = attachWebSocketServer(server, runtime, options.profiles);
 

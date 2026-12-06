@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -6,6 +7,22 @@ import { WebSocket } from "ws";
 import { startDaemonServer, type DaemonServer } from "../index.ts";
 
 const INDEX_HTML = `<!DOCTYPE html><html><head><base href="/"><title>Alfred</title></head><body></body></html>`;
+
+function rawGet(origin: string, path: string): Promise<{ status: number; body: string }> {
+  const { hostname, port } = new URL(origin);
+  return new Promise((resolve, reject) => {
+    const req = request({ hostname, port, path, method: "GET" }, (res) => {
+      let body = "";
+      res.setEncoding("utf8");
+      res.on("data", (chunk: string) => (body += chunk));
+      res.on("end", () => {
+        resolve({ status: res.statusCode ?? 0, body });
+      });
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
 
 describe("daemon serves the web app from its own origin", () => {
   let server: DaemonServer | undefined;
@@ -76,10 +93,52 @@ describe("daemon serves the web app from its own origin", () => {
     const origin = await start();
 
     expect((await fetch(`${origin}/missing.js`)).status).toBe(404);
-    for (const path of ["/../secret.txt", "/%2e%2e/secret.txt", "/icons/..%2f..%2fsecret.txt"]) {
-      const response = await fetch(`${origin}${path}`);
-      expect(await response.text()).not.toContain("outside the web root");
+    for (const path of [
+      "/../secret.txt",
+      "/%2e%2e/secret.txt",
+      "/icons/..%2f..%2fsecret.txt",
+      "/..%5csecret.txt",
+      "/%00.js",
+    ]) {
+      // A raw request keeps the path exactly as written; fetch would normalise `..` away.
+      const response = await rawGet(origin, path);
+      expect(response.status, path).toBe(404);
+      expect(response.body, path).not.toContain("outside the web root");
     }
+  });
+
+  it("does not follow a symlink out of the web root", async (context) => {
+    try {
+      symlinkSync(join(sandbox, "secret.txt"), join(webRoot, "linked.txt"), "file");
+    } catch {
+      context.skip("this machine does not allow creating symlinks");
+    }
+    const origin = await start();
+
+    const response = await rawGet(origin, "/linked.txt");
+    expect(response.status).toBe(404);
+    expect(response.body).not.toContain("outside the web root");
+  });
+
+  it("answers API routes before the web app", async () => {
+    const origin = await start();
+
+    const auth = await fetch(`${origin}/auth/session`);
+    expect(auth.status).toBe(404);
+    expect(auth.headers.get("content-type")).toBe("application/json; charset=utf-8");
+
+    const preflight = await fetch(`${origin}/approvals/abc123`, { method: "OPTIONS" });
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("access-control-allow-origin")).toBe("*");
+  });
+
+  it("answers HEAD without a body", async () => {
+    const origin = await start();
+
+    const response = await fetch(`${origin}/main.dart.js`, { method: "HEAD" });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
+    expect(await response.text()).toBe("");
   });
 
   it("keeps the API and WebSocket on the same origin", async () => {

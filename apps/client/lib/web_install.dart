@@ -7,8 +7,11 @@ enum WebInstallState {
   /// A native desktop build, not a web page.
   notWeb,
 
-  /// A web page in an ordinary browser tab.
-  browserTab,
+  /// A web page in a browser other than iPhone or iPad Safari.
+  otherBrowser,
+
+  /// A web page in an iPhone or iPad browser tab, not yet on the Home Screen.
+  iosBrowserTab,
 
   /// A web app opened from the Home Screen (standalone display).
   installed,
@@ -16,6 +19,3 @@ enum WebInstallState {
 
 /// Detects whether this client runs natively, in a browser tab, or installed.
 WebInstallState detectWebInstallState() => platform.detectWebInstallState();
-
-/// Whether the daemon served this page, so the page's own origin is the API.
-bool pageServedByDaemon() => platform.pageServedByDaemon();

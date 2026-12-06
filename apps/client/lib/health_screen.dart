@@ -130,7 +130,7 @@ class _HealthCheckScreenState extends State<HealthCheckScreen> {
               children: <Widget>[
                 _buildBody(),
                 if ((widget.installState ?? detectWebInstallState()) ==
-                    WebInstallState.browserTab) ...<Widget>[
+                    WebInstallState.iosBrowserTab) ...<Widget>[
                   const SizedBox(height: 32),
                   const _AddToHomeScreenSteps(),
                 ],

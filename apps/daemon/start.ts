@@ -26,7 +26,7 @@ const defaultWebRoot = resolve(
   "build",
   "web",
 );
-const webRoot = process.env.ALFRED_WEB_ROOT ?? defaultWebRoot;
+const webRoot = resolve(process.env.ALFRED_WEB_ROOT ?? defaultWebRoot);
 
 if (process.argv[2] === "setup-owner") {
   const profiles = openProfiles(join(dataDir, "profiles.sqlite"));

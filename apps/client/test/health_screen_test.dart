@@ -50,9 +50,9 @@ Future<void> _pumpInstallState(
 
 void main() {
   testWidgets(
-    'Settings in a browser tab explains adding Alfred to the Home Screen',
+    'Settings in an iPhone browser tab explains adding Alfred to the Home Screen',
     (WidgetTester tester) async {
-      await _pumpInstallState(tester, WebInstallState.browserTab);
+      await _pumpInstallState(tester, WebInstallState.iosBrowserTab);
 
       expect(find.text('Add Alfred to your Home Screen'), findsOneWidget);
       expect(find.textContaining('Share'), findsOneWidget);
@@ -62,11 +62,12 @@ void main() {
   );
 
   testWidgets(
-    'Settings in the installed app or on desktop shows no install steps',
+    'Settings shows no install steps when installed, on desktop, or in other browsers',
     (WidgetTester tester) async {
       for (final WebInstallState state in <WebInstallState>[
         WebInstallState.installed,
         WebInstallState.notWeb,
+        WebInstallState.otherBrowser,
       ]) {
         await _pumpInstallState(tester, state);
 
