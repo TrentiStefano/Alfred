@@ -72,7 +72,12 @@ async function startPushService(status: () => number) {
       received.length > 0
         ? Promise.resolve(received.shift() as Received)
         : new Promise<Received>((resolve) => waiters.push(resolve)),
-    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => {
+          resolve();
+        });
+      }),
   };
 }
 
@@ -156,10 +161,14 @@ describe("iPhone notifications for new Approvals", () => {
       }),
     );
     await profiles.store.bootstrap("owner", OWNER_PASSWORD);
+    const notifiedWaiters: ((devices: number) => void)[] = [];
+    const sentWaiters: ((status: number) => void)[] = [];
     const stop = startApprovalNotifications({
       approvals: profiles.store.approvals,
       subscriptions: profiles.store.pushSubscriptions,
       keys: () => vapid,
+      onNotified: (_approval, devices) => notifiedWaiters.shift()?.(devices),
+      onSent: (_endpoint, status) => sentWaiters.shift()?.(status),
     });
     const server: DaemonServer = await startDaemonServer({
       host: "127.0.0.1",
@@ -189,7 +198,7 @@ describe("iPhone notifications for new Approvals", () => {
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
-      return { status: response.status, json: (await response.json()) as unknown };
+      return { status: response.status, json: await response.json() };
     }
     /** Ask the Agent to save a note, which parks the call and creates an Approval. */
     async function parkApproval(token: string): Promise<void> {
@@ -215,7 +224,18 @@ describe("iPhone notifications for new Approvals", () => {
       vapid = rotateVapidKeys(keyPath, "mailto:owner@example.invalid");
       profiles.store.pushSubscriptions.clear();
     };
-    return { push, signIn, call, parkApproval, rotate, vapid: () => vapid };
+    return {
+      push,
+      signIn,
+      call,
+      parkApproval,
+      rotate,
+      vapid: () => vapid,
+      /** Resolves with how many devices the next new Approval is sent to. */
+      nextNotified: () => new Promise<number>((resolve) => notifiedWaiters.push(resolve)),
+      /** Resolves with the push service's answer to the next notification. */
+      nextSent: () => new Promise<number>((resolve) => sentWaiters.push(resolve)),
+    };
   }
 
   it("sends an encrypted notification with no details that opens the Approval", async () => {
@@ -301,8 +321,9 @@ describe("iPhone notifications for new Approvals", () => {
     expect(refreshed.json).toMatchObject({ enabled: false });
 
     expect((await daemon.call(phone, "/auth/sign-out", {})).status).toBe(200);
+    const notified = daemon.nextNotified();
     await daemon.parkApproval(desktop);
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(await notified).toBe(0);
     expect(daemon.push.received).toEqual([]);
   });
 
@@ -315,9 +336,9 @@ describe("iPhone notifications for new Approvals", () => {
       appOrigin: APP_ORIGIN,
     });
 
+    const sent = daemon.nextSent();
     await daemon.parkApproval(token);
-    await daemon.push.next();
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(await sent).toBe(410);
     expect((await daemon.call(token, "/auth/push")).json).toMatchObject({ enabled: false });
   });
 

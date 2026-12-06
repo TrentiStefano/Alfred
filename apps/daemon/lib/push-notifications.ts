@@ -134,6 +134,10 @@ export interface ApprovalNotifierOptions {
   keys: () => VapidKeys;
   now?: () => number;
   onError?: (error: unknown) => void;
+  /** Called once per new Approval with how many devices it is sent to. */
+  onNotified?: (approval: Approval, devices: number) => void;
+  /** Called when a push service answers, after a gone subscription was forgotten. */
+  onSent?: (endpoint: string, status: number) => void;
 }
 
 /** Notify every device of a Profile when one of its Approvals starts waiting. Returns `stop`. */
@@ -142,7 +146,9 @@ export function startApprovalNotifications(options: ApprovalNotifierOptions): ()
   return options.approvals.subscribeAll((approval, profileId) => {
     if (approval.status !== "pending") return;
     const ttlSeconds = Math.max(0, (Date.parse(approval.expiresAt) - now()) / 1000);
-    for (const target of options.subscriptions.targets(profileId)) {
+    const targets = options.subscriptions.targets(profileId);
+    options.onNotified?.(approval, targets.length);
+    for (const target of targets) {
       void sendPush(options.keys(), target, {
         payload: approvalNotification(approval, target.appOrigin),
         ttlSeconds,
@@ -151,6 +157,7 @@ export function startApprovalNotifications(options: ApprovalNotifierOptions): ()
       })
         .then((status) => {
           if (status === 404 || status === 410) options.subscriptions.forget(target.endpoint);
+          options.onSent?.(target.endpoint, status);
         })
         .catch((error: unknown) => options.onError?.(error));
     }

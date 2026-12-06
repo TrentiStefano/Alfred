@@ -1041,6 +1041,68 @@ void main() {
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
   testWidgets(
+    'off the tailnet a notification link shows Not connected, then opens the Approval',
+    (WidgetTester tester) async {
+      _setViewport(tester, const Size(390, 844));
+      const String token = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      final _MemorySessionStorage storage = _MemorySessionStorage()
+        ..token = token;
+      bool reachable = false;
+      final http.Client api = MockClient((http.Request request) async {
+        if (!reachable) throw http.ClientException('No route to host');
+        return http.Response(
+          '{"username":"test-owner","owner":true,"passwordChangeRequired":false}',
+          200,
+        );
+      });
+      final List<_FakeWebSocketChannel> channels = <_FakeWebSocketChannel>[];
+      await tester.pumpWidget(
+        AlfredApp(
+          daemonBaseUri: Uri.parse('https://alfred-dev.example.ts.net'),
+          httpClient: api,
+          profileStorage: storage,
+          initialApprovalId: 'apv-001',
+          webSocketChannelFactory: (Uri _) {
+            final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+            channels.add(channel);
+            return channel;
+          },
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.text('Not connected'), findsOneWidget);
+      expect(find.textContaining('Turn on Tailscale'), findsOneWidget);
+      expect(storage.token, token, reason: 'the saved session is kept');
+
+      reachable = true;
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(
+        await channels.single.nextClientMessage(),
+        isA<ClientHelloMessage>(),
+      );
+      channels.single.sendFromServer(
+        const DaemonSnapshotMessage(
+          protocolVersion: 1,
+          seq: 0,
+          thread: ThreadSnapshot(
+            id: kDefaultMainThreadId,
+            agentName: kDefaultMainAgentName,
+            status: ThreadStatus.streaming,
+            messages: <ThreadMessage>[],
+            approvals: <Approval>[_pendingNote],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Approval'), findsOneWidget);
+      expect(find.textContaining('Buy stamps'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
     'saves Agent appearance through the daemon and reloads on iPhone',
     (WidgetTester tester) async {
       const String token = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';

@@ -56,7 +56,7 @@ function generate(path: string): StoredKeys {
   const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
   const keys = {
     publicKey: rawPublicKey(privateKey),
-    privateKeyPem: privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
+    privateKeyPem: privateKey.export({ format: "pem", type: "pkcs8" }),
   };
   writeSecret(path, keys);
   return keys;
