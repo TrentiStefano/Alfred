@@ -131,7 +131,7 @@ describe("Approval loop for a parked Tool call", () => {
         models,
         model: { provider: faux.provider.id, modelId: faux.getModel().id },
         retry: { enabled: false },
-        approvals: { store: store.approvals, profileId },
+        approvals: { store: store.approvals, notes: store.demoNotes, profileId },
       }),
     );
     if (firstTurn) await profiles.store.bootstrap("owner", OWNER_PASSWORD);
@@ -179,7 +179,7 @@ describe("Approval loop for a parked Tool call", () => {
     expect(Date.parse(approval.expiresAt) - Date.parse(approval.createdAt)).toBe(
       7 * 24 * 60 * 60 * 1000,
     );
-    expect(store.approvals.demoNotes("owner")).toEqual([]);
+    expect(store.demoNotes.list("owner")).toEqual([]);
 
     client.send({
       type: "approval_decision",
@@ -191,7 +191,7 @@ describe("Approval loop for a parked Tool call", () => {
     expect(approvalOf(await client.next(approvalWithStatus("approved"))).id).toBe(approval.id);
     const finished = await client.next(agentFinished);
     expect(finished.type).toBe("delta");
-    expect(store.approvals.demoNotes("owner")).toEqual(["Buy stamps"]);
+    expect(store.demoNotes.list("owner")).toEqual(["Buy stamps"]);
   });
 
   it("refuses an answer whose digest does not match the waiting call", async () => {
@@ -218,7 +218,7 @@ describe("Approval loop for a parked Tool call", () => {
       code: "approval_unavailable",
       requestId: "req-unknown",
     });
-    expect(store.approvals.demoNotes("owner")).toEqual([]);
+    expect(store.demoNotes.list("owner")).toEqual([]);
   });
 
   it("tells the Agent the call was not approved, with the Profile's note", async () => {
@@ -244,7 +244,7 @@ describe("Approval loop for a parked Tool call", () => {
     }
     expect(reply).toContain("did not approve this call");
     expect(reply).toContain("We already have stamps.");
-    expect(store.approvals.demoNotes("owner")).toEqual([]);
+    expect(store.demoNotes.list("owner")).toEqual([]);
 
     client.send({
       type: "approval_decision",
@@ -256,6 +256,34 @@ describe("Approval loop for a parked Tool call", () => {
     expect(await client.next((m) => m.type === "error")).toMatchObject({
       code: "approval_unavailable",
     });
+  });
+
+  it("accepts only the first of two answers sent at once, and acts on that one", async () => {
+    const { client, store, approval } = await parkSaveNote("note-race");
+
+    client.send({
+      type: "approval_decision",
+      requestId: "req-first",
+      approvalId: approval.id,
+      decision: "approve",
+      digest: approval.digest,
+    });
+    client.send({
+      type: "approval_decision",
+      requestId: "req-second",
+      approvalId: approval.id,
+      decision: "reject",
+      digest: approval.digest,
+      note: "Too late",
+    });
+
+    expect(approvalOf(await client.next(approvalWithStatus("approved"))).id).toBe(approval.id);
+    expect(await client.next((m) => m.type === "error")).toMatchObject({
+      code: "approval_unavailable",
+      requestId: "req-second",
+    });
+    await client.next(agentFinished);
+    expect(store.demoNotes.list("owner")).toEqual(["Buy stamps"]);
   });
 
   it("keeps a waiting call across a daemon restart and runs it once", async () => {
@@ -278,6 +306,6 @@ describe("Approval loop for a parked Tool call", () => {
     });
     await client.next(approvalWithStatus("approved"));
     await client.next(agentFinished);
-    expect(store.approvals.demoNotes("owner")).toEqual(["Buy stamps"]);
+    expect(store.demoNotes.list("owner")).toEqual(["Buy stamps"]);
   });
 });

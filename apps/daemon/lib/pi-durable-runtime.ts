@@ -45,12 +45,8 @@ import { createSearxngConnector, type SearxngRuntimeConfig } from "./searxng.ts"
 import { createShoppingListTools } from "./shopping-list-tools.ts";
 import type { ProfileStore } from "./profiles.ts";
 import { ApprovalRefusal, type ApprovalStore } from "./approvals.ts";
-import {
-  ApprovalAnswered,
-  SAVE_NOTE_TOOL,
-  createApprovalGate,
-  createSaveNoteTool,
-} from "./approval-gate.ts";
+import { ApprovalAnswered, createApprovalGate } from "./approval-gate.ts";
+import { SAVE_NOTE_TOOL, createSaveNoteTool, type DemoNoteStore } from "./demo-note-tool.ts";
 
 const ENTRY_SCAN_PAGE_SIZE = 256;
 const WATCH_WINDOW_MIN = 200;
@@ -88,7 +84,7 @@ export interface PiDurableAgentRuntimeOptions {
   searxng?: SearxngRuntimeConfig;
   shoppingLists?: { store: ProfileStore; profileId: string };
   /** Park gated Tool calls for this Profile's Approval, and give the Main Agent the fake `write` Tool. */
-  approvals?: { store: ApprovalStore; profileId: string };
+  approvals?: { store: ApprovalStore; notes: DemoNoteStore; profileId: string };
 }
 
 function resolveModelRef(spec: string | undefined, models: Models): ModelRef | undefined {
@@ -310,8 +306,8 @@ export async function createPiDurableAgentRuntime(
   // Approval deltas can arrive before the Thread watch starts; they are queued until `emitDelta` exists.
   let emitApproval: (approval: Approval) => void = () => undefined;
   if (options.approvals !== undefined) {
-    const { store, profileId } = options.approvals;
-    registry.install(createSaveNoteTool(store, profileId));
+    const { store, notes, profileId } = options.approvals;
+    registry.install(createSaveNoteTool(notes, profileId));
     registry.install(
       createApprovalGate({
         store,
@@ -321,7 +317,7 @@ export async function createPiDurableAgentRuntime(
         tools: new Map([
           [SAVE_NOTE_TOOL.name, { label: SAVE_NOTE_TOOL.label, risk: SAVE_NOTE_TOOL.risk }],
         ]),
-        onChange: (approval) => {
+        onCreated: (approval) => {
           emitApproval(approval);
         },
       }),
@@ -707,33 +703,26 @@ export async function createPiDurableAgentRuntime(
         });
       }
       const { store, profileId } = options.approvals;
-      let waiting;
+      let claimed;
       try {
-        waiting = store.answerable(profileId, answer.approvalId, answer.digest);
+        // The answer is recorded first and atomically: the gate obeys the record, so a crash before
+        // the wake below still resolves the call correctly when Pi Durable reruns the gate.
+        claimed = store.claim(profileId, answer);
       } catch (error) {
         if (error instanceof ApprovalRefusal) {
           throw new AgentRuntimeError(error.code, error.message, { requestId: answer.requestId });
         }
         throw error;
       }
-      const delivered = await harness.signal(
-        waiting.taskId as TaskId,
+      emitApproval(claimed.approval);
+      // `closed` or `not_found` means nothing is parked any more; the recorded answer still stands.
+      await harness.signal(
+        claimed.taskId as TaskId,
         ApprovalAnswered,
-        waiting.approval.id,
-        {
-          decision: answer.decision,
-          ...(answer.note !== undefined ? { note: answer.note } : {}),
-        },
+        claimed.approval.id,
+        {},
         BACKGROUND_CONTEXT,
       );
-      if (delivered !== "delivered" && delivered !== "duplicate") {
-        throw new AgentRuntimeError("approval_unavailable", "This call is no longer waiting.", {
-          requestId: answer.requestId,
-        });
-      }
-      // The woken gate records the answer too; whichever comes first emits the change once.
-      const resolved = store.resolve(waiting.approval.id, answer.decision, answer.note);
-      if (resolved !== undefined) emitApproval(resolved);
     },
 
     close(): Promise<void> {

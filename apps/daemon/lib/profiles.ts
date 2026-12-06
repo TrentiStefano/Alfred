@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import { createApprovalStore } from "./approvals.ts";
+import { createDemoNoteStore } from "./demo-note-tool.ts";
 import {
   AgentAppearanceSchema,
   ProfileCredentialsSchema,
@@ -175,6 +176,7 @@ export function openProfiles(path: string) {
 
   return {
     approvals: createApprovalStore(db),
+    demoNotes: createDemoNoteStore(db),
 
     async bootstrap(username: string, password: string): Promise<boolean> {
       ProfileCredentialsSchema.parse({ username, password });

@@ -111,13 +111,7 @@ export function attachWebSocketServer(
       if (conn.runtime.answerApproval === undefined) {
         throw new AgentRuntimeError("approval_unavailable", "This Agent has no Approvals.");
       }
-      await conn.runtime.answerApproval({
-        requestId: message.requestId,
-        approvalId: message.approvalId,
-        decision: message.decision,
-        digest: message.digest,
-        ...(message.note !== undefined ? { note: message.note } : {}),
-      });
+      await conn.runtime.answerApproval(message);
     } catch (error) {
       if (!authorized(conn)) return;
       sendMessage(

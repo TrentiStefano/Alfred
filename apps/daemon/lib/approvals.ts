@@ -25,39 +25,54 @@ function canonical(value: Json): Json {
   return value;
 }
 
-/** SHA-256 of what the Profile is shown: the Tool, its arguments (key order ignored) and Risk level. */
-export function approvalDigest(input: {
-  tool: string;
-  risk: ApprovalRisk;
-  arguments: Record<string, Json>;
-}): string {
-  const shown = canonical({ arguments: input.arguments, risk: input.risk, tool: input.tool });
-  return createHash("sha256").update(JSON.stringify(shown)).digest("hex");
+/**
+ * Identifies one Tool call across its gate's reruns. Each Profile has its own Harness, so task ids
+ * repeat between Profiles and the key includes the Profile.
+ */
+export function callKeyOf(profileId: string, taskId: unknown, callId: string): string {
+  return `${profileId}:${String(taskId)}:${callId}`;
 }
 
-export interface ParkedCall {
-  /** Identifies one Tool call across reruns of its gate: `<taskId>:<callId>`. */
-  callKey: string;
-  taskId: number;
-  profileId: string;
-  agentName: string;
-  threadId: string;
+/** What the Profile is shown for a call: the Tool and its label, the arguments and the Risk level. */
+export interface ShownCall {
   tool: string;
   toolLabel: string;
   risk: ApprovalRisk;
   arguments: Record<string, Json>;
 }
 
-/** A pending Approval the asking Profile may answer, and the parked task to wake. */
-export interface AnswerableApproval {
+/** SHA-256 of what the Profile is shown, ignoring the order of argument keys. */
+export function approvalDigest(shown: ShownCall): string {
+  const value = canonical({
+    arguments: shown.arguments,
+    risk: shown.risk,
+    tool: shown.tool,
+    toolLabel: shown.toolLabel,
+  });
+  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+
+export interface ParkedCall extends ShownCall {
+  callKey: string;
+  taskId: number;
+  profileId: string;
+  agentName: string;
+  threadId: string;
+}
+
+/** An Approval a Profile just answered, and the parked task to wake. */
+export interface ClaimedAnswer {
   approval: Approval;
   taskId: number;
 }
 
-export class ApprovalRefusal extends Error {
-  readonly code: Extract<ProtocolErrorCode, `approval_${string}`>;
+type RefusalCode = Extract<ProtocolErrorCode, `approval_${string}`>;
 
-  constructor(code: Extract<ProtocolErrorCode, `approval_${string}`>) {
+/** Why an answer was not accepted, mapped onto the protocol's error codes. */
+export class ApprovalRefusal extends Error {
+  readonly code: RefusalCode;
+
+  constructor(code: RefusalCode) {
     super(
       code === "approval_mismatch"
         ? "This Approval no longer matches the call that is waiting."
@@ -101,7 +116,10 @@ function toApproval(row: Row): Approval {
   };
 }
 
-/** Durable Approval records, kept in the Profiles database beside the Profiles they belong to. */
+/**
+ * Durable Approval records, kept in the Profiles database beside the Profiles they belong to. The
+ * record is the source of truth for an answer: a parked call's gate obeys it when it wakes.
+ */
 export function createApprovalStore(db: DatabaseSync, now: () => number = Date.now) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS approvals (
@@ -123,12 +141,6 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
       decided_at TEXT
     );
     CREATE INDEX IF NOT EXISTS approvals_waiting ON approvals (profile_id, thread_id, status);
-    CREATE TABLE IF NOT EXISTS approval_demo_notes (
-      call_key TEXT PRIMARY KEY,
-      profile_id TEXT NOT NULL,
-      text TEXT NOT NULL,
-      created_at TEXT NOT NULL
-    );
   `);
 
   const byId = (id: string) =>
@@ -180,44 +192,33 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
     },
 
     /**
-     * The pending Approval `profileId` may answer, provided `digest` is the one it was shown.
-     * Throws `ApprovalRefusal` otherwise.
+     * Record `profileId`'s answer, once. Only a pending Approval of that Profile, answered with the
+     * digest it was shown, is accepted; the first answer wins atomically and later ones are refused.
      */
-    answerable(profileId: string, id: string, digest: string): AnswerableApproval {
-      const row = byId(id);
+    claim(
+      profileId: string,
+      answer: { approvalId: string; digest: string; decision: ApprovalDecision; note?: string },
+    ): ClaimedAnswer {
+      const row = byId(answer.approvalId);
       if (row?.profile_id !== profileId || row.status !== "pending") {
         throw new ApprovalRefusal("approval_unavailable");
       }
-      if (row.digest !== digest) throw new ApprovalRefusal("approval_mismatch");
-      return { approval: toApproval(row), taskId: row.task_id };
-    },
-
-    /** Record an answer once. Returns the changed Approval, or undefined if it was already answered. */
-    resolve(id: string, decision: ApprovalDecision, note?: string): Approval | undefined {
-      const status: ApprovalStatus = decision === "approve" ? "approved" : "rejected";
+      if (row.digest !== answer.digest) throw new ApprovalRefusal("approval_mismatch");
       const changed = db
         .prepare(
           "UPDATE approvals SET status = ?, note = ?, decided_at = ? WHERE id = ? AND status = 'pending'",
         )
-        .run(status, note ?? null, new Date(now()).toISOString(), id);
-      const row = byId(id);
-      return changed.changes > 0 && row !== undefined ? toApproval(row) : undefined;
-    },
-
-    /** The fake `write` Tool's effect: stored once per call, touching no System of record. */
-    saveDemoNote(profileId: string, callKey: string, text: string): void {
-      db.prepare(
-        "INSERT OR IGNORE INTO approval_demo_notes (call_key, profile_id, text, created_at) VALUES (?, ?, ?, ?)",
-      ).run(callKey, profileId, text, new Date(now()).toISOString());
-    },
-
-    demoNotes(profileId: string): string[] {
-      const rows = db
-        .prepare(
-          "SELECT text FROM approval_demo_notes WHERE profile_id = ? ORDER BY created_at, call_key",
-        )
-        .all(profileId) as unknown as { text: string }[];
-      return rows.map((row) => row.text);
+        .run(
+          answer.decision === "approve" ? "approved" : "rejected",
+          answer.note ?? null,
+          new Date(now()).toISOString(),
+          row.id,
+        );
+      const decided = byId(row.id);
+      if (changed.changes === 0 || decided === undefined) {
+        throw new ApprovalRefusal("approval_unavailable");
+      }
+      return { approval: toApproval(decided), taskId: decided.task_id };
     },
   };
 }

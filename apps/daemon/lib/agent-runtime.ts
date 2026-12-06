@@ -1,7 +1,7 @@
 import {
   DEFAULT_MAIN_AGENT_NAME,
   DEFAULT_MAIN_THREAD_ID,
-  type ApprovalDecision,
+  type ApprovalDecisionMessage,
   type DeltaEvent,
   type ProtocolErrorCode,
   type ThreadMessage,
@@ -34,13 +34,7 @@ export interface ThreadSubscription {
 }
 
 /** A Profile's answer to one of its pending Approvals, as it was shown (`digest`). */
-export interface ApprovalAnswer {
-  requestId: string;
-  approvalId: string;
-  decision: ApprovalDecision;
-  digest: string;
-  note?: string;
-}
+export type ApprovalAnswer = Omit<ApprovalDecisionMessage, "type">;
 
 export interface AgentRuntime {
   getSnapshot(threadId?: string): Promise<ThreadSnapshot>;

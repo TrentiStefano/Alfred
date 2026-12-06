@@ -198,6 +198,9 @@ void main() {
   testWidgets(
     'a waiting Approval shows exactly what will run and is approved once',
     (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
       final _FakeWebSocketChannel channel = await _pumpWaitingThread(tester);
 
       expect(find.text('Waiting for your Approval'), findsOneWidget);

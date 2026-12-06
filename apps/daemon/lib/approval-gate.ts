@@ -1,20 +1,16 @@
-import {
-  ToolTask,
-  defineExtension,
-  defineSignal,
-  hook,
-  type ToolRegistration,
-} from "@earendil-works/pi-durable";
-import { obj, opt, str, type Schema } from "@earendil-works/pi-schema";
-import type { RiskLevel } from "@alfred/plugin-sdk";
+import { ToolTask, defineExtension, defineSignal, hook } from "@earendil-works/pi-durable";
+import { obj } from "@earendil-works/pi-schema";
 import type { Approval, ApprovalRisk } from "@alfred/protocol";
-import type { ApprovalStore, ParkedCall } from "./approvals.ts";
+import { approvalDigest, callKeyOf, type ApprovalStore, type ParkedCall } from "./approvals.ts";
 
-/** Delivered to a parked Tool call's task when its Profile answers the Approval. */
+/**
+ * Wakes a parked Tool call after its Approval was answered. It carries nothing: the gate reads the
+ * answer from the Approval record, which was claimed atomically before the wake.
+ */
 export const ApprovalAnswered = defineSignal({
-  name: "alfred.approval-answer",
+  name: "alfred.approval-answered",
   version: 1,
-  schema: obj({ decision: str(), note: opt(str()) }),
+  schema: obj({}),
 });
 
 /** A Tool whose calls wait for an Approval before they run. */
@@ -29,8 +25,8 @@ export interface ApprovalGateOptions {
   threadId: string;
   agentName: string;
   tools: ReadonlyMap<string, GatedTool>;
-  /** Called when an Approval is created or answered, to update the Thread live. */
-  onChange(approval: Approval): void;
+  /** Called when a call's Approval is created, to show it in the Thread live. */
+  onCreated(approval: Approval): void;
 }
 
 export function notApprovedText(note: string | undefined): string {
@@ -40,18 +36,19 @@ export function notApprovedText(note: string | undefined): string {
 
 /**
  * Parks every call to a gated Tool before it runs, until its Profile answers the Approval. Pi Durable
- * reruns the gate on every wake and after a restart, so it re-reads the same Approval and its answer.
+ * reruns the gate on every wake and after a restart; each rerun finds the same Approval, checks that
+ * the call still matches what was shown, and obeys the recorded answer.
  */
 export function createApprovalGate(options: ApprovalGateOptions) {
   return defineExtension({
     name: "alfred_approvals",
     hooks: [
       hook(ToolTask, {
-        beforeTool: async (call, api, context) => {
+        beforeTool: (call, api) => {
           const tool = options.tools.get(call.name);
           if (tool === undefined) return undefined;
           const parked: ParkedCall = {
-            callKey: `${String(api.taskId)}:${call.id}`,
+            callKey: callKeyOf(options.profileId, api.taskId, call.id),
             taskId: Number(api.taskId),
             profileId: options.profileId,
             agentName: options.agentName,
@@ -62,43 +59,24 @@ export function createApprovalGate(options: ApprovalGateOptions) {
             arguments: call.arguments as ParkedCall["arguments"],
           };
           const { approval, created } = options.store.park(parked);
-          if (created) options.onChange(approval);
-
-          const answer = await api.readSignal(ApprovalAnswered, approval.id, context);
-          if (answer?.kind !== "value") {
-            return { sleep: { signals: [ApprovalAnswered.key(approval.id)] } };
+          if (created) options.onCreated(approval);
+          if (approval.digest !== approvalDigest(parked)) {
+            return {
+              block: "This call changed after it was shown for Approval, so it was not run.",
+            };
           }
-          const decision = answer.value.decision === "approve" ? "approve" : "reject";
-          const resolved = options.store.resolve(approval.id, decision, answer.value.note);
-          if (resolved !== undefined) options.onChange(resolved);
-          return decision === "approve" ? undefined : { block: notApprovedText(answer.value.note) };
+          switch (approval.status) {
+            case "approved":
+              return undefined;
+            case "rejected":
+              return { block: notApprovedText(approval.note) };
+            case "expired":
+              return { block: "The Approval for this call expired, so it was not run." };
+            case "pending":
+              return { sleep: { signals: [ApprovalAnswered.key(approval.id)] } };
+          }
         },
       }),
     ],
   });
-}
-
-/** The fake `write` Tool on the Main Agent, which exercises the Approval loop on fake data. */
-export const SAVE_NOTE_TOOL = {
-  name: "alfred_save_note",
-  label: "Save a note",
-  risk: "write",
-} as const;
-
-export function createSaveNoteTool(store: ApprovalStore, profileId: string) {
-  const saveNote = {
-    name: SAVE_NOTE_TOOL.name,
-    description:
-      "Save a short note for the Profile. This demo Tool touches no System of record and always waits for the Profile's Approval. Risk level: write.",
-    parameters: obj({ text: str({ minLength: 1, maxLength: 500 }) }),
-    risk: SAVE_NOTE_TOOL.risk,
-    replay: "safe" as const,
-    execute: ({ text }, api) => {
-      store.saveDemoNote(profileId, `${String(api.taskId)}:${api.callId}`, text);
-      return Promise.resolve({
-        output: [{ type: "text" as const, text: `Saved the note: ${text}` }],
-      });
-    },
-  } satisfies ToolRegistration<Schema<{ text: string }>> & { risk: RiskLevel };
-  return defineExtension({ name: "alfred_demo_notes", tools: [saveNote] });
 }
