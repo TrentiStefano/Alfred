@@ -67,18 +67,55 @@ Expected: `{"ok":true,"service":"alfred-daemon","protocolVersion":1}`.
 For remote access, serve the daemon and the iPhone PWA over HTTPS. Local
 development can use loopback HTTP.
 
-### Option A — Web client
+### Option A — Web client served by the daemon
+
+Build the web client, then start (or restart) the daemon. When
+`apps/client/build/web/index.html` exists, the daemon serves the app and its
+API from the same address. Set `ALFRED_WEB_ROOT` to serve a build from
+another folder.
 
 ```sh
 cd apps/client
-flutter run -d chrome
+flutter build web
+cd ../..
+pnpm --filter @alfred/daemon start
 ```
 
-Or serve a release build (`flutter build web`) over local HTTP and open:
+Open `http://127.0.0.1:4040/`. The app uses the address it was loaded from, so
+no `?daemonUrl=` is needed.
 
-```
-http://127.0.0.1:<web-port>/?daemonUrl=http%3A%2F%2F127.0.0.1%3A4040
-```
+For quick UI work you can still run `flutter run -d chrome`. That page is not
+served by the daemon, so it connects to `http://127.0.0.1:4040` (or the
+`?daemonUrl=` you pass).
+
+### Option A on iPhone — over your tailnet
+
+The phone must be on your tailnet (Tailscale app connected). Do these once:
+
+1. **Rename the dev PC in Tailscale first.** HTTPS certificates are public, and
+   every machine name you request one for is published in public Certificate
+   Transparency logs, permanently. In the Tailscale admin console, open
+   **Machines**, choose this PC, and rename it to something neutral such as
+   `alfred-dev`. This changes only the Tailscale name, not the Windows name.
+2. In the admin console's **DNS** page, make sure **MagicDNS** is on, then
+   enable **HTTPS Certificates**.
+3. With the daemon running, publish it on your tailnet only (not Funnel):
+
+   ```powershell
+   tailscale serve --bg 4040
+   ```
+
+   `tailscale serve status` shows the address, of the form
+   `https://alfred-dev.<your-tailnet>.ts.net`. `tailscale serve reset` stops it.
+
+On the iPhone (iOS 18.4 or later):
+
+1. Open the `https://…ts.net` address in Safari and sign in.
+2. Tap the Share button, choose **Add to Home Screen**, then tap **Add**.
+3. Open Alfred from its Home Screen icon. It opens as its own app, and
+   **Settings** no longer shows the "Add to Home Screen" steps.
+
+Keep the tailnet address out of commits, issues and screenshots.
 
 ### Option B — Desktop client
 

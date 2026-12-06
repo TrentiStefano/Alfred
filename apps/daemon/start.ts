@@ -19,6 +19,14 @@ const host = process.env.ALFRED_DAEMON_HOST ?? "127.0.0.1";
 const port = Number(process.env.ALFRED_DAEMON_PORT ?? "4040");
 const defaultDataDir = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "data");
 const dataDir = resolve(process.env.ALFRED_DATA_DIR ?? defaultDataDir);
+const defaultWebRoot = resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  "..",
+  "client",
+  "build",
+  "web",
+);
+const webRoot = process.env.ALFRED_WEB_ROOT ?? defaultWebRoot;
 
 if (process.argv[2] === "setup-owner") {
   const profiles = openProfiles(join(dataDir, "profiles.sqlite"));
@@ -87,8 +95,19 @@ async function serve() {
       : createProfileRuntime(sqlitePath, profileId, store),
   );
   if (existsSync(join(dataDir, "main.sqlite"))) await profiles.runtimeFor("owner");
-  const server = await startDaemonServer({ host, port, profiles });
+  const serveWeb = existsSync(join(webRoot, "index.html"));
+  const server = await startDaemonServer({
+    host,
+    port,
+    profiles,
+    ...(serveWeb ? { webRoot } : {}),
+  });
   process.stdout.write(`alfred-daemon listening on http://${host}:${String(server.port)}\n`);
+  process.stdout.write(
+    serveWeb
+      ? `alfred-daemon serving the web app from ${webRoot}\n`
+      : "alfred-daemon is not serving the web app (run `flutter build web` in apps/client or set ALFRED_WEB_ROOT)\n",
+  );
   installSignalShutdown({
     close: () => server.close(),
     onSignal: (signal) => process.stdout.write(`alfred-daemon shutting down on ${signal}\n`),

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:phosphor_icons/phosphor_icons.dart';
 
 import 'daemon_health.dart';
+import 'web_install.dart';
 
 const TextStyle _headingStyle = TextStyle(
   fontSize: 20,
@@ -19,12 +20,16 @@ class HealthCheckScreen extends StatefulWidget {
     this.httpClient,
     this.title = 'Alfred',
     this.toggleTheme,
+    this.installState,
   });
 
   final Uri daemonBaseUri;
   final http.Client? httpClient;
   final String title;
   final VoidCallback? toggleTheme;
+
+  /// How the client runs. Detected from the platform when omitted.
+  final WebInstallState? installState;
 
   @override
   State<HealthCheckScreen> createState() => _HealthCheckScreenState();
@@ -116,11 +121,21 @@ class _HealthCheckScreenState extends State<HealthCheckScreen> {
         ],
       ),
       body: Center(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 420),
-            child: _buildBody(),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                _buildBody(),
+                if ((widget.installState ?? detectWebInstallState()) ==
+                    WebInstallState.browserTab) ...<Widget>[
+                  const SizedBox(height: 32),
+                  const _AddToHomeScreenSteps(),
+                ],
+              ],
+            ),
           ),
         ),
       ),
@@ -173,6 +188,49 @@ class _HealthCheckScreenState extends State<HealthCheckScreen> {
         const SizedBox(height: 16),
         OutlinedButton(onPressed: _handleRetry, child: const Text('Refresh')),
       ],
+    );
+  }
+}
+
+/// iOS allows notifications only for web apps opened from the Home Screen.
+class _AddToHomeScreenSteps extends StatelessWidget {
+  const _AddToHomeScreenSteps();
+
+  @override
+  Widget build(BuildContext context) {
+    final TextTheme text = Theme.of(context).textTheme;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                const Icon(PhosphorIconsLight.deviceMobile, size: 20),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Add Alfred to your Home Screen',
+                    style: text.titleMedium,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'On iPhone, Alfred can send notifications only when it is opened '
+              'from the Home Screen.',
+            ),
+            const SizedBox(height: 12),
+            const Text('1. In Safari, tap the Share button.'),
+            const SizedBox(height: 4),
+            const Text('2. Choose Add to Home Screen, then tap Add.'),
+            const SizedBox(height: 4),
+            const Text('3. Open Alfred from its Home Screen icon.'),
+          ],
+        ),
+      ),
     );
   }
 }

@@ -5,12 +5,15 @@ import { createStubAgentRuntime, type AgentRuntime } from "./agent-runtime.ts";
 import { attachWebSocketServer } from "./ws-server.ts";
 import { profileHttp } from "./profile-http.ts";
 import type { ProfileAccess } from "./profiles.ts";
+import { webAppHandler } from "./web-app.ts";
 
 export interface DaemonServerOptions {
   host?: string;
   port?: number;
   agentRuntime?: AgentRuntime;
   profiles?: ProfileAccess;
+  /** Directory holding the built web client, served from the daemon's own origin. */
+  webRoot?: string;
 }
 
 export interface DaemonServer {
@@ -57,9 +60,21 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   const port = options.port ?? 0;
   const runtime = options.agentRuntime ?? createStubAgentRuntime();
   const auth = options.profiles === undefined ? undefined : profileHttp(options.profiles.store);
+  const webApp = options.webRoot === undefined ? undefined : webAppHandler(options.webRoot);
   const server = createServer((req, res) => {
     const path = (req.url ?? "/").split("?")[0] ?? "/";
-    if (auth === undefined || !path.startsWith("/auth/") || req.method === "OPTIONS") {
+    const method = req.method ?? "GET";
+    if (webApp !== undefined && path !== "/health" && !path.startsWith("/auth/")) {
+      void webApp(method, path, res)
+        .then((served) => {
+          if (!served) handleRequest(req, res);
+        })
+        .catch(() => {
+          if (!res.headersSent) sendJson(res, 500, { error: "request_failed" });
+        });
+      return;
+    }
+    if (auth === undefined || !path.startsWith("/auth/") || method === "OPTIONS") {
       handleRequest(req, res);
       return;
     }

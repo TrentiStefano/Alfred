@@ -28,16 +28,24 @@ Uri? parseValidDaemonUri(String? raw) {
   return parsed;
 }
 
-/// Resolves `?daemonUrl=...` from [pageUri] or falls back to [fallbackUrl].
+/// Resolves the daemon for a web page: `?daemonUrl=...` first, then the page's
+/// own origin when the daemon served it, then [fallbackUrl].
 Uri resolveWebDaemonBaseUri({
   required Uri pageUri,
   required String fallbackUrl,
+  bool servedByDaemon = false,
 }) {
   final Uri? queryOverride = parseValidDaemonUri(
     pageUri.queryParameters['daemonUrl'],
   );
   if (queryOverride != null) {
     return queryOverride;
+  }
+  if (servedByDaemon) {
+    final Uri? origin = parseValidDaemonUri(pageUri.origin);
+    if (origin != null) {
+      return origin;
+    }
   }
   return Uri.parse(fallbackUrl);
 }
