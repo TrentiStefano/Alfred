@@ -1,0 +1,5 @@
+# The daemon runs as a host service beside the Systems of record
+
+On a dedicated machine, the Alfred daemon runs directly on the host as a background service, not inside a container. It is deployed separately from the Systems of record's container stack on the same machine. The daemon starts each Agent's rootless Environment container itself ([ADR 0001](0001-agent-environments.md)). Running the daemon inside a container would require starting containers from inside a container, which is fragile and weakens the rootless isolation that Environments depend on.
+
+Alfred is reachable only over HTTPS on the Owner's tailnet and is never exposed publicly. Web Push still arrives off the tailnet because it is delivered through Apple, but the client has no offline mode. Alfred backs up only its own state to a local folder: daily copies, plus one before every upgrade, because Pi Durable storage only migrates forward. The Owner's host backup copies that folder offsite. The Systems of record's data stays under their own backups. The repo ships only example deployment files that use fake data.
