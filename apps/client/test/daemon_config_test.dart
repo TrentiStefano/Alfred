@@ -44,6 +44,47 @@ void main() {
     },
   );
 
+  test(
+    'resolveWebDaemonBaseUri uses the page origin when served by the daemon',
+    () {
+      expect(
+        resolveWebDaemonBaseUri(
+          pageUri: Uri.parse('https://alfred-dev.example.ts.net/approvals/abc'),
+          fallbackUrl: kDefaultDaemonUrl,
+          servedByDaemon: true,
+        ),
+        Uri.parse('https://alfred-dev.example.ts.net'),
+      );
+      expect(
+        resolveWebDaemonBaseUri(
+          pageUri: Uri.parse('http://127.0.0.1:4040/'),
+          fallbackUrl: 'http://192.0.2.1:9999',
+          servedByDaemon: true,
+        ),
+        Uri.parse('http://127.0.0.1:4040'),
+      );
+      expect(
+        resolveWebDaemonBaseUri(
+          pageUri: Uri.parse(
+            'https://alfred-dev.example.ts.net/?daemonUrl=http%3A%2F%2F127.0.0.1%3A4055',
+          ),
+          fallbackUrl: kDefaultDaemonUrl,
+          servedByDaemon: true,
+        ),
+        Uri.parse('http://127.0.0.1:4055'),
+        reason: 'an explicit ?daemonUrl still wins',
+      );
+      expect(
+        resolveWebDaemonBaseUri(
+          pageUri: Uri.parse('http://localhost:53000/'),
+          fallbackUrl: kDefaultDaemonUrl,
+        ),
+        Uri.parse(kDefaultDaemonUrl),
+        reason: 'a page not served by the daemon keeps the configured default',
+      );
+    },
+  );
+
   test('resolveDaemonBaseUri uses IO env override when valid', () {
     expect(
       resolveDaemonBaseUri(envDaemonUrl: 'http://127.0.0.1:4999'),

@@ -5,12 +5,15 @@ import { createStubAgentRuntime, type AgentRuntime } from "./agent-runtime.ts";
 import { attachWebSocketServer } from "./ws-server.ts";
 import { profileHttp } from "./profile-http.ts";
 import type { ProfileAccess } from "./profiles.ts";
+import { webAppHandler } from "./web-app.ts";
 
 export interface DaemonServerOptions {
   host?: string;
   port?: number;
   agentRuntime?: AgentRuntime;
   profiles?: ProfileAccess;
+  /** Directory holding the built web client, served from the daemon's own origin. */
+  webRoot?: string;
 }
 
 export interface DaemonServer {
@@ -33,22 +36,28 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.end(JSON.stringify(payload));
 }
 
-function handleRequest(req: IncomingMessage, res: ServerResponse): void {
-  const method = req.method ?? "GET";
-  const path = (req.url ?? "/").split("?")[0] ?? "/";
-
+/** Handles the daemon's own routes. Returns false when the request is not one of them. */
+function handleApiRequest(method: string, path: string, res: ServerResponse): boolean {
   if (method === "OPTIONS") {
     res.writeHead(204, CORS_HEADERS);
     res.end();
-    return;
+    return true;
   }
 
   if (method === "GET" && path === "/health") {
     sendJson(res, 200, createHealthResponse());
-    return;
+    return true;
   }
 
+  return false;
+}
+
+function sendNotFound(res: ServerResponse): void {
   sendJson(res, 404, { error: "not_found" });
+}
+
+function sendFailure(res: ServerResponse): void {
+  if (!res.headersSent) sendJson(res, 500, { error: "request_failed" });
 }
 
 /** Start the daemon HTTP and `/ws` WebSocket server. */
@@ -57,17 +66,35 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   const port = options.port ?? 0;
   const runtime = options.agentRuntime ?? createStubAgentRuntime();
   const auth = options.profiles === undefined ? undefined : profileHttp(options.profiles.store);
-  const server = createServer((req, res) => {
+  const webApp = options.webRoot === undefined ? undefined : webAppHandler(options.webRoot);
+  // The API always answers first; the web app only serves what no API route claims.
+  const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+    const method = req.method ?? "GET";
     const path = (req.url ?? "/").split("?")[0] ?? "/";
-    if (auth === undefined || !path.startsWith("/auth/") || req.method === "OPTIONS") {
-      handleRequest(req, res);
+    if (handleApiRequest(method, path, res)) return;
+    if (path.startsWith("/auth/")) {
+      if (auth === undefined) {
+        sendNotFound(res);
+        return;
+      }
+      void auth(req, path, (status, payload) => {
+        sendJson(res, status, payload);
+      }).catch(() => {
+        sendFailure(res);
+      });
       return;
     }
-    void auth(req, path, (status, payload) => {
-      sendJson(res, status, payload);
-    }).catch(() => {
-      if (!res.headersSent) sendJson(res, 500, { error: "request_failed" });
-    });
+    if (webApp === undefined) {
+      sendNotFound(res);
+      return;
+    }
+    void webApp(method, path, res)
+      .then((served) => {
+        if (!served) sendNotFound(res);
+      })
+      .catch(() => {
+        sendFailure(res);
+      });
   });
   const wsServer = attachWebSocketServer(server, runtime, options.profiles);
 
