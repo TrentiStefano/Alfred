@@ -6,7 +6,7 @@ import { attachWebSocketServer } from "./ws-server.ts";
 import { profileHttp } from "./profile-http.ts";
 import type { ProfileAccess } from "./profiles.ts";
 import { webAppHandler } from "./web-app.ts";
-import { pushHttp } from "./push-http.ts";
+import { pushHttp, type PushEndpointPolicy } from "./push-http.ts";
 
 export interface DaemonServerOptions {
   host?: string;
@@ -17,6 +17,8 @@ export interface DaemonServerOptions {
   webRoot?: string;
   /** The VAPID public key devices subscribe with; enables `/auth/push`. */
   pushPublicKey?: () => string;
+  /** Where pushes may go; Apple's push service unless a test allows a local endpoint. */
+  pushEndpoints?: PushEndpointPolicy;
 }
 
 export interface DaemonServer {
@@ -73,7 +75,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   const push =
     options.profiles === undefined || options.pushPublicKey === undefined
       ? undefined
-      : pushHttp(options.profiles.store, options.pushPublicKey);
+      : pushHttp(options.profiles.store, options.pushPublicKey, options.pushEndpoints);
   // The API always answers first; the web app only serves what no API route claims.
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const method = req.method ?? "GET";

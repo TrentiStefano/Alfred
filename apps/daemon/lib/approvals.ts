@@ -198,7 +198,7 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
   );
 
   const listeners = new Map<string, Set<Listener>>();
-  const everyProfile = new Set<(approval: Approval, profileId: string) => void>();
+  const allProfileListeners = new Set<(approval: Approval, profileId: string) => void>();
   const settlers = new Map<ApprovalSource, ApprovalSettler>();
 
   const byId = (id: string) =>
@@ -267,7 +267,7 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
       ...[...(listeners.get(profileId) ?? [])].map((listener) => () => {
         listener(approval);
       }),
-      ...[...everyProfile].map((listener) => () => {
+      ...[...allProfileListeners].map((listener) => () => {
         listener(approval, profileId);
       }),
     ];
@@ -283,8 +283,8 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
   return {
     /** Listen to every Profile's Approval changes, such as to notify devices. Returns `stop`. */
     subscribeAll(listener: (approval: Approval, profileId: string) => void): () => void {
-      everyProfile.add(listener);
-      return () => everyProfile.delete(listener);
+      allProfileListeners.add(listener);
+      return () => allProfileListeners.delete(listener);
     },
 
     /** Listen to every change of `profileId`'s Approvals. Returns the unsubscribe function. */

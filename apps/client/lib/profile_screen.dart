@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'desktop_menu_bar.dart';
 import 'desktop_title_bar.dart';
 import 'profile_client.dart';
+import 'push_bridge.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({
@@ -14,11 +15,15 @@ class ProfileScreen extends StatefulWidget {
     required this.storage,
     required this.threadBuilder,
     this.httpClient,
+    this.pushBridge,
   });
 
   final Uri daemonBaseUri;
   final ProfileSessionStorage storage;
   final http.Client? httpClient;
+
+  /// The device's push API; a departing Profile's subscription is removed.
+  final PushBridge? pushBridge;
   final Widget Function(ProfileSession, VoidCallback, VoidCallback)
   threadBuilder;
 
@@ -127,6 +132,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
         }
       }
       return;
+    }
+    // Remove this device's subscription first: if the phone is off the
+    // tailnet the sign-out below fails, and the next Profile must not keep
+    // receiving the departing Profile's notifications.
+    try {
+      await (widget.pushBridge ?? platformPushBridge()).unsubscribe();
+    } catch (_) {
+      // Nothing was subscribed, or the browser refused; sign-out continues.
     }
     await _run(() async {
       try {

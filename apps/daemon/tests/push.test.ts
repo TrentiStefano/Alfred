@@ -29,12 +29,13 @@ import {
   type DaemonMessage,
 } from "@alfred/protocol";
 import {
+  applePushEndpoints,
   createPiDurableAgentRuntime,
-  loadVapidKeys,
   openProfileRuntimes,
   rotateVapidKeys,
   startApprovalNotifications,
   startDaemonServer,
+  vapidKeySource,
   type DaemonServer,
   type VapidKeys,
 } from "../index.ts";
@@ -140,7 +141,7 @@ describe("iPhone notifications for new Approvals", () => {
     const dir = mkdtempSync(join(tmpdir(), "alfred-push-"));
     dirs.push(dir);
     const keyPath = join(dir, "secrets", "vapid.json");
-    let vapid: VapidKeys = loadVapidKeys(keyPath, "mailto:owner@example.invalid");
+    const vapid: () => VapidKeys = vapidKeySource(keyPath, "mailto:owner@example.invalid");
     const faux = fauxProvider({ tokensPerSecond: 10_000 });
     faux.setResponses([
       fauxAssistantMessage(
@@ -166,7 +167,7 @@ describe("iPhone notifications for new Approvals", () => {
     const stop = startApprovalNotifications({
       approvals: profiles.store.approvals,
       subscriptions: profiles.store.pushSubscriptions,
-      keys: () => vapid,
+      keys: vapid,
       onNotified: (_approval, devices) => notifiedWaiters.shift()?.(devices),
       onSent: (_endpoint, status) => sentWaiters.shift()?.(status),
     });
@@ -174,7 +175,8 @@ describe("iPhone notifications for new Approvals", () => {
       host: "127.0.0.1",
       port: 0,
       profiles,
-      pushPublicKey: () => vapid.publicKey,
+      pushPublicKey: () => vapid().publicKey,
+      pushEndpoints: (endpoint) => endpoint.hostname === "127.0.0.1",
     });
     const push = await startPushService(pushStatus);
     closers.push(
@@ -221,7 +223,7 @@ describe("iPhone notifications for new Approvals", () => {
       await waitFor(ws, (m) => m.type === "delta" && m.event.kind === "approval");
     }
     const rotate = () => {
-      vapid = rotateVapidKeys(keyPath, "mailto:owner@example.invalid");
+      rotateVapidKeys(keyPath, "mailto:owner@example.invalid");
       profiles.store.pushSubscriptions.clear();
     };
     return {
@@ -230,7 +232,7 @@ describe("iPhone notifications for new Approvals", () => {
       call,
       parkApproval,
       rotate,
-      vapid: () => vapid,
+      vapid,
       /** Resolves with how many devices the next new Approval is sent to. */
       nextNotified: () => new Promise<number>((resolve) => notifiedWaiters.push(resolve)),
       /** Resolves with the push service's answer to the next notification. */
@@ -367,12 +369,21 @@ describe("iPhone notifications for new Approvals", () => {
     ).toMatchObject({ enabled: false });
   });
 
+  it("sends only to Apple's push service by default", () => {
+    expect(applePushEndpoints(new URL("https://web.push.apple.com/QOx-device"))).toBe(true);
+    expect(applePushEndpoints(new URL("http://web.push.apple.com/QOx-device"))).toBe(false);
+    expect(applePushEndpoints(new URL("https://push.apple.com.example.com/x"))).toBe(false);
+    expect(applePushEndpoints(new URL("https://127.0.0.1:4040/x"))).toBe(false);
+  });
+
   it("rejects registrations that are not a push subscription for an app origin", async () => {
     const daemon = await startDaemon();
     const token = await daemon.signIn();
     const device = newDevice();
     for (const registration of [
       { endpoint: "ftp://push.example/x", keys: device.keys, appOrigin: APP_ORIGIN },
+      { endpoint: "https://push.example.com/x", keys: device.keys, appOrigin: APP_ORIGIN },
+      { endpoint: daemon.push.url("x"), keys: device.keys, appOrigin: "http://alfred.example.com" },
       {
         endpoint: daemon.push.url("x"),
         keys: { ...device.keys, auth: "short" },

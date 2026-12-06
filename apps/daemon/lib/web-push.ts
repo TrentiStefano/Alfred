@@ -9,8 +9,20 @@ import {
   sign,
   type KeyObject,
 } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname } from "node:path";
+import type { DeclarativePush } from "@alfred/protocol";
+
+/** Apple rejects larger push bodies (413), and one `aes128gcm` record holds 4096 bytes. */
+const MAX_PUSH_BYTES = 4096;
 
 /** A device's Web Push subscription, as `PushSubscription.toJSON()` gives it. */
 export interface PushTarget {
@@ -43,9 +55,13 @@ function rawPublicKey(privateKey: KeyObject): string {
 }
 
 function writeSecret(path: string, keys: StoredKeys): void {
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `${JSON.stringify(keys, null, 2)}\n`, { mode: 0o600 });
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  // Write beside it, then rename, so a crash never leaves a half-written key file.
+  const pending = `${path}.${String(process.pid)}.tmp`;
+  writeFileSync(pending, `${JSON.stringify(keys, null, 2)}\n`, { mode: 0o600 });
+  renameSync(pending, path);
   try {
+    chmodSync(dirname(path), 0o700);
     chmodSync(path, 0o600);
   } catch {
     // Windows has no POSIX modes; the data directory's own permissions apply.
@@ -62,28 +78,53 @@ function generate(path: string): StoredKeys {
   return keys;
 }
 
-/** Load the daemon's VAPID keys from `path`, creating them on first start. */
-export function loadVapidKeys(path: string, subject: string): VapidKeys {
-  const stored = existsSync(path)
-    ? (JSON.parse(readFileSync(path, "utf8")) as StoredKeys)
-    : generate(path);
+function readStored(path: string): StoredKeys {
+  const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+  if (
+    typeof parsed !== "object" ||
+    parsed === null ||
+    typeof (parsed as Partial<StoredKeys>).publicKey !== "string" ||
+    typeof (parsed as Partial<StoredKeys>).privateKeyPem !== "string"
+  ) {
+    throw new Error(`${path} is not a VAPID key file. Rotate the push keys to replace it.`);
+  }
+  return parsed as StoredKeys;
+}
+
+function toKeys(stored: StoredKeys, subject: string): VapidKeys {
   return {
     publicKey: stored.publicKey,
     privateKey: createPrivateKey(stored.privateKeyPem),
     subject,
   };
+}
+
+/** Load the daemon's VAPID keys from `path`, creating them on first start. */
+export function loadVapidKeys(path: string, subject: string): VapidKeys {
+  return toKeys(existsSync(path) ? readStored(path) : generate(path), subject);
 }
 
 /** Replace the daemon's VAPID keys. Every existing subscription stops working. */
 export function rotateVapidKeys(path: string, subject: string): VapidKeys {
-  const stored = generate(path);
-  return {
-    publicKey: stored.publicKey,
-    privateKey: createPrivateKey(stored.privateKeyPem),
-    subject,
-  };
+  return toKeys(generate(path), subject);
 }
 
+/**
+ * The daemon's current VAPID keys, re-read when the key file changes, so `rotate-push-keys` takes
+ * effect in a running daemon without a restart.
+ */
+export function vapidKeySource(path: string, subject: string): () => VapidKeys {
+  let keys = loadVapidKeys(path, subject);
+  let version = statSync(path).mtimeMs;
+  return () => {
+    const current = statSync(path, { throwIfNoEntry: false })?.mtimeMs;
+    if (current !== undefined && current !== version) {
+      keys = loadVapidKeys(path, subject);
+      version = current;
+    }
+    return keys;
+  };
+}
 function hmac(key: Buffer, data: Buffer): Buffer {
   return createHmac("sha256", key).update(data).digest();
 }
@@ -132,7 +173,7 @@ export function vapidAuthorization(keys: VapidKeys, endpoint: string, now = Date
 
 export interface PushMessage {
   /** Declarative Web Push JSON (iOS/iPadOS 18.4+), at most 4 KB once encrypted. */
-  payload: object;
+  payload: DeclarativePush;
   ttlSeconds: number;
   urgency: "very-low" | "low" | "normal" | "high";
   /** Replaces an earlier undelivered message with the same topic. */
@@ -151,7 +192,11 @@ export async function sendPush(
   message: PushMessage,
 ): Promise<number> {
   const body = encryptPushPayload(Buffer.from(JSON.stringify(message.payload)), target);
+  if (body.length > MAX_PUSH_BYTES) {
+    throw new Error(`A push of ${String(body.length)} bytes exceeds the 4 KB limit.`);
+  }
   const response = await fetch(target.endpoint, {
+    signal: AbortSignal.timeout(10_000),
     method: "POST",
     headers: {
       authorization: vapidAuthorization(keys, target.endpoint),

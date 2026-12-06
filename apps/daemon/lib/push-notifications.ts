@@ -1,5 +1,10 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { Approval, PushRegistration } from "@alfred/protocol";
+import {
+  DeclarativePushSchema,
+  type Approval,
+  type DeclarativePush,
+  type PushRegistration,
+} from "@alfred/protocol";
 import type { ApprovalStore } from "./approvals.ts";
 import { sendPush, type PushTarget, type VapidKeys } from "./web-push.ts";
 
@@ -32,41 +37,27 @@ export function createPushSubscriptionStore(
     );
   `);
 
-  function save(token: string, profileId: string, registration: PushRegistration): void {
-    const session = sessionKey(token);
-    // A browser has one subscription per origin: it belongs to whoever registered it last.
-    db.prepare("DELETE FROM push_subscriptions WHERE endpoint = ? OR session = ?").run(
-      registration.endpoint,
-      session,
-    );
-    db.prepare("INSERT INTO push_subscriptions VALUES (?, ?, ?, ?, ?, ?, ?)").run(
-      session,
-      profileId,
-      registration.endpoint,
-      registration.keys.p256dh,
-      registration.keys.auth,
-      registration.appOrigin,
-      new Date(now()).toISOString(),
-    );
-  }
-
   return {
-    /** Turn notifications on for this device's session. */
-    enable(token: string, profileId: string, registration: PushRegistration): void {
-      save(token, profileId, registration);
-    },
-
     /**
-     * Keep a session's subscription current on launch (iOS can rotate it without telling the page).
-     * Only a session that already enabled notifications is updated, so a newly signed-in Profile
-     * never inherits a device it did not opt in on.
+     * Save this device's subscription for its session. A browser has one subscription per origin:
+     * it belongs to whichever session registered it last.
      */
-    refresh(token: string, profileId: string, registration: PushRegistration): boolean {
-      if (!this.enabled(token)) return false;
-      save(token, profileId, registration);
-      return true;
+    save(token: string, profileId: string, registration: PushRegistration): void {
+      const session = sessionKey(token);
+      db.prepare("DELETE FROM push_subscriptions WHERE endpoint = ? OR session = ?").run(
+        registration.endpoint,
+        session,
+      );
+      db.prepare("INSERT INTO push_subscriptions VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+        session,
+        profileId,
+        registration.endpoint,
+        registration.keys.p256dh,
+        registration.keys.auth,
+        registration.appOrigin,
+        new Date(now()).toISOString(),
+      );
     },
-
     enabled(token: string): boolean {
       return (
         db.prepare("SELECT 1 FROM push_subscriptions WHERE session = ?").get(sessionKey(token)) !==
@@ -115,17 +106,18 @@ export type PushSubscriptionStore = ReturnType<typeof createPushSubscriptionStor
  * Tool only: no arguments, amounts or names reach Apple or the lock screen. Tapping it opens the
  * Approval in the app.
  */
-export function approvalNotification(approval: Approval, appOrigin: string): object {
-  return {
+export function approvalNotification(approval: Approval, appOrigin: string): DeclarativePush {
+  const body = `${approval.agentName} wants to: ${approval.toolLabel}`;
+  return DeclarativePushSchema.parse({
     web_push: 8030,
     notification: {
       title: "Alfred needs your Approval",
-      body: `${approval.agentName} wants to: ${approval.toolLabel}`,
+      body: body.length > 240 ? `${body.slice(0, 239)}…` : body,
       navigate: `${appOrigin}/approvals/${encodeURIComponent(approval.id)}`,
       lang: "en",
       dir: "ltr",
     },
-  };
+  });
 }
 
 export interface ApprovalNotifierOptions {

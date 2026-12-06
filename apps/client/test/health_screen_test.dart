@@ -232,6 +232,17 @@ void main() {
       '/auth/push',
     ]);
     expect(fresh.state, NotificationsState.off);
+
+    // iOS dropped this device's subscription: turn it off, don't claim "on".
+    requests.clear();
+    bridge.existing = null;
+    final NotificationsController dropped = controller(enabled: true);
+    await dropped.syncOnLaunch();
+    expect(requests.map((http.Request r) => r.url.path), <String>[
+      '/auth/push',
+      '/auth/push/disable',
+    ]);
+    expect(dropped.state, NotificationsState.off);
   });
 
   testWidgets(

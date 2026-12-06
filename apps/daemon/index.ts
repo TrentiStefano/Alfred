@@ -34,5 +34,12 @@ export {
   type DaemonServer,
   type DaemonServerOptions,
 } from "./lib/http-server.ts";
-export { loadVapidKeys, rotateVapidKeys, type PushTarget, type VapidKeys } from "./lib/web-push.ts";
+export {
+  loadVapidKeys,
+  rotateVapidKeys,
+  vapidKeySource,
+  type PushTarget,
+  type VapidKeys,
+} from "./lib/web-push.ts";
+export { applePushEndpoints, type PushEndpointPolicy } from "./lib/push-http.ts";
 export { startApprovalNotifications } from "./lib/push-notifications.ts";

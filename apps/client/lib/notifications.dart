@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -127,9 +128,15 @@ class NotificationsController extends ChangeNotifier {
       final Map<String, Object?>? subscription = await bridge.current(
         status.publicKey,
       );
-      final bool enabled = subscription != null && status.enabled
-          ? await _post('/auth/push/refresh', subscription)
-          : status.enabled;
+      if (!status.enabled) {
+        _set(_resting(false));
+        return;
+      }
+      // iOS dropped the subscription, or the daemon's keys changed: there is
+      // nothing to deliver to, so say so rather than claim notifications work.
+      final bool enabled = subscription == null
+          ? await _post('/auth/push/disable')
+          : await _post('/auth/push/refresh', subscription);
       _set(_resting(enabled));
     } catch (_) {
       // Off the tailnet the daemon is unreachable; the next launch retries.
@@ -139,7 +146,11 @@ class NotificationsController extends ChangeNotifier {
   /// Call straight from the tap: iOS asks for permission inside subscribe().
   Future<void> enable() async {
     final String? key = _publicKey;
-    if (key == null) return;
+    if (key == null) {
+      _set(_state, error: 'Alfred is still checking notifications. Try again.');
+      unawaited(load());
+      return;
+    }
     try {
       final Map<String, Object?> subscription = await bridge.subscribe(key);
       _set(_resting(await _post('/auth/push/enable', subscription)));

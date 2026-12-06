@@ -5,6 +5,7 @@ import 'agent_appearance.dart';
 import 'alfred_theme.dart';
 import 'profile_client.dart';
 import 'profile_screen.dart';
+import 'push_bridge.dart';
 import 'thread_screen.dart';
 import 'ws_client.dart';
 
@@ -22,6 +23,7 @@ class AlfredApp extends StatefulWidget {
     this.saveAgentAppearance,
     this.profileStorage,
     this.initialApprovalId,
+    this.pushBridge,
   });
 
   final Uri daemonBaseUri;
@@ -35,6 +37,9 @@ class AlfredApp extends StatefulWidget {
 
   /// The Approval a `/approvals/<id>` link opened the app on.
   final String? initialApprovalId;
+
+  /// The device's push API; the platform's when omitted.
+  final PushBridge? pushBridge;
 
   @override
   State<AlfredApp> createState() => _AlfredAppState();
@@ -98,6 +103,7 @@ class _AlfredAppState extends State<AlfredApp> {
               storage: widget.profileStorage!,
               httpClient: widget.httpClient,
               threadBuilder: thread,
+              pushBridge: widget.pushBridge,
             ),
     );
   }

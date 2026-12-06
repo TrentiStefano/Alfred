@@ -120,6 +120,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
     _composerController.removeListener(_onDraftChanged);
     _composerController.dispose();
     _draftRefreshTimer?.cancel();
+    _notifications?.dispose();
     _client.dispose();
     _ownedHttpClient?.close();
     super.dispose();

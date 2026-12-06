@@ -1,35 +1,42 @@
 import type { IncomingMessage } from "node:http";
-import { ProfileSessionTokenSchema, PushRegistrationSchema } from "@alfred/protocol";
+import { PushRegistrationSchema, type PushRegistration } from "@alfred/protocol";
+import { bearerToken, readJson } from "./profile-http.ts";
 import type { ProfileStore } from "./profiles.ts";
 
 type Reply = (status: number, payload: unknown) => void;
 
-async function readJson(req: IncomingMessage, maxBytes = 4096): Promise<unknown> {
-  let size = 0;
-  const chunks: Buffer[] = [];
-  for await (const chunk of req as AsyncIterable<Buffer>) {
-    size += chunk.length;
-    if (size > maxBytes) return undefined;
-    chunks.push(chunk);
-  }
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
-  } catch {
-    return undefined;
-  }
+const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+/**
+ * Where the daemon may send pushes. Apple's push service by default, so a signed-in device can't
+ * make the daemon post to arbitrary hosts; development adds loopback test endpoints.
+ */
+export type PushEndpointPolicy = (endpoint: URL) => boolean;
+
+export const applePushEndpoints: PushEndpointPolicy = (endpoint) =>
+  endpoint.protocol === "https:" && endpoint.hostname.endsWith(".push.apple.com");
+
+/** The app must run over HTTPS on the tailnet, or on loopback during development. */
+function allowedAppOrigin(origin: string): boolean {
+  const url = new URL(origin);
+  return url.protocol === "https:" || LOOPBACK.has(url.hostname);
+}
+
+function acceptable(registration: PushRegistration, endpoints: PushEndpointPolicy): boolean {
+  return endpoints(new URL(registration.endpoint)) && allowedAppOrigin(registration.appOrigin);
 }
 
 /**
  * `/auth/push`: the signed-in device turns notifications on or off, and keeps its subscription
  * current on launch. Everything is scoped to the device's own sign-in session.
  */
-export function pushHttp(store: ProfileStore, publicKey: () => string) {
+export function pushHttp(
+  store: ProfileStore,
+  publicKey: () => string,
+  endpoints: PushEndpointPolicy = applePushEndpoints,
+) {
   return async (req: IncomingMessage, path: string, reply: Reply): Promise<void> => {
-    const parsed = ProfileSessionTokenSchema.safeParse(req.headers.authorization?.slice(7));
-    const token =
-      req.headers.authorization?.startsWith("Bearer ") === true && parsed.success
-        ? parsed.data
-        : "";
+    const token = bearerToken(req);
     const identity = store.identity(token);
     if (identity === undefined) {
       reply(401, { error: "unauthorized" });
@@ -56,14 +63,15 @@ export function pushHttp(store: ProfileStore, publicKey: () => string) {
       return;
     }
     const registration = PushRegistrationSchema.safeParse(await readJson(req));
-    if (!registration.success) {
+    if (!registration.success || !acceptable(registration.data, endpoints)) {
       reply(400, { error: "invalid_push_subscription" });
       return;
     }
     if (path === "/auth/push/enable") {
-      subscriptions.enable(token, identity.id, registration.data);
-    } else {
-      subscriptions.refresh(token, identity.id, registration.data);
+      subscriptions.save(token, identity.id, registration.data);
+    } else if (subscriptions.enabled(token)) {
+      // Only a session that already enabled notifications is refreshed.
+      subscriptions.save(token, identity.id, registration.data);
     }
     reply(200, status());
   };

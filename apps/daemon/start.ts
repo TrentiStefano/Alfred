@@ -5,12 +5,12 @@ import { ProfileCredentialsSchema } from "@alfred/protocol";
 import {
   createPiDurableAgentRuntime,
   installSignalShutdown,
-  loadVapidKeys,
   openProfileRuntimes,
   openProfiles,
   rotateVapidKeys,
   startApprovalNotifications,
   startDaemonServer,
+  vapidKeySource,
 } from "./index.ts";
 import { loadMainAgentDefinition } from "./lib/agent-config.ts";
 
@@ -40,7 +40,7 @@ if (process.argv[2] === "rotate-push-keys") {
     rotateVapidKeys(vapidKeyPath, vapidSubject);
     profiles.pushSubscriptions.clear();
     process.stdout.write(
-      "Push keys rotated. Each device turns notifications on again in Settings the next time it opens Alfred.\n",
+      "Push keys rotated. A running daemon picks them up on its next notification. Each device turns notifications on again in Settings.\n",
     );
   } finally {
     profiles.close();
@@ -115,11 +115,11 @@ async function serve() {
   );
   if (existsSync(join(dataDir, "main.sqlite"))) await profiles.runtimeFor("owner");
   const serveWeb = existsSync(join(webRoot, "index.html"));
-  const vapid = loadVapidKeys(vapidKeyPath, vapidSubject);
+  const vapidKeys = vapidKeySource(vapidKeyPath, vapidSubject);
   const stopNotifications = startApprovalNotifications({
     approvals: profiles.store.approvals,
     subscriptions: profiles.store.pushSubscriptions,
-    keys: () => vapid,
+    keys: vapidKeys,
     onError: (error) => {
       process.stderr.write(
         `alfred-daemon could not send a notification: ${error instanceof Error ? error.message : String(error)}\n`,
@@ -130,7 +130,7 @@ async function serve() {
     host,
     port,
     profiles,
-    pushPublicKey: () => vapid.publicKey,
+    pushPublicKey: () => vapidKeys().publicKey,
     ...(serveWeb ? { webRoot } : {}),
   });
   process.stdout.write(`alfred-daemon listening on http://${host}:${String(server.port)}\n`);
