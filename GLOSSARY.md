@@ -72,7 +72,7 @@ One action a **Connector** or **Module** exposes to an **Agent**, always carryin
 _Avoid_: function, command, capability
 
 **Risk level**:
-The declared consequence of running a Tool: `read` (observes only), `write` (changes data), or `destructive` (changes data in a way that is hard or impossible to undo).
+The consequence Alfred assigns to a Tool call: `read` (observes only), `write` (changes data), or `destructive` (changes data in a way that is hard or impossible to undo). Alfred decides it from the Tool and the call's arguments, never from the System of record alone. When the consequence of a call is uncertain, it gets the Tool's worst case. A Tool nobody has classified is `destructive`. The **Owner** sets each Tool's baseline, and a **Profile** can make it stricter for its own calls. The stricter of the two always applies.
 _Avoid_: permission, scope
 
 **Trigger**:
@@ -86,7 +86,7 @@ A `write` or `destructive` **Tool** call that has been parked until a person wit
 _Avoid_: confirmation, permission request
 
 **Standing Approval**:
-A scoped **Approval** granted in advance so matching **Tool** calls can run automatically. The **Owner** decides where a **Profile** may grant Standing Approval and where a change needs the Owner's explicit Approval.
+A scoped **Approval** granted in advance so matching **Tool** calls can run automatically. The **Owner** decides where a **Profile** may grant Standing Approval and where a change needs the Owner's explicit Approval. It covers one **Tool** for one **Profile**, optionally limited to one **Agent** and to argument conditions, and covers unattended runs only when it says so. It never covers a `destructive` call. It lasts until it is revoked or reaches an optional expiry. Every call it lets through stays attributable to it, even after it is revoked.
 _Avoid_: whitelist, auto-approve, rule
 
 **Briefing**:
