@@ -165,7 +165,10 @@ Approval _answered(ApprovalStatus status, {String? note}) => Approval(
 );
 
 /// Pumps Alfred connected to a fake daemon whose Thread waits for [_pendingNote].
-Future<_FakeWebSocketChannel> _pumpWaitingThread(WidgetTester tester) async {
+Future<_FakeWebSocketChannel> _pumpWaitingThread(
+  WidgetTester tester, {
+  String? initialApprovalId,
+}) async {
   late _FakeWebSocketChannel channel;
   int requests = 0;
   await tester.pumpWidget(
@@ -173,6 +176,7 @@ Future<_FakeWebSocketChannel> _pumpWaitingThread(WidgetTester tester) async {
       daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
       webSocketChannelFactory: (Uri _) => channel = _FakeWebSocketChannel(),
       requestIdGenerator: () => 'req-apv-${++requests}',
+      initialApprovalId: initialApprovalId,
     ),
   );
   await tester.pump();
@@ -194,7 +198,114 @@ Future<_FakeWebSocketChannel> _pumpWaitingThread(WidgetTester tester) async {
   return channel;
 }
 
+void _setViewport(WidgetTester tester, Size size) {
+  tester.view.physicalSize = size;
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+}
+
+Future<void> _answeredElsewhere(
+  WidgetTester tester,
+  _FakeWebSocketChannel channel,
+) async {
+  channel.sendFromServer(
+    DaemonDeltaMessage(
+      protocolVersion: 1,
+      threadId: kDefaultMainThreadId,
+      seq: 1,
+      event: DeltaApprovalEvent(approval: _answered(ApprovalStatus.approved)),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
 void main() {
+  testWidgets(
+    'the desktop sidebar opens the Approvals inbox with a live count',
+    (WidgetTester tester) async {
+      _setViewport(tester, const Size(1280, 800));
+      final _FakeWebSocketChannel channel = await _pumpWaitingThread(tester);
+
+      expect(find.text('Approvals (1)'), findsOneWidget);
+      await tester.tap(find.text('Approvals (1)'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Approvals inbox'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey<String>('approvals-inbox')),
+          matching: find.text('Waiting for your Approval'),
+        ),
+        findsOneWidget,
+      );
+
+      await _answeredElsewhere(tester, channel);
+      expect(
+        find.text('Nothing is waiting for your Approval.'),
+        findsOneWidget,
+      );
+      expect(find.text('Approvals'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'on iPhone the Approvals badge opens the inbox and answers from it',
+    (WidgetTester tester) async {
+      _setViewport(tester, const Size(390, 844));
+      final _FakeWebSocketChannel channel = await _pumpWaitingThread(tester);
+
+      expect(
+        find.descendant(
+          of: find.byTooltip('Approvals: 1 waiting'),
+          matching: find.text('1'),
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.byTooltip('Approvals: 1 waiting'));
+      await tester.pumpAndSettle();
+      expect(find.text('Approvals inbox'), findsOneWidget);
+
+      await tester.tap(find.widgetWithText(FilledButton, 'Approve'));
+      await tester.pump();
+      final ClientApprovalDecisionMessage answer =
+          await channel.nextClientMessage() as ClientApprovalDecisionMessage;
+      expect(answer.approvalId, 'apv-001');
+      expect(answer.decision, ApprovalDecision.approve);
+
+      await _answeredElsewhere(tester, channel);
+      expect(
+        find.text('Nothing is waiting for your Approval.'),
+        findsOneWidget,
+      );
+      expect(find.byTooltip('Approvals: 1 waiting'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'a deep link opens that Approval, or says it is no longer waiting',
+    (WidgetTester tester) async {
+      _setViewport(tester, const Size(390, 844));
+      final _FakeWebSocketChannel channel = await _pumpWaitingThread(
+        tester,
+        initialApprovalId: 'apv-001',
+      );
+
+      expect(find.text('Approval'), findsOneWidget);
+      expect(find.textContaining('Buy stamps'), findsOneWidget);
+
+      await _answeredElsewhere(tester, channel);
+      expect(
+        find.text(
+          'This Approval was already answered or is no longer waiting.',
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Show all Approvals'));
+      await tester.pumpAndSettle();
+      expect(find.text('Approvals inbox'), findsOneWidget);
+    },
+  );
+
   testWidgets(
     'a waiting Approval shows exactly what will run and is approved once',
     (WidgetTester tester) async {

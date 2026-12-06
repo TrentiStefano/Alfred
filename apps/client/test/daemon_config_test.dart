@@ -85,6 +85,28 @@ void main() {
     },
   );
 
+  test('approvalIdFromLink reads only /approvals/<id> links', () {
+    expect(
+      approvalIdFromLink(
+        Uri.parse('https://alfred-dev.example.ts.net/approvals/apv-1a2b'),
+      ),
+      'apv-1a2b',
+    );
+    expect(
+      approvalIdFromLink(Uri.parse('http://127.0.0.1:4040/approvals/apv-9/')),
+      'apv-9',
+    );
+    expect(approvalIdFromLink(Uri.parse('http://127.0.0.1:4040/')), isNull);
+    expect(
+      approvalIdFromLink(Uri.parse('http://127.0.0.1:4040/approvals/')),
+      isNull,
+    );
+    expect(
+      approvalIdFromLink(Uri.parse('http://127.0.0.1:4040/approvals/a/b')),
+      isNull,
+    );
+  });
+
   test('resolveDaemonBaseUri uses IO env override when valid', () {
     expect(
       resolveDaemonBaseUri(envDaemonUrl: 'http://127.0.0.1:4999'),

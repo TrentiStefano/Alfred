@@ -7,6 +7,7 @@ import 'package:phosphor_icons/phosphor_icons.dart';
 import 'agent_appearance.dart';
 import 'agent_editor.dart';
 import 'approval_card.dart';
+import 'approvals_screen.dart';
 import 'desktop_menu_bar.dart';
 import 'desktop_shell.dart';
 import 'health_screen.dart';
@@ -30,6 +31,7 @@ class ThreadScreen extends StatefulWidget {
     this.sessionToken,
     this.onSessionExpired,
     this.onProfile,
+    this.initialApprovalId,
   });
 
   final Uri daemonBaseUri;
@@ -44,6 +46,9 @@ class ThreadScreen extends StatefulWidget {
   final VoidCallback? onSessionExpired;
   final VoidCallback? onProfile;
 
+  /// Opens the Approvals inbox on this Approval, from a `/approvals/<id>` link.
+  final String? initialApprovalId;
+
   @override
   State<ThreadScreen> createState() => _ThreadScreenState();
 }
@@ -57,6 +62,9 @@ class _ThreadScreenState extends State<ThreadScreen> {
   bool _showDetails = false;
   bool _showShoppingList = false;
   bool _shoppingListPinned = false;
+  // A notification's deep link opens the Approvals inbox on that Approval.
+  late bool _showApprovals = widget.initialApprovalId != null;
+  late String? _approvalsFocus = widget.initialApprovalId;
   AgentAppearance? _savedAppearance;
   bool _appearanceLoaded = false;
   int _appearanceRequest = 0;
@@ -285,7 +293,12 @@ class _ThreadScreenState extends State<ThreadScreen> {
                       Expanded(
                         child: Text(agentName, overflow: TextOverflow.ellipsis),
                       ),
-                      _StatusChip(status: status),
+                      Flexible(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: _StatusChip(status: status),
+                        ),
+                      ),
                     ],
                   ),
             leading: !wide && widget.onProfile != null
@@ -296,6 +309,8 @@ class _ThreadScreenState extends State<ThreadScreen> {
                   )
                 : null,
             actions: <Widget>[
+              if (!wide && _client.pendingApprovals.isNotEmpty)
+                _approvalsButton(),
               if (widget.sessionToken != null)
                 IconButton(
                   tooltip: 'Shopping List',
@@ -391,10 +406,21 @@ class _ThreadScreenState extends State<ThreadScreen> {
                     setState(() => _shoppingListPinned = pinned),
               )
             : null;
+        final Widget? approvalsPage = _showApprovals
+            ? ApprovalsScreen(
+                client: _client,
+                focusId: _approvalsFocus,
+                onBack: () => setState(() {
+                  _showApprovals = false;
+                  _approvalsFocus = null;
+                }),
+                onShowAll: () => setState(() => _approvalsFocus = null),
+              )
+            : null;
         if (!wide && menuPlatform == null) {
-          return shoppingListPage ?? threadView;
+          return approvalsPage ?? shoppingListPage ?? threadView;
         }
-        final Widget mainView = shoppingListPage ?? threadView;
+        final Widget mainView = approvalsPage ?? shoppingListPage ?? threadView;
         return DesktopShell(
           agent: agent,
           onEditAgent: () => _editAgent(agent),
@@ -405,6 +431,8 @@ class _ThreadScreenState extends State<ThreadScreen> {
           toggleTheme: widget.toggleTheme,
           onProfile: widget.onProfile,
           onShoppingList: () => setState(() => _showShoppingList = true),
+          onApprovals: _openApprovals,
+          approvalsCount: _client.pendingApprovals.length,
           shoppingListPinned:
               widget.sessionToken != null && _shoppingListPinned,
           thread: mainView,
@@ -462,6 +490,27 @@ class _ThreadScreenState extends State<ThreadScreen> {
         final ThreadMessage message = messages[index];
         return _MessageBubble(message: message, agentName: agentName);
       },
+    );
+  }
+
+  void _openApprovals() {
+    setState(() {
+      _showApprovals = true;
+      _approvalsFocus = null;
+    });
+  }
+
+  /// The phone's way into the Approvals inbox while any wait, badged with how
+  /// many. The phone app bar has no room for it otherwise.
+  Widget _approvalsButton() {
+    final int count = _client.pendingApprovals.length;
+    return IconButton(
+      tooltip: 'Approvals: $count waiting',
+      icon: Badge(
+        label: Text('$count'),
+        child: const Icon(PhosphorIconsLight.handPalm),
+      ),
+      onPressed: _openApprovals,
     );
   }
 

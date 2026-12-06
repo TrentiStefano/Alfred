@@ -50,6 +50,12 @@ Uri resolveWebDaemonBaseUri({
   return Uri.parse(fallbackUrl);
 }
 
+final RegExp _approvalLink = RegExp(r'^/approvals/([A-Za-z0-9_-]{1,128})/?$');
+
+/// The Approval a `/approvals/<id>` link points at, such as a notification's.
+String? approvalIdFromLink(Uri page) =>
+    _approvalLink.firstMatch(page.path)?.group(1);
+
 /// Resolves the daemon base URI from runtime overrides or compile-time defaults.
 Uri resolveDaemonBaseUri({Uri? webPageUri, String? envDaemonUrl}) {
   return platform.resolvePlatformDaemonBaseUri(

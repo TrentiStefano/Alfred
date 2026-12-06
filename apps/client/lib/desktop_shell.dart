@@ -21,6 +21,8 @@ class DesktopShell extends StatefulWidget {
     this.onProfile,
     this.onShoppingList,
     this.shoppingListPinned = false,
+    this.onApprovals,
+    this.approvalsCount = 0,
   });
 
   final AgentAppearance agent;
@@ -35,6 +37,10 @@ class DesktopShell extends StatefulWidget {
   final VoidCallback? onProfile;
   final VoidCallback? onShoppingList;
   final bool shoppingListPinned;
+
+  /// Opens the Approvals inbox; its entry shows [approvalsCount] while any wait.
+  final VoidCallback? onApprovals;
+  final int approvalsCount;
 
   @override
   State<DesktopShell> createState() => _DesktopShellState();
@@ -156,6 +162,23 @@ class _DesktopShellState extends State<DesktopShell> {
                             selected: _settingsSelected,
                             onPressed: () => _selectSettings(true),
                           ),
+                          if (widget.onApprovals
+                              case final VoidCallback onApprovals)
+                            _NavigationButton(
+                              label: widget.approvalsCount == 0
+                                  ? 'Approvals'
+                                  : 'Approvals (${widget.approvalsCount})',
+                              icon: const Icon(
+                                PhosphorIconsLight.handPalm,
+                                size: 20,
+                              ),
+                              collapsed: _collapsed,
+                              selected: false,
+                              onPressed: () {
+                                _selectSettings(false);
+                                onApprovals();
+                              },
+                            ),
                           if (widget.onProfile
                               case final VoidCallback onProfile)
                             _NavigationButton(

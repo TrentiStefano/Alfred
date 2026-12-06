@@ -19,6 +19,7 @@ void main() {
     AlfredApp(
       daemonBaseUri: resolveDaemonBaseUri(),
       profileStorage: const SecureProfileSessionStorage(),
+      initialApprovalId: kIsWeb ? approvalIdFromLink(Uri.base) : null,
     ),
   );
 }

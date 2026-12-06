@@ -1,6 +1,6 @@
 import { ToolTask, defineExtension, defineSignal, hook } from "@earendil-works/pi-durable";
 import { obj } from "@earendil-works/pi-schema";
-import type { Approval, ApprovalRisk } from "@alfred/protocol";
+import type { ApprovalRisk } from "@alfred/protocol";
 import { approvalDigest, callKeyOf, type ApprovalStore, type ParkedCall } from "./approvals.ts";
 
 /**
@@ -25,8 +25,6 @@ export interface ApprovalGateOptions {
   threadId: string;
   agentName: string;
   tools: ReadonlyMap<string, GatedTool>;
-  /** Called when a call's Approval is created, to show it in the Thread live. */
-  onCreated(approval: Approval): void;
 }
 
 export function notApprovedText(note: string | undefined): string {
@@ -58,8 +56,7 @@ export function createApprovalGate(options: ApprovalGateOptions) {
             risk: tool.risk,
             arguments: call.arguments as ParkedCall["arguments"],
           };
-          const { approval, created } = options.store.park(parked);
-          if (created) options.onCreated(approval);
+          const approval = options.store.park(parked);
           if (approval.digest !== approvalDigest(parked)) {
             return {
               block: "This call changed after it was shown for Approval, so it was not run.",

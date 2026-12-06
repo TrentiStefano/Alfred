@@ -21,6 +21,7 @@ class AlfredApp extends StatefulWidget {
     this.maxReconnectAttempts = 5,
     this.saveAgentAppearance,
     this.profileStorage,
+    this.initialApprovalId,
   });
 
   final Uri daemonBaseUri;
@@ -32,12 +33,31 @@ class AlfredApp extends StatefulWidget {
   final SaveAgentAppearance? saveAgentAppearance;
   final ProfileSessionStorage? profileStorage;
 
+  /// The Approval a `/approvals/<id>` link opened the app on.
+  final String? initialApprovalId;
+
   @override
   State<AlfredApp> createState() => _AlfredAppState();
 }
 
 class _AlfredAppState extends State<AlfredApp> {
   ThemeMode _themeMode = ThemeMode.light;
+
+  /// The session a `/approvals/<id>` link opened on; a Profile that signs in
+  /// after a switch must not land on another Profile's Approval.
+  Object? _deepLinkSession;
+  bool _deepLinkBound = false;
+
+  String? _approvalLinkFor(ProfileSession? session) {
+    if (widget.initialApprovalId == null) return null;
+    if (!_deepLinkBound) {
+      _deepLinkBound = true;
+      _deepLinkSession = session;
+    }
+    return identical(_deepLinkSession, session)
+        ? widget.initialApprovalId
+        : null;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -62,6 +82,7 @@ class _AlfredAppState extends State<AlfredApp> {
       sessionToken: session?.token,
       onProfile: profile,
       onSessionExpired: expired,
+      initialApprovalId: _approvalLinkFor(session),
     );
     return MaterialApp(
       title: 'Alfred',

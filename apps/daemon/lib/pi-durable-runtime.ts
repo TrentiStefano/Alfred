@@ -18,7 +18,6 @@ import {
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import {
   DEFAULT_MAIN_THREAD_ID,
-  type Approval,
   type DeltaEvent,
   type ThreadMessage,
   type ThreadSnapshot,
@@ -303,8 +302,6 @@ export async function createPiDurableAgentRuntime(
   if (searxng !== undefined) {
     registry.install(searxng.extension);
   }
-  // Approval deltas can arrive before the Thread watch starts; they are queued until `emitDelta` exists.
-  let emitApproval: (approval: Approval) => void = () => undefined;
   if (options.approvals !== undefined) {
     const { store, notes, profileId } = options.approvals;
     registry.install(createSaveNoteTool(notes, profileId));
@@ -317,9 +314,6 @@ export async function createPiDurableAgentRuntime(
         tools: new Map([
           [SAVE_NOTE_TOOL.name, { label: SAVE_NOTE_TOOL.label, risk: SAVE_NOTE_TOOL.risk }],
         ]),
-        onCreated: (approval) => {
-          emitApproval(approval);
-        },
       }),
     );
   }
@@ -404,9 +398,13 @@ export async function createPiDurableAgentRuntime(
       listener(payload);
     }
   }
-  emitApproval = (approval) => {
-    emitDelta({ kind: "approval", approval });
-  };
+  // Every device of this Profile sees each Approval change, from any Thread or Module, live.
+  const unsubscribeApprovals = options.approvals?.store.subscribe(
+    options.approvals.profileId,
+    (approval) => {
+      emitDelta({ kind: "approval", approval });
+    },
+  );
 
   function processViewChange(
     entries: readonly EntryRecord[],
@@ -612,7 +610,7 @@ export async function createPiDurableAgentRuntime(
       messages: mapEntriesToMessages(cachedEntries, cachedLive, modelsInitError),
       ...(options.approvals !== undefined
         ? {
-            approvals: options.approvals.store.waiting(options.approvals.profileId, mainThreadId),
+            approvals: options.approvals.store.waiting(options.approvals.profileId),
           }
         : {}),
     };
@@ -714,7 +712,7 @@ export async function createPiDurableAgentRuntime(
         }
         throw error;
       }
-      emitApproval(claimed.approval);
+      if (claimed.source !== "tool_call") return;
       // `closed` or `not_found` means nothing is parked any more; the recorded answer still stands.
       await harness.signal(
         claimed.taskId as TaskId,
@@ -727,6 +725,7 @@ export async function createPiDurableAgentRuntime(
 
     close(): Promise<void> {
       closePromise ??= (async () => {
+        unsubscribeApprovals?.();
         await watch.stop();
         listeners.clear();
         await harness.close(BACKGROUND_CONTEXT);
