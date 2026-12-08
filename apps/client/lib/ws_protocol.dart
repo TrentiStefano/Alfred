@@ -67,7 +67,8 @@ enum ProtocolErrorCode {
   approvalUnavailable('approval_unavailable'),
   approvalMismatch('approval_mismatch'),
   approvalPasswordRequired('approval_password_required'),
-  approvalPasswordRejected('approval_password_rejected');
+  approvalPasswordRejected('approval_password_rejected'),
+  approvalStandingUnavailable('approval_standing_unavailable');
 
   const ProtocolErrorCode(this.wireValue);
   final String wireValue;
@@ -239,6 +240,7 @@ final class ClientApprovalDecisionMessage extends ClientMessage {
     required this.digest,
     this.note,
     this.password,
+    this.allowFromNowOn,
   });
 
   final String requestId;
@@ -249,6 +251,10 @@ final class ClientApprovalDecisionMessage extends ClientMessage {
 
   /// The answering Profile's password, needed to approve a destructive call.
   final String? password;
+
+  /// Whether approving also grants the Profile's Standing Approval for the
+  /// Tool, in the same step.
+  final bool? allowFromNowOn;
 
   static ClientApprovalDecisionMessage fromJsonObject(Object? decoded) {
     final Map<String, Object?> map = _expectStrictObject(
@@ -261,6 +267,7 @@ final class ClientApprovalDecisionMessage extends ClientMessage {
         'digest',
         'note',
         'password',
+        'allowFromNowOn',
       },
       context: 'approval_decision',
     );
@@ -281,6 +288,13 @@ final class ClientApprovalDecisionMessage extends ClientMessage {
         map['password'],
         'approval_decision.password',
       ),
+      allowFromNowOn: switch (map['allowFromNowOn']) {
+        null => null,
+        final bool value => value,
+        final Object? other => throw FormatException(
+          'Invalid approval_decision.allowFromNowOn: $other',
+        ),
+      },
     );
   }
 
@@ -294,6 +308,7 @@ final class ClientApprovalDecisionMessage extends ClientMessage {
       'digest': digest,
       if (note != null) 'note': note,
       if (password != null) 'password': password,
+      if (allowFromNowOn != null) 'allowFromNowOn': allowFromNowOn,
     };
   }
 }
@@ -897,6 +912,7 @@ sealed class DaemonMessage {
       'delta' => DaemonDeltaMessage.fromJsonObject(map),
       'ack' => DaemonAckMessage.fromJsonObject(map),
       'error' => DaemonErrorMessage.fromJsonObject(map),
+      'rules_changed' => DaemonRulesChangedMessage.fromJsonObject(map),
       _ => throw FormatException('Unknown daemon message type: $type'),
     };
   }
@@ -1108,6 +1124,139 @@ final class DaemonErrorMessage extends DaemonMessage {
         'expectedProtocolVersion': expectedProtocolVersion,
       if (threadId != null) 'threadId': threadId,
       if (requestId != null) 'requestId': requestId,
+    };
+  }
+}
+
+/// A Tool call's consequence, as the daemon names it, least strict first.
+const List<String> kRiskLevels = <String>['read', 'write', 'destructive'];
+
+/// The kinds of Approval rule a change can touch.
+const Set<String> kRuleKinds = <String>{
+  'risk_level',
+  'owner_explicit',
+  'standing_allowed',
+  'standing_approval',
+  'profile_risk_level',
+  'shopping_list_automatic',
+};
+
+/// One entry of the daemon's append-only Approval rule-change history.
+class RuleChange {
+  const RuleChange({
+    required this.id,
+    required this.at,
+    required this.actor,
+    required this.tool,
+    required this.kind,
+    required this.profile,
+    required this.from,
+    required this.to,
+  });
+
+  final int id;
+  final String at;
+
+  /// The username of the Profile who made the change, or null when Alfred made it.
+  final String? actor;
+  final String tool;
+  final String kind;
+
+  /// The username of the Profile the rule applies to, or null for every Profile.
+  final String? profile;
+
+  /// A Risk level, a switch, or null for the default.
+  final Object? from;
+  final Object? to;
+
+  static RuleChange fromJsonObject(Object? decoded) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{
+        'id',
+        'at',
+        'actor',
+        'tool',
+        'kind',
+        'profile',
+        'from',
+        'to',
+      },
+      context: 'change',
+    );
+    for (final String key in <String>['actor', 'profile', 'from', 'to']) {
+      if (!map.containsKey(key)) {
+        throw FormatException('change.$key is required.');
+      }
+    }
+    final String kind = _expectNonEmptyString(map['kind'], 'change.kind');
+    if (!kRuleKinds.contains(kind)) {
+      throw FormatException('change.kind is not a rule kind: $kind');
+    }
+    return RuleChange(
+      id: _expectPositiveInt(map['id'], 'change.id'),
+      at: _expectTimestamp(map['at'], 'change.at'),
+      actor: _expectOptionalNonEmptyString(map['actor'], 'change.actor'),
+      tool: _expectNonEmptyString(map['tool'], 'change.tool'),
+      kind: kind,
+      profile: _expectOptionalNonEmptyString(map['profile'], 'change.profile'),
+      from: _expectRuleValue(map['from'], 'change.from'),
+      to: _expectRuleValue(map['to'], 'change.to'),
+    );
+  }
+
+  Map<String, Object?> toJson() {
+    return <String, Object?>{
+      'id': id,
+      'at': at,
+      'actor': actor,
+      'tool': tool,
+      'kind': kind,
+      'profile': profile,
+      'from': from,
+      'to': to,
+    };
+  }
+}
+
+Object? _expectRuleValue(Object? value, String field) {
+  if (value == null || value is bool) return value;
+  if (value is String && kRiskLevels.contains(value)) return value;
+  throw FormatException('$field must be a Risk level, a boolean or null.');
+}
+
+/// An Approval rule changed; the client reads the rules again.
+final class DaemonRulesChangedMessage extends DaemonMessage {
+  const DaemonRulesChangedMessage({
+    required this.protocolVersion,
+    required this.change,
+  });
+
+  final int protocolVersion;
+  final RuleChange change;
+
+  static DaemonRulesChangedMessage fromJsonObject(Object? decoded) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{'type', 'protocolVersion', 'change'},
+      context: 'rules_changed',
+    );
+    _expectLiteral(map['type'], 'rules_changed', 'rules_changed.type');
+    return DaemonRulesChangedMessage(
+      protocolVersion: _expectPositiveInt(
+        map['protocolVersion'],
+        'rules_changed.protocolVersion',
+      ),
+      change: RuleChange.fromJsonObject(map['change']),
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() {
+    return <String, Object?>{
+      'type': 'rules_changed',
+      'protocolVersion': protocolVersion,
+      'change': change.toJson(),
     };
   }
 }

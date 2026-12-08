@@ -187,4 +187,69 @@ void main() {
       expect(find.text('Tea'), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'a destructive batch is sent to the Approvals inbox to approve with a password',
+    (WidgetTester tester) async {
+      final List<String> decisions = <String>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: GlobalMaterialLocalizations.delegates,
+          supportedLocales: const <Locale>[Locale('en', 'US')],
+          home: ShoppingListScreen(
+            baseUri: Uri.parse('https://alfred.example'),
+            token: 'token',
+            onBack: () {},
+            httpClient: MockClient((http.Request request) async {
+              if (request.url.path == '/auth/shopping-list/operations') {
+                return http.Response(
+                  jsonEncode(<String, Object?>{
+                    'operations': <Object?>[
+                      <String, Object?>{
+                        'id': 'operation-1',
+                        'status': 'pending',
+                        'createdAt': '2026-12-01T09:30:00.000Z',
+                        'listId': 'shared',
+                        'items': <Object?>['Salt'],
+                      },
+                    ],
+                  }),
+                  200,
+                );
+              }
+              if (request.url.path.startsWith(
+                '/auth/shopping-list/operations/',
+              )) {
+                decisions.add(request.body);
+                return http.Response(
+                  '{"resolved":false,"error":"approval_password_required"}',
+                  409,
+                );
+              }
+              return http.Response(
+                jsonEncode(<String, Object?>{
+                  'enabled': true,
+                  'access': 'edit',
+                  'pinned': false,
+                  'items': <Object?>[],
+                }),
+                200,
+              );
+            }),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Shopping List Approvals'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Approve'));
+      await tester.pumpAndSettle();
+
+      expect(decisions, hasLength(1));
+      expect(
+        find.textContaining('Approve it in the Approvals inbox'),
+        findsOneWidget,
+      );
+    },
+  );
 }

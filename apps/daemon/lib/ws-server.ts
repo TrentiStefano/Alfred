@@ -7,15 +7,18 @@ import {
   createAckMessage,
   createDeltaMessage,
   createErrorMessage,
+  createRulesChangedMessage,
   createSnapshotMessage,
   isSupportedProtocolVersion,
   parseClientMessage,
   type ApprovalDecisionMessage,
   type ClientMessage,
   type DaemonMessage,
+  type RuleChange,
 } from "@alfred/protocol";
 import { AgentRuntimeError, type AgentRuntime, type ThreadDeltaEvent } from "./agent-runtime.ts";
 import { answerApproval as answerProfileApproval } from "./approval-answers.ts";
+import { OWNER_ID } from "./approval-rules.ts";
 import { ApprovalRefusal } from "./approvals.ts";
 import type { ProfileAccess } from "./profiles.ts";
 
@@ -30,6 +33,8 @@ interface ConnectionState {
   sessionToken: string;
   /** The signed-in Profile, once the handshake authenticated it. */
   profileId: string | undefined;
+  /** Whether the Thread snapshot went out, so later messages may follow it. */
+  live: boolean;
 }
 
 function rawDataToUtf8(data: RawData): string {
@@ -83,6 +88,18 @@ export function attachWebSocketServer(
           }
         }, 1000);
   checkSessions?.unref();
+
+  /** A rule change reaches the Owner and every Profile it applies to; a rule for every Profile reaches all. */
+  function sendRuleChange(change: RuleChange, profileId: string | null): void {
+    for (const conn of connections) {
+      if (!conn.live || conn.profileId === undefined) continue;
+      if (profileId !== null && conn.profileId !== profileId && conn.profileId !== OWNER_ID)
+        continue;
+      if (!authorized(conn)) continue;
+      sendMessage(conn.socket, createRulesChangedMessage({ change }));
+    }
+  }
+  const stopRuleChanges = profiles?.store.approvals.subscribeRules(sendRuleChange);
 
   function sendDelta(conn: ConnectionState, delta: ThreadDeltaEvent): void {
     if (!authorized(conn)) return;
@@ -226,6 +243,7 @@ export function attachWebSocketServer(
         }
       }
       bufferedDuringSubscribe.length = 0;
+      conn.live = true;
       return;
     }
 
@@ -303,6 +321,7 @@ export function attachWebSocketServer(
       runtime,
       sessionToken: "",
       profileId: undefined,
+      live: false,
     };
     connections.add(conn);
 
@@ -337,6 +356,7 @@ export function attachWebSocketServer(
   return {
     close: async () => {
       clearInterval(checkSessions);
+      stopRuleChanges?.();
       for (const client of wss.clients) {
         if (client.readyState === WebSocket.OPEN || client.readyState === WebSocket.CONNECTING) {
           client.close(1001, "server_shutdown");

@@ -321,6 +321,53 @@ async function runViewportScenario(
     process.stdout.write(
       `  ✔ [${profile.name}] Agent asked, approved in the Approvals inbox, Tool ran\n`,
     );
+
+    // 6. The Owner allows Standing Approval for saving notes and grants its own on the
+    // Permissions page; the Agent's next save runs without an Approval.
+    if (profile.name === "desktop") {
+      await page.getByRole("button", { name: "Settings", exact: true }).first().click();
+    } else {
+      await page.getByRole("button", { name: "Daemon health" }).click();
+    }
+    await page.getByRole("button", { name: /^Permissions/ }).click();
+    const allowSwitch = page.getByRole("switch", {
+      name: "Profiles may grant Standing Approval for Save a note",
+    });
+    await allowSwitch.click({ timeout: 15_000 });
+    await page
+      .getByRole("switch", {
+        name: "Profiles may grant Standing Approval for Save a note",
+        checked: true,
+      })
+      .waitFor({ timeout: 10_000 });
+    await page.getByRole("switch", { name: "Your Standing Approval for Save a note" }).click();
+    await page
+      .getByRole("switch", { name: "Your Standing Approval for Save a note", checked: true })
+      .waitFor({ timeout: 10_000 });
+    process.stdout.write(
+      `  · [${profile.name}] Standing Approval granted on the Permissions page\n`,
+    );
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    if (profile.name === "desktop") {
+      await page.getByRole("button", { name: "Alfred", exact: true }).click();
+    }
+    await submitPromptInUi(page, "[save-note] Buy stamps again");
+    const savedTwice = page.getByText(
+      "Alfred (complete): Tool result: Saved the note: Buy stamps",
+      {
+        exact: true,
+      },
+    );
+    await savedTwice.nth(1).waitFor({ state: "visible", timeout: 15_000 });
+    assert.equal(
+      await page.getByRole("button", { name: /^Approvals(:| \()/ }).count(),
+      0,
+      "The save asked for an Approval despite the Standing Approval",
+    );
+    assert.equal(pageErrors.length, 0, `Unexpected page errors: ${pageErrors.join("; ")}`);
+    process.stdout.write(
+      `  ✔ [${profile.name}] Standing Approval let the Agent's next save run unasked\n`,
+    );
   } finally {
     await context.close();
     if (daemon1 !== undefined) {

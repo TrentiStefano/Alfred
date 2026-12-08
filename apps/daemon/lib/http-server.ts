@@ -8,6 +8,7 @@ import type { ProfileAccess } from "./profiles.ts";
 import { startApprovalExpiry } from "./approval-answers.ts";
 import { webAppHandler } from "./web-app.ts";
 import { pushHttp, type PushEndpointPolicy } from "./push-http.ts";
+import { permissionsHttp } from "./permissions-http.ts";
 
 export interface DaemonServerOptions {
   host?: string;
@@ -72,6 +73,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   const port = options.port ?? 0;
   const runtime = options.agentRuntime ?? createStubAgentRuntime();
   const auth = options.profiles === undefined ? undefined : profileHttp(options.profiles.store);
+  const permissions =
+    options.profiles === undefined ? undefined : permissionsHttp(options.profiles.store);
   const webApp = options.webRoot === undefined ? undefined : webAppHandler(options.webRoot);
   const push =
     options.profiles === undefined || options.pushPublicKey === undefined
@@ -84,6 +87,17 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     if (handleApiRequest(method, path, res)) return;
     if (push !== undefined && (path === "/auth/push" || path.startsWith("/auth/push/"))) {
       void push(req, path, (status, payload) => {
+        sendJson(res, status, payload);
+      }).catch(() => {
+        sendFailure(res);
+      });
+      return;
+    }
+    if (
+      permissions !== undefined &&
+      (path === "/auth/permissions" || path.startsWith("/auth/permissions/"))
+    ) {
+      void permissions(req, path, (status, payload) => {
         sendJson(res, status, payload);
       }).catch(() => {
         sendFailure(res);

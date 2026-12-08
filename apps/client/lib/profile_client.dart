@@ -4,6 +4,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 
 import 'agent_appearance.dart';
+import 'ws_protocol.dart' show RuleChange;
 
 abstract interface class ProfileSessionStorage {
   Future<String?> read(String key);
@@ -59,23 +60,126 @@ class ProfileSession {
 }
 
 class ProfileRequestFailure implements Exception {
-  const ProfileRequestFailure(this.status);
+  const ProfileRequestFailure(this.status, [this.code]);
   final int status;
+
+  /// The daemon's `{error}` code, such as `rule_owner_only`, when it sent one.
+  final String? code;
 }
 
-class ShoppingListAgentPolicy {
-  const ShoppingListAgentPolicy({
-    required this.mode,
+/// The Module or Connector a Tool belongs to.
+class ToolSource {
+  const ToolSource(this.kind, this.name);
+
+  final String kind;
+  final String name;
+}
+
+/// One Tool on the Permissions page, with the rules in force for the signed-in Profile.
+class ToolRules {
+  const ToolRules({
+    required this.tool,
+    required this.label,
+    required this.available,
+    this.governed = true,
+    required this.builtInRisk,
+    required this.source,
+    required this.baseline,
     required this.ownerExplicit,
+    required this.effectiveRisk,
+    required this.standingAllowed,
+    required this.standingApproval,
+    this.standingApprovals = const <String>[],
+    this.ownRisk,
+    this.profileRisks = const <ProfileRisk>[],
   });
 
-  final String mode;
-  final bool ownerExplicit;
+  factory ToolRules.fromJson(Object? value) {
+    final Map<String, Object?> data = value as Map<String, Object?>;
+    final Map<String, Object?>? source =
+        data['source'] as Map<String, Object?>?;
+    return ToolRules(
+      tool: data['tool'] as String,
+      label: data['label'] as String,
+      available: data['available'] as bool,
+      governed: data['governed'] as bool,
+      builtInRisk: data['builtInRisk'] as String?,
+      source: source == null
+          ? null
+          : ToolSource(source['kind'] as String, source['name'] as String),
+      baseline: data['baseline'] as String?,
+      ownerExplicit: data['ownerExplicit'] as bool,
+      effectiveRisk: data['effectiveRisk'] as String,
+      standingAllowed: data['standingAllowed'] as bool,
+      standingApproval: data['standingApproval'] as bool,
+      standingApprovals:
+          (data['standingApprovals'] as List<Object?>?)?.cast<String>() ??
+          const <String>[],
+      ownRisk: data['ownRisk'] as String?,
+      profileRisks: <ProfileRisk>[
+        for (final Object? entry
+            in data['profileRisks'] as List<Object?>? ?? const <Object?>[])
+          ProfileRisk.fromJson(entry),
+      ],
+    );
+  }
 
-  Map<String, Object?> toJson() => <String, Object?>{
-    'mode': mode,
-    'ownerExplicit': ownerExplicit,
-  };
+  final String tool;
+  final String label;
+
+  /// False when the daemon doesn't install the Tool now, such as one of a
+  /// disabled Connector or one Alfred no longer knows; its rules are kept.
+  final bool available;
+
+  /// Whether the Approval rules decide this Tool's calls. One they never route
+  /// is listed, but its rules can't be changed.
+  final bool governed;
+  final String? builtInRisk;
+  final ToolSource? source;
+
+  /// The Owner's baseline for every Profile, or null when the built-in Risk level applies.
+  final String? baseline;
+  final bool ownerExplicit;
+  final String effectiveRisk;
+
+  /// Whether the Owner allows Profiles to grant Standing Approval for the Tool.
+  final bool standingAllowed;
+
+  /// Whether the signed-in Profile granted its own Standing Approval.
+  final bool standingApproval;
+
+  /// For the Owner: the other Profiles with a Standing Approval for the Tool.
+  final List<String> standingApprovals;
+
+  /// The stricter Risk level the signed-in Profile set for its own calls.
+  final String? ownRisk;
+
+  /// Each other Profile's stricter Risk level; only the Owner sees these.
+  final List<ProfileRisk> profileRisks;
+}
+
+/// A stricter Risk level one Profile set for its own calls to a Tool.
+class ProfileRisk {
+  const ProfileRisk(this.profile, this.risk);
+
+  factory ProfileRisk.fromJson(Object? value) {
+    final Map<String, Object?> data = value as Map<String, Object?>;
+    return ProfileRisk(data['profile'] as String, data['risk'] as String);
+  }
+
+  final String profile;
+  final String risk;
+}
+
+/// What the Permissions page shows the signed-in Profile.
+class PermissionsPage {
+  const PermissionsPage(this.tools, {required this.regrantNotice});
+
+  final List<ToolRules> tools;
+
+  /// Whether to tell the Profile, once, that its per-list Shopping List
+  /// Standing Approval was removed and it may grant one again here.
+  final bool regrantNotice;
 }
 
 class ProfileClient {
@@ -127,14 +231,10 @@ class ProfileClient {
     required bool enabled,
     String? username,
     String? access,
-    ShoppingListAgentPolicy? agentPolicy,
   }) async {
     final Map<String, Object?> body = <String, Object?>{'enabled': enabled};
     if (username != null) body['username'] = username;
     if (access != null) body['access'] = access;
-    if (agentPolicy != null) {
-      body['agentPolicy'] = agentPolicy.toJson();
-    }
     return (await _request(
       '/auth/shopping-list/settings',
       token: token,
@@ -206,17 +306,56 @@ class ProfileClient {
     );
   }
 
-  Future<bool> setShoppingListStandingApproval(
+  Future<List<ToolRules>> loadPermissions(String token) async =>
+      (await loadPermissionsPage(token)).tools;
+
+  Future<PermissionsPage> loadPermissionsPage(String token) async {
+    final Map<String, Object?> result = await _request(
+      '/auth/permissions',
+      token: token,
+    ) as Map<String, Object?>;
+    return PermissionsPage(
+      (result['tools']! as List<Object?>)
+          .map(ToolRules.fromJson)
+          .toList(growable: false),
+      regrantNotice: result['regrantNotice'] as bool? ?? false,
+    );
+  }
+
+  /// Dismisses the one-time Shopping List "grant again" notice for good.
+  Future<void> dismissRegrantNotice(String token) async {
+    await _request(
+      '/auth/permissions/regrant-notice',
+      token: token,
+      body: <String, Object?>{},
+    );
+  }
+
+  /// Changes one Approval rule; [change] is a rule-change request such as
+  /// `{kind: owner_explicit, tool, required}`. Returns the Tool's rules after it.
+  Future<ToolRules> changeRule(
     String token,
-    String listId,
-    bool granted,
-  ) async =>
-      ((await _request(
-            '/auth/shopping-list/standing',
-            token: token,
-            body: <String, Object?>{'listId': listId, 'granted': granted},
-          )) as Map<String, Object?>)['granted']!
-          as bool;
+    Map<String, Object?> change,
+  ) async {
+    final Map<String, Object?> result = await _request(
+      '/auth/permissions/rules',
+      token: token,
+      body: change,
+    ) as Map<String, Object?>;
+    return ToolRules.fromJson(result['tool']);
+  }
+
+  /// The rule-change history the signed-in Profile may read, oldest first:
+  /// every change for the Owner, the changes that affect a Profile's calls.
+  Future<List<RuleChange>> loadRuleHistory(String token) async {
+    final Map<String, Object?> result = await _request(
+      '/auth/permissions/history',
+      token: token,
+    ) as Map<String, Object?>;
+    return (result['changes']! as List<Object?>)
+        .map(RuleChange.fromJsonObject)
+        .toList(growable: false);
+  }
 
   Future<AgentAppearance?> loadAgentAppearance(String token) async {
     final Object? result = await _request(_appearancePath, token: token);
@@ -274,10 +413,25 @@ class ProfileClient {
         .then(http.Response.fromStream)
         .timeout(const Duration(seconds: 10));
     if (response.statusCode != 200) {
-      throw ProfileRequestFailure(response.statusCode);
+      throw ProfileRequestFailure(
+        response.statusCode,
+        _errorCode(response.body),
+      );
     }
     return jsonDecode(response.body);
   }
+}
+
+String? _errorCode(String body) {
+  try {
+    final Object? decoded = jsonDecode(body);
+    if (decoded is Map<String, Object?> && decoded['error'] is String) {
+      return decoded['error']! as String;
+    }
+  } on FormatException {
+    return null;
+  }
+  return null;
 }
 
 Map<String, Object?> _shoppingListActionContext(String? listId, String? items) {

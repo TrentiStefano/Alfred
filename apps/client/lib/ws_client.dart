@@ -106,6 +106,12 @@ class AlfredWsClient extends ChangeNotifier {
   String? _turnErrorMessage;
   PendingSubmission? _pendingSubmission;
 
+  int _rulesRevision = 0;
+
+  /// Grows whenever the Approval rules may have changed: a live rule change, or a new snapshot
+  /// after a reconnect that could have missed one. Views of the rules read them again when it does.
+  int get rulesRevision => _rulesRevision;
+
   ThreadConnectionStatus get status => _status;
   ThreadSnapshot? get thread => _thread;
   int? get lastSeq => _lastSeq;
@@ -224,6 +230,9 @@ class AlfredWsClient extends ChangeNotifier {
         }
       case DaemonErrorMessage():
         _handleDaemonError(message);
+      case DaemonRulesChangedMessage():
+        _rulesRevision += 1;
+        notifyListeners();
     }
   }
 
@@ -253,6 +262,7 @@ class AlfredWsClient extends ChangeNotifier {
     _lastSeq = message.seq;
     // A fresh snapshot is the truth: answers sent before it either landed or can be sent again.
     _answering.clear();
+    _rulesRevision += 1;
     _errorMessage = null;
     // A Thread whose last turn failed is still reachable: the connection is fine.
     _status = message.thread.status == ThreadStatus.streaming
@@ -609,11 +619,13 @@ class AlfredWsClient extends ChangeNotifier {
   /// Answers [approval] exactly as it was shown. The daemon confirms with an
   /// `approval` delta, or refuses with an error carrying the same requestId.
   /// Approving a destructive call also sends the Profile's [password].
+  /// [allowFromNowOn] also grants the Profile's Standing Approval for the Tool.
   void answerApproval(
     Approval approval,
     ApprovalDecision decision, {
     String? note,
     String? password,
+    bool allowFromNowOn = false,
   }) {
     final WebSocketChannel? channel = _channel;
     if (_disposed || channel == null || !_handshaked) return;
@@ -627,6 +639,7 @@ class AlfredWsClient extends ChangeNotifier {
       digest: approval.digest,
       note: trimmedNote == null || trimmedNote.isEmpty ? null : trimmedNote,
       password: password == null || password.isEmpty ? null : password,
+      allowFromNowOn: allowFromNowOn ? true : null,
     );
     _answering[requestId] = approval.id;
     _approvalErrorMessage = null;

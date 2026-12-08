@@ -12,6 +12,7 @@ import 'desktop_menu_bar.dart';
 import 'desktop_shell.dart';
 import 'health_screen.dart';
 import 'notifications.dart';
+import 'permissions_screen.dart';
 import 'push_bridge.dart';
 import 'profile_client.dart';
 import 'shopping_list_screen.dart';
@@ -32,10 +33,12 @@ class ThreadScreen extends StatefulWidget {
     this.saveAgentAppearance,
     this.toggleTheme,
     this.sessionToken,
+    this.owner = false,
     this.onSessionExpired,
     this.onProfile,
     this.initialApprovalId,
     this.pushBridge,
+    this.permissionsRequests,
   });
 
   final Uri daemonBaseUri;
@@ -47,6 +50,9 @@ class ThreadScreen extends StatefulWidget {
   final SaveAgentAppearance? saveAgentAppearance;
   final VoidCallback? toggleTheme;
   final String? sessionToken;
+
+  /// Whether the signed-in Profile is the Owner, who may change the rules for every Profile.
+  final bool owner;
   final VoidCallback? onSessionExpired;
   final VoidCallback? onProfile;
 
@@ -55,6 +61,10 @@ class ThreadScreen extends StatefulWidget {
 
   /// The device's notifications and app badge; the platform's by default.
   final PushBridge? pushBridge;
+
+  /// Notifies when something outside the Thread, such as the Owner's Shopping
+  /// List settings, asks to open the Permissions page.
+  final Listenable? permissionsRequests;
 
   @override
   State<ThreadScreen> createState() => _ThreadScreenState();
@@ -74,6 +84,11 @@ class _ThreadScreenState extends State<ThreadScreen> {
   bool _showDetails = false;
   bool _showShoppingList = false;
   bool _shoppingListPinned = false;
+  bool _showPermissions = false;
+
+  /// Counts requests to show Settings on the desktop, such as to open
+  /// Permissions from a link.
+  int _settingsRequest = 0;
   // A notification's deep link opens the Approvals inbox on that Approval.
   late bool _showApprovals = widget.initialApprovalId != null;
   late String? _approvalsFocus = widget.initialApprovalId;
@@ -84,9 +99,16 @@ class _ThreadScreenState extends State<ThreadScreen> {
   List<Map<String, Object?>> _shoppingDrafts = <Map<String, Object?>>[];
   int _draftRequest = 0;
 
+  /// Tools whose `write` calls the signed-in Profile may approve and allow
+  /// from now on, as of the rules last read. Read again on every rule change.
+  Set<String> _standingOffers = const <String>{};
+  int? _rulesRevision;
+  int _rulesRequest = 0;
+
   @override
   void initState() {
     super.initState();
+    widget.permissionsRequests?.addListener(_onPermissionsRequested);
     if (widget.sessionToken != null) {
       final http.Client client =
           widget.httpClient ?? (_ownedHttpClient = http.Client());
@@ -116,6 +138,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
       },
     );
     _client.addListener(_syncBadge);
+    _client.addListener(_onRulesChanged);
     _composerController.addListener(_onDraftChanged);
     _client.connect();
     if (_profiles != null) {
@@ -129,7 +152,9 @@ class _ThreadScreenState extends State<ThreadScreen> {
 
   @override
   void dispose() {
+    widget.permissionsRequests?.removeListener(_onPermissionsRequested);
     _client.removeListener(_syncBadge);
+    _client.removeListener(_onRulesChanged);
     _composerController.removeListener(_onDraftChanged);
     _composerController.dispose();
     _draftRefreshTimer?.cancel();
@@ -149,6 +174,49 @@ class _ThreadScreenState extends State<ThreadScreen> {
     _badge = count;
     unawaited(_pushBridge.setBadge(count));
   }
+
+  void _onRulesChanged() {
+    if (_profiles == null || _client.rulesRevision == _rulesRevision) return;
+    unawaited(_loadStandingOffers());
+  }
+
+  /// Reads which Tools offer "Approve and allow from now on": those where the
+  /// Owner allows Standing Approval without Owner explicit Approval, and the
+  /// Profile's own calls are `write`.
+  Future<void> _loadStandingOffers() async {
+    final ProfileClient? profiles = _profiles;
+    final String? token = widget.sessionToken;
+    if (profiles == null || token == null) return;
+    final int request = ++_rulesRequest;
+    _rulesRevision = _client.rulesRevision;
+    try {
+      final List<ToolRules> tools = await profiles.loadPermissions(token);
+      if (!mounted || request != _rulesRequest) return;
+      setState(() {
+        _standingOffers = <String>{
+          for (final ToolRules tool in tools)
+            // Under Owner explicit Approval every call asks the Owner, so
+            // a Standing Approval would never apply.
+            if (tool.governed &&
+                tool.standingAllowed &&
+                !tool.ownerExplicit &&
+                tool.effectiveRisk == 'write')
+              tool.tool,
+        };
+      });
+    } catch (_) {
+      // Without the rules the card offers only Approve and Reject.
+      if (!mounted || request != _rulesRequest) return;
+      setState(() => _standingOffers = const <String>{});
+    }
+  }
+
+  /// Only a `write` call from this Profile's own Agent, where the rules allow a
+  /// Standing Approval; an Approval routed here from another Profile never.
+  bool _canAllowFromNowOn(Approval approval) =>
+      approval.requestedBy == null &&
+      approval.risk == ApprovalRisk.write &&
+      _standingOffers.contains(approval.tool);
 
   Future<void> _refreshShoppingDrafts() async {
     final ProfileClient? profiles = _profiles;
@@ -240,6 +308,19 @@ class _ThreadScreenState extends State<ThreadScreen> {
     _composerController.clear();
   }
 
+  /// Opens the Permissions page from a link elsewhere, such as the Shopping
+  /// List's settings: in Settings on the desktop, as a page on a phone.
+  void _openPermissions() {
+    if (_profiles == null) return;
+    setState(() {
+      _showShoppingList = false;
+      _showPermissions = true;
+      _settingsRequest += 1;
+    });
+  }
+
+  void _onPermissionsRequested() => _openPermissions();
+
   void _openHealthScreen() {
     unawaited(
       Navigator.of(context).push<void>(
@@ -249,6 +330,12 @@ class _ThreadScreenState extends State<ThreadScreen> {
             httpClient: widget.httpClient,
             toggleTheme: widget.toggleTheme,
             notifications: _notifications,
+            onPermissions: _profiles == null
+                ? null
+                : () {
+                    Navigator.of(context).pop();
+                    setState(() => _showPermissions = true);
+                  },
           ),
         ),
       ),
@@ -444,6 +531,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
                 onBack: () => setState(() => _showShoppingList = false),
                 onPinnedChanged: (bool pinned) =>
                     setState(() => _shoppingListPinned = pinned),
+                onOpenPermissions: _profiles == null ? null : _openPermissions,
               )
             : null;
         final Widget? approvalsPage = _showApprovals
@@ -455,10 +543,26 @@ class _ThreadScreenState extends State<ThreadScreen> {
                   _approvalsFocus = null;
                 }),
                 onShowAll: () => setState(() => _approvalsFocus = null),
+                canAllowFromNowOn: _canAllowFromNowOn,
+              )
+            : null;
+        final ProfileClient? profiles = _profiles;
+        final Widget? permissionsPage =
+            _showPermissions && token != null && profiles != null
+            ? PermissionsScreen(
+                key: ValueKey<String>('permissions-$token'),
+                client: _client,
+                profiles: profiles,
+                token: token,
+                owner: widget.owner,
+                onBack: () => setState(() => _showPermissions = false),
               )
             : null;
         if (!wide && menuPlatform == null) {
-          return approvalsPage ?? shoppingListPage ?? threadView;
+          return approvalsPage ??
+              permissionsPage ??
+              shoppingListPage ??
+              threadView;
         }
         final Widget mainView = approvalsPage ?? shoppingListPage ?? threadView;
         return DesktopShell(
@@ -476,13 +580,20 @@ class _ThreadScreenState extends State<ThreadScreen> {
           shoppingListPinned:
               widget.sessionToken != null && _shoppingListPinned,
           thread: mainView,
-          settings: HealthCheckScreen(
-            daemonBaseUri: widget.daemonBaseUri,
-            notifications: _notifications,
-            httpClient: widget.httpClient,
-            title: 'Settings',
-            toggleTheme: widget.toggleTheme,
-          ),
+          // Permissions opens from Settings and stays there, on the desktop.
+          settingsRequest: _settingsRequest,
+          settings:
+              permissionsPage ??
+              HealthCheckScreen(
+                daemonBaseUri: widget.daemonBaseUri,
+                notifications: _notifications,
+                httpClient: widget.httpClient,
+                title: 'Settings',
+                toggleTheme: widget.toggleTheme,
+                onPermissions: _profiles == null
+                    ? null
+                    : () => setState(() => _showPermissions = true),
+              ),
         );
       },
     );
@@ -580,16 +691,19 @@ class _ThreadScreenState extends State<ThreadScreen> {
                 child: ApprovalCard(
                   approval: approval,
                   answering: _client.isAnswering(approval.id),
+                  canAllowFromNowOn: _canAllowFromNowOn(approval),
                   onAnswer:
                       (
                         ApprovalDecision decision, {
                         String? note,
                         String? password,
+                        bool allowFromNowOn = false,
                       }) => _client.answerApproval(
                         approval,
                         decision,
                         note: note,
                         password: password,
+                        allowFromNowOn: allowFromNowOn,
                       ),
                 ),
               ),

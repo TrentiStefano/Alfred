@@ -9,13 +9,16 @@ import 'ws_protocol.dart';
 ///
 /// The Profile answers exactly what is shown; there is no way to edit the
 /// call. Reject can carry a note that the Agent receives. Approving a
-/// destructive call asks for the Profile's password first.
+/// destructive call asks for the Profile's password first. Where the rules
+/// allow it, the Profile can also approve and grant its Standing Approval for
+/// the Tool in one step.
 class ApprovalCard extends StatelessWidget {
   const ApprovalCard({
     super.key,
     required this.approval,
     required this.answering,
     required this.onAnswer,
+    this.canAllowFromNowOn = false,
   });
 
   final Approval approval;
@@ -26,8 +29,14 @@ class ApprovalCard extends StatelessWidget {
     ApprovalDecision decision, {
     String? note,
     String? password,
+    bool allowFromNowOn,
   })
   onAnswer;
+
+  /// Whether to offer "Approve and allow from now on": only for a `write` call
+  /// from the answering Profile's own Agent, where the Owner allows Standing
+  /// Approval for the Tool. The daemon checks the same rules.
+  final bool canAllowFromNowOn;
 
   /// What a screen reader announces for the card, ahead of its buttons.
   static String spokenSummary(Approval approval, String arguments) =>
@@ -157,6 +166,16 @@ class ApprovalCard extends StatelessWidget {
                   onPressed: answering ? null : () => _reject(context),
                   child: const Text('Reject'),
                 ),
+                if (canAllowFromNowOn && !destructive)
+                  OutlinedButton(
+                    onPressed: answering
+                        ? null
+                        : () => onAnswer(
+                            ApprovalDecision.approve,
+                            allowFromNowOn: true,
+                          ),
+                    child: const Text('Approve and allow from now on'),
+                  ),
                 FilledButton(
                   onPressed: answering ? null : () => _approve(context),
                   child: const Text('Approve'),

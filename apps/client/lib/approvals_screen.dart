@@ -15,12 +15,18 @@ class ApprovalsScreen extends StatelessWidget {
     required this.onBack,
     required this.onShowAll,
     this.focusId,
+    this.canAllowFromNowOn = _never,
   });
+
+  static bool _never(Approval _) => false;
 
   final AlfredWsClient client;
   final VoidCallback onBack;
   final VoidCallback onShowAll;
   final String? focusId;
+
+  /// Whether to offer "Approve and allow from now on" on [Approval]'s card.
+  final bool Function(Approval approval) canAllowFromNowOn;
 
   @override
   Widget build(BuildContext context) {
@@ -71,16 +77,19 @@ class ApprovalsScreen extends StatelessWidget {
                       child: ApprovalCard(
                         approval: approval,
                         answering: client.isAnswering(approval.id),
+                        canAllowFromNowOn: canAllowFromNowOn(approval),
                         onAnswer:
                             (
                               ApprovalDecision decision, {
                               String? note,
                               String? password,
+                              bool allowFromNowOn = false,
                             }) => client.answerApproval(
                               approval,
                               decision,
                               note: note,
                               password: password,
+                              allowFromNowOn: allowFromNowOn,
                             ),
                       ),
                     ),

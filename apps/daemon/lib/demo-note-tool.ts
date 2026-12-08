@@ -3,20 +3,7 @@ import { defineExtension, type ToolRegistration } from "@earendil-works/pi-durab
 import { obj, str, type Schema } from "@earendil-works/pi-schema";
 import type { RiskLevel } from "@alfred/plugin-sdk";
 import { callKeyOf } from "./approvals.ts";
-
-/** The fake `write` Tool on the Main Agent, which exercises the Approval loop on fake data. */
-export const SAVE_NOTE_TOOL = {
-  name: "alfred_save_note",
-  label: "Save a note",
-  risk: "write",
-} as const;
-
-/** The fake `destructive` Tool, whose Approval needs the Profile's password. */
-export const DELETE_NOTE_TOOL = {
-  name: "alfred_delete_note",
-  label: "Delete a note",
-  risk: "destructive",
-} as const;
+import { DELETE_NOTE_TOOL, SAVE_NOTE_TOOL } from "./tool-catalog.ts";
 
 /**
  * Where the fake Tools' effects land: one row per run, so a call that ran twice shows up twice.
