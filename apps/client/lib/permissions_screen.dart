@@ -161,7 +161,7 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
         Text(
           widget.owner
               ? "Choose which Tool calls run unasked, ask the calling Profile, or ask you. Changes apply to each Agent's next call."
-              : 'Only the Owner can change these rules.',
+              : 'Only the Owner can change the household rules. You can make a Tool stricter for your own calls.',
         ),
         const SizedBox(height: 8),
         for (final _ToolGroup group in _groups(tools)) ...<Widget>[
@@ -313,6 +313,14 @@ class _ToolRulesCard extends StatelessWidget {
                     : null,
               ),
             ),
+            if (owner)
+              for (final ProfileRisk level in rules.profileRisks)
+                Text(
+                  'Stricter for ${level.profile}: ${level.risk}',
+                  style: text.bodySmall,
+                ),
+            if (!owner && rules.available)
+              _OwnRiskRow(rules: rules, saving: saving, onChange: onChange),
             const SizedBox(height: 4),
             Text(
               owner
@@ -322,6 +330,76 @@ class _ToolRulesCard extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// A Profile's own Risk level for a Tool: stricter than the household level
+/// or not set. Levels below the household level are shown but can't be
+/// chosen, with the reason.
+class _OwnRiskRow extends StatelessWidget {
+  const _OwnRiskRow({
+    required this.rules,
+    required this.saving,
+    required this.onChange,
+  });
+
+  final ToolRules rules;
+  final bool saving;
+  final ValueChanged<Map<String, Object?>> onChange;
+
+  @override
+  Widget build(BuildContext context) {
+    final String floor = rules.baseline ?? rules.builtInRisk ?? 'destructive';
+    final int floorIndex = _riskLevels.indexOf(floor);
+    final String? own = rules.ownRisk;
+    final String shown = own != null && _riskLevels.indexOf(own) > floorIndex
+        ? own
+        : floor;
+    return _RuleRow(
+      label: 'Your Risk level',
+      detail: floorIndex > 0
+          ? "Lower levels aren't available: the household level for this Tool is $floor."
+          : 'Make this Tool stricter for your own calls.',
+      stacked: true,
+      control: Wrap(
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 8,
+        children: <Widget>[
+          DropdownButton<String>(
+            key: const ValueKey<String>('own-risk'),
+            value: shown,
+            items: <DropdownMenuItem<String>>[
+              for (final String level in _riskLevels)
+                DropdownMenuItem<String>(
+                  value: level,
+                  enabled: _riskLevels.indexOf(level) >= floorIndex,
+                  child: Text(level),
+                ),
+            ],
+            onChanged: saving
+                ? null
+                : (String? level) {
+                    if (level != null && level != shown) {
+                      onChange(<String, Object?>{
+                        'kind': 'profile_risk_level',
+                        'risk': level,
+                      });
+                    }
+                  },
+          ),
+          if (own != null)
+            TextButton(
+              onPressed: saving
+                  ? null
+                  : () => onChange(<String, Object?>{
+                      'kind': 'profile_risk_level',
+                      'risk': null,
+                    }),
+              child: const Text('Use the household level'),
+            ),
+        ],
       ),
     );
   }

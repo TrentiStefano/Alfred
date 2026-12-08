@@ -85,6 +85,8 @@ class ToolRules {
     required this.baseline,
     required this.ownerExplicit,
     required this.effectiveRisk,
+    this.ownRisk,
+    this.profileRisks = const <ProfileRisk>[],
   });
 
   factory ToolRules.fromJson(Object? value) {
@@ -102,6 +104,12 @@ class ToolRules {
       baseline: data['baseline'] as String?,
       ownerExplicit: data['ownerExplicit'] as bool,
       effectiveRisk: data['effectiveRisk'] as String,
+      ownRisk: data['ownRisk'] as String?,
+      profileRisks: <ProfileRisk>[
+        for (final Object? entry
+            in data['profileRisks'] as List<Object?>? ?? const <Object?>[])
+          ProfileRisk.fromJson(entry),
+      ],
     );
   }
 
@@ -117,6 +125,25 @@ class ToolRules {
   final String? baseline;
   final bool ownerExplicit;
   final String effectiveRisk;
+
+  /// The stricter Risk level the signed-in Profile set for its own calls.
+  final String? ownRisk;
+
+  /// Each other Profile's stricter Risk level; only the Owner sees these.
+  final List<ProfileRisk> profileRisks;
+}
+
+/// A stricter Risk level one Profile set for its own calls to a Tool.
+class ProfileRisk {
+  const ProfileRisk(this.profile, this.risk);
+
+  factory ProfileRisk.fromJson(Object? value) {
+    final Map<String, Object?> data = value as Map<String, Object?>;
+    return ProfileRisk(data['profile'] as String, data['risk'] as String);
+  }
+
+  final String profile;
+  final String risk;
 }
 
 class ShoppingListAgentPolicy {

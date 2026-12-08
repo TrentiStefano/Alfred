@@ -571,7 +571,10 @@ describe("Approval loop for a parked Tool call", () => {
     const daemon = await startDaemon(dir, "note-owner-rule", true);
     await daemon.client.next(isSnapshot);
     const member = await addMember(daemon.origin, daemon.token, daemon.store);
-    daemon.store.approvals.setOwnerExplicit("alfred_save_note", true);
+    daemon.store.approvals.change(
+      { id: "owner", owner: true },
+      { kind: "owner_explicit", tool: "alfred_save_note", required: true },
+    );
     const port = server?.port ?? 0;
     const memberClient = await connect(port, member.token);
     await memberClient.next(isSnapshot);
@@ -690,7 +693,10 @@ describe("Approval loop for a parked Tool call", () => {
       }),
     );
     const approval = approvalOf(await daemon.client.next(approvalWithStatus("pending")));
-    daemon.store.approvals.setToolRiskLevel("alfred_save_note", "destructive");
+    daemon.store.approvals.change(
+      { id: "owner", owner: true },
+      { kind: "risk_level", tool: "alfred_save_note", risk: "destructive" },
+    );
 
     daemon.client.send({
       type: "approval_decision",
@@ -989,6 +995,8 @@ describe("Owner messages sent while an Approval waits", () => {
 });
 
 describe("Approval rules in force when a call runs", () => {
+  const OWNER = { id: "owner", owner: true };
+  const MEMBER = { id: "member", owner: false };
   const dirs: string[] = [];
   afterEach(() => {
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -1035,31 +1043,33 @@ describe("Approval rules in force when a call runs", () => {
 
   it("applies the Owner's baseline and only a Profile's stricter level", () => {
     const { approvals, close } = rules();
-    approvals.setToolRiskLevel("notes", "read");
-    expect(approvals.route("member", "notes", "write")).toEqual({ ask: false });
+    const tool = "alfred_save_note";
+    approvals.change(OWNER, { kind: "risk_level", tool, risk: "read" });
+    expect(approvals.route("member", tool, "write")).toEqual({ ask: false });
 
-    approvals.setToolRiskLevel("notes", "destructive", "member");
-    expect(approvals.route("member", "notes", "write")).toMatchObject({ risk: "destructive" });
-    expect(approvals.route("other", "notes", "write")).toEqual({ ask: false });
+    approvals.change(MEMBER, { kind: "profile_risk_level", tool, risk: "write" });
+    expect(approvals.route("member", tool, "write")).toMatchObject({ risk: "write" });
+    expect(approvals.route("other", tool, "write")).toEqual({ ask: false });
 
-    approvals.setToolRiskLevel("notes", "write");
-    approvals.setToolRiskLevel("notes", "read", "other");
-    expect(approvals.route("other", "notes", "write")).toMatchObject({ risk: "write" });
+    // The Owner's baseline rising past a Profile's own level makes the baseline apply.
+    approvals.change(OWNER, { kind: "risk_level", tool, risk: "destructive" });
+    expect(approvals.route("member", tool, "write")).toMatchObject({ risk: "destructive" });
     close();
   });
 
   it("asks the Owner whenever the Owner's explicit rule covers the Tool", () => {
     const { approvals, close } = rules();
-    approvals.setStandingApproval("member", "notes", true);
-    approvals.setOwnerExplicit("notes", true);
-    expect(approvals.route("member", "notes", "write")).toEqual({
+    const tool = "alfred_save_note";
+    approvals.setStandingApproval("member", tool, true);
+    approvals.change(OWNER, { kind: "owner_explicit", tool, required: true });
+    expect(approvals.route("member", tool, "write")).toEqual({
       ask: true,
       risk: "write",
       deciderId: "owner",
     });
 
-    approvals.setOwnerExplicit("notes", false);
-    expect(approvals.route("member", "notes", "write")).toEqual({ ask: false });
+    approvals.change(OWNER, { kind: "owner_explicit", tool, required: false });
+    expect(approvals.route("member", tool, "write")).toEqual({ ask: false });
     close();
   });
 });

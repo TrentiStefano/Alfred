@@ -1117,7 +1117,11 @@ final class DaemonErrorMessage extends DaemonMessage {
 const Set<String> kRiskLevels = <String>{'read', 'write', 'destructive'};
 
 /// The kinds of Approval rule a change can touch.
-const Set<String> kRuleKinds = <String>{'risk_level', 'owner_explicit'};
+const Set<String> kRuleKinds = <String>{
+  'risk_level',
+  'owner_explicit',
+  'profile_risk_level',
+};
 
 /// One entry of the daemon's append-only Approval rule-change history.
 class RuleChange {

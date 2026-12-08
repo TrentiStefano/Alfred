@@ -391,6 +391,20 @@
         "from": false,
         "to": true
       }
+    },
+    "rulesChangedProfileLevel": {
+      "type": "rules_changed",
+      "protocolVersion": 1,
+      "change": {
+        "id": 9,
+        "at": "2026-12-01T09:32:00.000Z",
+        "actor": "example-member",
+        "tool": "alfred_save_note",
+        "kind": "profile_risk_level",
+        "profile": "example-member",
+        "from": null,
+        "to": "destructive"
+      }
     }
   }
 }

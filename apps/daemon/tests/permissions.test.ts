@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import {
@@ -115,7 +116,7 @@ describe("Approval rules on the Permissions page", () => {
    * Tool did. `toolResults` receives each report.
    */
   async function startDaemon(
-    options: { beforeStart?: (store: ProfileStore) => void; calls?: number } = {},
+    options: { beforeStart?: (store: ProfileStore, dataDir: string) => void; calls?: number } = {},
   ) {
     const dir = mkdtempSync(join(tmpdir(), "alfred-permissions-"));
     dirs.push(dir);
@@ -158,7 +159,7 @@ describe("Approval rules on the Permissions page", () => {
       }),
     );
     await profiles.store.bootstrap("owner", OWNER_PASSWORD);
-    options.beforeStart?.(profiles.store);
+    options.beforeStart?.(profiles.store, dir);
     server = await startDaemonServer({ host: "127.0.0.1", port: 0, profiles });
     const origin = `http://127.0.0.1:${String(server.port)}`;
     const port = server.port;
@@ -255,6 +256,8 @@ describe("Approval rules on the Permissions page", () => {
       baseline: null,
       ownerExplicit: false,
       effectiveRisk: "write",
+      ownRisk: null,
+      profileRisks: [],
     });
     expect(tools.find((tool) => tool.tool === "searxng_web_search")).toMatchObject({
       builtInRisk: "read",
@@ -425,9 +428,11 @@ describe("Approval rules on the Permissions page", () => {
   });
   it("keeps the rules of a Tool that is no longer registered and shows it as not available", async () => {
     const daemon = await startDaemon({
-      beforeStart: (store) => {
-        // A rule saved while Alfred still registered the Tool.
-        store.approvals.setOwnerExplicit("example_retired_tool", true);
+      beforeStart: (_store, dataDir) => {
+        // A rule saved while Alfred still registered the Tool, in the database it left behind.
+        const db = new DatabaseSync(join(dataDir, "profiles.sqlite"));
+        db.prepare("INSERT INTO tool_owner_explicit VALUES (?)").run("example_retired_tool");
+        db.close();
       },
     });
 
@@ -441,6 +446,8 @@ describe("Approval rules on the Permissions page", () => {
       baseline: null,
       ownerExplicit: true,
       effectiveRisk: "destructive",
+      ownRisk: null,
+      profileRisks: [],
     });
     const reset = await daemon.request("/auth/permissions/rules", daemon.ownerToken, {
       kind: "owner_explicit",
@@ -529,5 +536,128 @@ describe("Approval rules on the Permissions page", () => {
     };
     expect(await ownerLaptop.next(rulesChanged)).toMatchObject(expected);
     expect(await memberPhone.next(rulesChanged)).toMatchObject(expected);
+  });
+
+  it("lets a Profile make a Tool stricter for its own calls and reset it, never below the baseline", async () => {
+    const daemon = await startDaemon();
+    const ownerLaptop = await daemon.device(daemon.ownerToken);
+    const member = await daemon.addMember();
+    const change = (body: unknown) => daemon.request("/auth/permissions/rules", member.token, body);
+
+    const raised = await change({
+      kind: "profile_risk_level",
+      tool: "alfred_save_note",
+      risk: "destructive",
+    });
+    expect(raised).toMatchObject({
+      status: 200,
+      body: { tool: { ownRisk: "destructive", effectiveRisk: "destructive", baseline: null } },
+    });
+    expect(await ownerLaptop.next((m) => m.type === "rules_changed")).toMatchObject({
+      change: {
+        actor: member.username,
+        tool: "alfred_save_note",
+        kind: "profile_risk_level",
+        profile: member.username,
+        from: null,
+        to: "destructive",
+      },
+    });
+
+    const ownerView = PermissionsSchema.parse(
+      (await daemon.request("/auth/permissions", daemon.ownerToken)).body,
+    );
+    expect(ownerView.tools.find((tool) => tool.tool === "alfred_save_note")).toMatchObject({
+      effectiveRisk: "write",
+      ownRisk: null,
+      profileRisks: [{ profile: member.username, risk: "destructive" }],
+    });
+
+    expect(
+      await change({ kind: "profile_risk_level", tool: "alfred_save_note", risk: "read" }),
+    ).toEqual({ status: 409, body: { error: "rule_below_baseline" } });
+    await daemon.request("/auth/permissions/rules", daemon.ownerToken, {
+      kind: "risk_level",
+      tool: "shopping_list_find",
+      risk: "write",
+    });
+    expect(
+      await change({ kind: "profile_risk_level", tool: "shopping_list_find", risk: "read" }),
+    ).toEqual({ status: 409, body: { error: "rule_below_baseline" } });
+    expect(
+      await change({ kind: "profile_risk_level", tool: "example_unknown_tool", risk: "write" }),
+    ).toEqual({ status: 404, body: { error: "rule_unknown_tool" } });
+
+    const reset = await change({
+      kind: "profile_risk_level",
+      tool: "alfred_save_note",
+      risk: null,
+    });
+    expect(reset).toMatchObject({
+      status: 200,
+      body: { tool: { ownRisk: null, effectiveRisk: "write" } },
+    });
+
+    const history = RuleHistorySchema.parse(
+      (await daemon.request("/auth/permissions/history", daemon.ownerToken)).body,
+    );
+    expect(
+      history.changes
+        .filter((entry) => entry.kind === "profile_risk_level")
+        .map(({ actor, tool, profile, from, to }) => ({ actor, tool, profile, from, to })),
+    ).toEqual([
+      {
+        actor: member.username,
+        tool: "alfred_save_note",
+        profile: member.username,
+        from: null,
+        to: "destructive",
+      },
+      {
+        actor: member.username,
+        tool: "alfred_save_note",
+        profile: member.username,
+        from: "destructive",
+        to: null,
+      },
+    ]);
+  });
+
+  it("asks for the password on a Profile's next save once it made saving destructive, and leaves other Profiles alone", async () => {
+    const daemon = await startDaemon({ calls: 2 });
+    const owner = await daemon.device(daemon.ownerToken);
+    const member = await daemon.addMember();
+    const memberPhone = await daemon.device(member.token);
+    await daemon.request("/auth/permissions/rules", member.token, {
+      kind: "profile_risk_level",
+      tool: "alfred_save_note",
+      risk: "destructive",
+    });
+
+    saveNote(memberPhone, "req-member-save");
+    const asked = approvalOf(await memberPhone.next(approvalWithStatus("pending")));
+    expect(asked).toMatchObject({ tool: "alfred_save_note", risk: "destructive" });
+    const approve = (password?: string) => {
+      memberPhone.send({
+        type: "approval_decision",
+        requestId: password === undefined ? "req-no-password" : "req-with-password",
+        approvalId: asked.id,
+        decision: "approve",
+        digest: asked.digest,
+        ...(password === undefined ? {} : { password }),
+      });
+    };
+    approve();
+    expect(await memberPhone.next((m) => m.type === "error")).toMatchObject({
+      code: "approval_password_required",
+    });
+    approve("example-member-password");
+    expect(await daemon.nextToolResult()).toBe("Saved the note: Note 0");
+
+    saveNote(owner, "req-owner-save");
+    expect(approvalOf(await owner.next(approvalWithStatus("pending")))).toMatchObject({
+      tool: "alfred_save_note",
+      risk: "write",
+    });
   });
 });

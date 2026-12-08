@@ -140,6 +140,26 @@ export function createApprovalRules(db: DatabaseSync, now: () => number) {
     return catalogTool(tool) !== undefined || toolsWithRules().includes(tool);
   }
 
+  /** The stricter Risk level `profileId` set for its own calls to `tool`, if any. */
+  function ownRisk(tool: string, profileId: string): RiskLevel | null {
+    if (profileId === OWNER_BASELINE) return null;
+    const row = db
+      .prepare("SELECT risk FROM tool_risk_levels WHERE tool = ? AND profile_id = ?")
+      .get(tool, profileId) as { risk: RiskLevel } | undefined;
+    return row?.risk ?? null;
+  }
+
+  /** Every other Profile's stricter Risk level for `tool`, by username. */
+  function profileRisks(tool: string, viewerId: string): { profile: string; risk: RiskLevel }[] {
+    return db
+      .prepare(
+        `SELECT COALESCE(p.username, r.profile_id) AS profile, r.risk FROM tool_risk_levels r
+         LEFT JOIN profiles p ON p.id = r.profile_id
+         WHERE r.tool = ? AND r.profile_id NOT IN (?, ?) ORDER BY profile`,
+      )
+      .all(tool, OWNER_BASELINE, viewerId) as unknown as { profile: string; risk: RiskLevel }[];
+  }
+
   function rulesOf(tool: string, viewerId: string): ToolRules {
     const entry = catalogTool(tool);
     return {
@@ -151,6 +171,8 @@ export function createApprovalRules(db: DatabaseSync, now: () => number) {
       ownerExplicit: ownerExplicit(tool),
       // A Tool nobody classified is `destructive` (glossary: Risk level).
       effectiveRisk: effectiveRisk(viewerId, tool, entry?.risk ?? "destructive"),
+      ownRisk: ownRisk(tool, viewerId),
+      profileRisks: viewerId === OWNER_ID ? profileRisks(tool, viewerId) : [],
     };
   }
 
@@ -223,6 +245,25 @@ export function createApprovalRules(db: DatabaseSync, now: () => number) {
         writeOwnerExplicit(request.tool, request.required);
         return record(actor, request.tool, "owner_explicit", null, from, request.required);
       }
+      case "profile_risk_level": {
+        // Only a Profile has calls of its own to make stricter.
+        if (actor === "alfred") throw new RuleChangeRefusal("rule_not_allowed");
+        const from = ownRisk(request.tool, actor.id);
+        if (from === request.risk) return undefined;
+        if (request.risk === null) {
+          db.prepare("DELETE FROM tool_risk_levels WHERE tool = ? AND profile_id = ?").run(
+            request.tool,
+            actor.id,
+          );
+        } else {
+          const floor = baseline(request.tool) ?? catalogTool(request.tool)?.risk ?? "destructive";
+          if (RISK_ORDER[request.risk] < RISK_ORDER[floor]) {
+            throw new RuleChangeRefusal("rule_below_baseline");
+          }
+          writeRiskLevel(request.tool, request.risk, actor.id);
+        }
+        return record(actor, request.tool, "profile_risk_level", actor.id, from, request.risk);
+      }
     }
   }
 
@@ -262,7 +303,11 @@ export function createApprovalRules(db: DatabaseSync, now: () => number) {
      * force when each call runs. Returns the Tool's rules as `actor` now sees them.
      */
     change(actor: RuleActor, request: RuleChangeRequest): ToolRules {
-      if (actor !== "alfred" && !actor.owner) throw new RuleChangeRefusal("rule_owner_only");
+      // A Profile may change only the rules for its own calls.
+      const ownRule = request.kind === "profile_risk_level";
+      if (actor !== "alfred" && !actor.owner && !ownRule) {
+        throw new RuleChangeRefusal("rule_owner_only");
+      }
       db.exec("BEGIN IMMEDIATE");
       let recorded: number | undefined;
       try {
@@ -291,19 +336,6 @@ export function createApprovalRules(db: DatabaseSync, now: () => number) {
     subscribeRules(listener: RuleListener): () => void {
       listeners.add(listener);
       return () => listeners.delete(listener);
-    },
-
-    /**
-     * Writes a Profile's own Risk level for a Tool without recording it. Only tests that check
-     * routing call this until a Profile can change its own rules through `change`.
-     */
-    setToolRiskLevel(tool: string, risk: RiskLevel, profileId?: string): void {
-      writeRiskLevel(tool, risk, profileId ?? OWNER_BASELINE);
-    },
-
-    /** Writes the Owner's explicit rule without recording it. Only routing tests call this. */
-    setOwnerExplicit(tool: string, required: boolean): void {
-      writeOwnerExplicit(tool, required);
     },
 
     /**

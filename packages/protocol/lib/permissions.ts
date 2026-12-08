@@ -30,6 +30,10 @@ export const ToolRulesSchema = z.strictObject({
   ownerExplicit: z.boolean(),
   /** The Risk level that applies to the viewer's calls. */
   effectiveRisk: RiskLevelSchema,
+  /** The stricter Risk level the viewer set for its own calls, or `null` when it set none. */
+  ownRisk: RiskLevelSchema.nullable(),
+  /** Each other Profile's stricter Risk level for the Tool. Only the Owner sees these. */
+  profileRisks: z.array(z.strictObject({ profile: z.string().min(1), risk: RiskLevelSchema })),
 });
 export type ToolRules = z.infer<typeof ToolRulesSchema>;
 
@@ -40,13 +44,15 @@ export const PermissionsSchema = z.strictObject({
 export type Permissions = z.infer<typeof PermissionsSchema>;
 
 /** The kinds of rule a change can touch. */
-export const RuleKindSchema = z.enum(["risk_level", "owner_explicit"]);
+export const RuleKindSchema = z.enum(["risk_level", "owner_explicit", "profile_risk_level"]);
 export type RuleKind = z.infer<typeof RuleKindSchema>;
 
 /**
  * `POST /auth/permissions/rules`: one rule change.
  * - `risk_level`: the Owner's household baseline; `null` resets it to the built-in Risk level.
  * - `owner_explicit`: whether every call needs the Owner's own Approval.
+ * - `profile_risk_level`: a stricter Risk level for the signed-in Profile's own calls, never below
+ *   the Owner's baseline; `null` removes it.
  */
 export const RuleChangeRequestSchema = z.discriminatedUnion("kind", [
   z.strictObject({
@@ -58,6 +64,11 @@ export const RuleChangeRequestSchema = z.discriminatedUnion("kind", [
     kind: z.literal("owner_explicit"),
     tool: ToolNameSchema,
     required: z.boolean(),
+  }),
+  z.strictObject({
+    kind: z.literal("profile_risk_level"),
+    tool: ToolNameSchema,
+    risk: RiskLevelSchema.nullable(),
   }),
 ]);
 export type RuleChangeRequest = z.infer<typeof RuleChangeRequestSchema>;

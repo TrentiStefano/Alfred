@@ -231,6 +231,9 @@ describe("WebSocket wire protocol contract", () => {
     expect(parseDaemonMessage(validFixture.daemon.rulesChangedBySystem)).toEqual(
       validFixture.daemon.rulesChangedBySystem,
     );
+    expect(parseDaemonMessage(validFixture.daemon.rulesChangedProfileLevel)).toEqual(
+      validFixture.daemon.rulesChangedProfileLevel,
+    );
   });
 
   it("rejects every invalid client fixture", () => {

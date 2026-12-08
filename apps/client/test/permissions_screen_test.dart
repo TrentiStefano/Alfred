@@ -88,16 +88,38 @@ class _FakeRules {
   String? saveNoteBaseline;
   bool saveNoteOwnerExplicit = false;
 
-  Map<String, Object?> get _saveNote => <String, Object?>{
-    'tool': 'alfred_save_note',
-    'label': 'Save a note',
-    'available': true,
-    'builtInRisk': 'write',
-    'source': <String, Object?>{'kind': 'module', 'name': 'Notes demo'},
-    'baseline': saveNoteBaseline,
-    'ownerExplicit': saveNoteOwnerExplicit,
-    'effectiveRisk': saveNoteBaseline ?? 'write',
-  };
+  /// The signed-in Profile's own stricter level for "Save a note".
+  String? saveNoteOwnRisk;
+
+  /// Another Profile's stricter level for "Save a note", seen by the Owner.
+  String? memberSaveNoteRisk;
+
+  static const List<String> _order = <String>['read', 'write', 'destructive'];
+
+  Map<String, Object?> get _saveNote {
+    final String base = saveNoteBaseline ?? 'write';
+    final String? own = saveNoteOwnRisk;
+    return <String, Object?>{
+      'tool': 'alfred_save_note',
+      'label': 'Save a note',
+      'available': true,
+      'builtInRisk': 'write',
+      'source': <String, Object?>{'kind': 'module', 'name': 'Notes demo'},
+      'baseline': saveNoteBaseline,
+      'ownerExplicit': saveNoteOwnerExplicit,
+      'effectiveRisk': own != null && _order.indexOf(own) > _order.indexOf(base)
+          ? own
+          : base,
+      'ownRisk': own,
+      'profileRisks': <Object?>[
+        if (owner && memberSaveNoteRisk != null)
+          <String, Object?>{
+            'profile': 'example-member',
+            'risk': memberSaveNoteRisk,
+          },
+      ],
+    };
+  }
 
   Map<String, Object?> get _search => <String, Object?>{
     'tool': 'searxng_web_search',
@@ -108,6 +130,8 @@ class _FakeRules {
     'baseline': null,
     'ownerExplicit': false,
     'effectiveRisk': 'read',
+    'ownRisk': null,
+    'profileRisks': <Object?>[],
   };
 
   static const Map<String, Object?> _retired = <String, Object?>{
@@ -117,6 +141,8 @@ class _FakeRules {
     'baseline': null,
     'ownerExplicit': true,
     'effectiveRisk': 'destructive',
+    'ownRisk': null,
+    'profileRisks': <Object?>[],
   };
 
   http.Response handle(http.Request request) {
@@ -141,10 +167,16 @@ class _FakeRules {
         final Map<String, Object?> change =
             jsonDecode(request.body) as Map<String, Object?>;
         changes.add(change);
-        if (!owner) {
+        if (change['kind'] == 'profile_risk_level') {
+          final String? risk = change['risk'] as String?;
+          final String floor = saveNoteBaseline ?? 'write';
+          if (risk != null && _order.indexOf(risk) < _order.indexOf(floor)) {
+            return http.Response('{"error":"rule_below_baseline"}', 409);
+          }
+          saveNoteOwnRisk = risk;
+        } else if (!owner) {
           return http.Response('{"error":"rule_owner_only"}', 403);
-        }
-        if (change['kind'] == 'risk_level') {
+        } else if (change['kind'] == 'risk_level') {
           saveNoteBaseline = change['risk'] as String?;
         } else {
           saveNoteOwnerExplicit = change['required']! as bool;
@@ -235,11 +267,20 @@ void main() {
     testWidgets(
       'the Owner sees every Tool by source and changes its rules on ${viewport.key}',
       (WidgetTester tester) async {
-        final _FakeRules rules = _FakeRules(owner: true);
+        final _FakeRules rules = _FakeRules(owner: true)
+          ..memberSaveNoteRisk = 'destructive';
         await _pumpSignedIn(tester, rules, viewport.value);
         await _openPermissions(tester, viewport.key);
 
         expect(find.text('Notes demo'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: _toolCard('Save a note'),
+            matching: find.text('Stricter for example-member: destructive'),
+          ),
+          findsOneWidget,
+        );
+        expect(find.byKey(const ValueKey<String>('own-risk')), findsNothing);
         expect(find.text('SearXNG'), findsOneWidget);
         expect(
           find.descendant(
@@ -309,7 +350,12 @@ void main() {
       await _pumpSignedIn(tester, rules, viewport.value);
       await _openPermissions(tester, viewport.key);
 
-      expect(find.text('Only the Owner can change these rules.'), findsOne);
+      expect(
+        find.text(
+          'Only the Owner can change the household rules. You can make a Tool stricter for your own calls.',
+        ),
+        findsOne,
+      );
       expect(
         find.descendant(
           of: _toolCard('Save a note'),
@@ -326,10 +372,12 @@ void main() {
       expect(ownerExplicit.onChanged, isNull);
       final DropdownButton<String> level = tester
           .widget<DropdownButton<String>>(
-            find.descendant(
-              of: _toolCard('Save a note'),
-              matching: find.byType(DropdownButton<String>),
-            ),
+            find
+                .descendant(
+                  of: _toolCard('Save a note'),
+                  matching: find.byType(DropdownButton<String>),
+                )
+                .first,
           );
       expect(level.onChanged, isNull);
       expect(find.text('Reset to built-in'), findsNothing);
@@ -342,6 +390,76 @@ void main() {
         findsOneWidget,
       );
     });
+
+    testWidgets(
+      'a Profile makes a Tool stricter for its own calls and resets it on ${viewport.key}',
+      (WidgetTester tester) async {
+        final _FakeRules rules = _FakeRules(owner: false);
+        await _pumpSignedIn(tester, rules, viewport.value);
+        await _openPermissions(tester, viewport.key);
+
+        final Finder ownLevel = find.descendant(
+          of: _toolCard('Save a note'),
+          matching: find.byKey(const ValueKey<String>('own-risk')),
+        );
+        expect(
+          find.descendant(
+            of: _toolCard('Save a note'),
+            matching: find.text(
+              "Lower levels aren't available: the household level for this Tool is write.",
+            ),
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('Use the household level'), findsNothing);
+
+        await tester.ensureVisible(ownLevel);
+        await tester.tap(ownLevel);
+        await tester.pumpAndSettle();
+        final DropdownMenuItem<String> read = tester
+            .widget<DropdownMenuItem<String>>(
+              find
+                  .byWidgetPredicate(
+                    (Widget widget) =>
+                        widget is DropdownMenuItem<String> &&
+                        widget.value == 'read',
+                  )
+                  .last,
+            );
+        expect(read.enabled, isFalse);
+        await tester.tap(find.text('destructive').last);
+        await tester.pumpAndSettle();
+
+        expect(rules.changes.last, <String, Object?>{
+          'kind': 'profile_risk_level',
+          'tool': 'alfred_save_note',
+          'risk': 'destructive',
+        });
+        expect(
+          find.descendant(
+            of: _toolCard('Save a note'),
+            matching: find.text('Applies to your calls: destructive'),
+          ),
+          findsOneWidget,
+        );
+
+        await tester.ensureVisible(find.text('Use the household level'));
+        await tester.tap(find.text('Use the household level'));
+        await tester.pumpAndSettle();
+        expect(rules.changes.last, <String, Object?>{
+          'kind': 'profile_risk_level',
+          'tool': 'alfred_save_note',
+          'risk': null,
+        });
+        expect(
+          find.descendant(
+            of: _toolCard('Save a note'),
+            matching: find.text('Applies to your calls: write'),
+          ),
+          findsOneWidget,
+        );
+      },
+    );
   }
 
   testWidgets('the page shows a rule another device changed, live', (
