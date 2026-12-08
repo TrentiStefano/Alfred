@@ -172,6 +172,12 @@ describe("WebSocket wire protocol contract", () => {
     expect(parseClientMessage(validFixture.client.approvalDecisionDestructive)).toEqual(
       validFixture.client.approvalDecisionDestructive,
     );
+    expect(parseClientMessage(validFixture.client.approvalDecisionAllowFromNowOn)).toEqual(
+      validFixture.client.approvalDecisionAllowFromNowOn,
+    );
+    expect(parseDaemonMessage(validFixture.daemon.errorStandingUnavailable)).toEqual(
+      validFixture.daemon.errorStandingUnavailable,
+    );
     expect(parseDaemonMessage(validFixture.daemon.deltaApprovalRejected)).toEqual(
       validFixture.daemon.deltaApprovalRejected,
     );

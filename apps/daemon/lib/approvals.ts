@@ -8,7 +8,12 @@ import type {
   ProtocolErrorCode,
 } from "@alfred/protocol";
 import { SHOPPING_BATCH_TOOL } from "./tool-catalog.ts";
-import { RISK_ORDER, createApprovalRules, type ApprovalRoute } from "./approval-rules.ts";
+import {
+  RISK_ORDER,
+  RuleChangeRefusal,
+  createApprovalRules,
+  type ApprovalRoute,
+} from "./approval-rules.ts";
 
 export type { ApprovalRoute };
 
@@ -88,6 +93,8 @@ const REFUSAL_MESSAGES: Record<RefusalCode, string> = {
   approval_mismatch: "This Approval no longer matches the call that is waiting.",
   approval_password_required: "Enter your password to approve a destructive call.",
   approval_password_rejected: "That password is not right, so the call is still waiting.",
+  approval_standing_unavailable:
+    "Standing Approval can't be granted for this call, so it is still waiting.",
 };
 
 /** Why an answer was not accepted, mapped onto the protocol's error codes. */
@@ -202,7 +209,7 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
     );
     CREATE INDEX IF NOT EXISTS approvals_waiting ON approvals (profile_id, thread_id, status);
   `);
-  const rules = createApprovalRules(db, now);
+  const { grantStandingWithin, announceRecorded, ...rules } = createApprovalRules(db, now);
   const columns = new Set(
     (db.prepare("PRAGMA table_info(approvals)").all() as unknown as { name: string }[]).map(
       (column) => column.name,
@@ -310,6 +317,24 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
       } catch {
         // A view that fails to update catches up from its next snapshot.
       }
+    }
+  }
+
+  /**
+   * Grants the decider's Standing Approval for the Tool behind `row`, inside `claim`'s transaction.
+   * Only an approval of a `write` call from the decider's own Agent can carry it.
+   */
+  function grantStanding(row: Row, deciderId: string, decision: ApprovalDecision) {
+    if (decision !== "approve" || row.profile_id !== deciderId || row.risk !== "write") {
+      throw new ApprovalRefusal("approval_standing_unavailable");
+    }
+    try {
+      return grantStandingWithin(deciderId, row.tool);
+    } catch (error) {
+      if (error instanceof RuleChangeRefusal) {
+        throw new ApprovalRefusal("approval_standing_unavailable");
+      }
+      throw error;
     }
   }
 
@@ -537,14 +562,26 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
      * answers, with the digest it was shown, is accepted; the first answer wins atomically and later
      * ones are refused. Approving a `destructive` call also needs the decider's password, checked by
      * the caller. The thing behind it is settled in the same transaction.
+     *
+     * With `allowFromNowOn`, approving also grants the decider's Standing Approval for the Tool, in
+     * the same transaction, so neither is recorded without the other. It is accepted only when the
+     * decider is the Profile whose Agent made the call, the call is `write` and the rules allow the
+     * grant; otherwise the answer is refused and the Approval keeps waiting.
      */
     claim(
       deciderId: string,
-      answer: { approvalId: string; digest: string; decision: ApprovalDecision; note?: string },
+      answer: {
+        approvalId: string;
+        digest: string;
+        decision: ApprovalDecision;
+        note?: string;
+        allowFromNowOn?: boolean;
+      },
       checks: { passwordVerified: boolean },
     ): ClaimedAnswer & { source: ApprovalSource } {
       db.exec("BEGIN IMMEDIATE");
       let claimed: ClaimedAnswer & { source: ApprovalSource };
+      let granted: number | undefined;
       try {
         const row = byId(answer.approvalId);
         if (row?.decider_id !== deciderId || row.status !== "pending" || isDue(row)) {
@@ -557,6 +594,9 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
           !checks.passwordVerified
         ) {
           throw new ApprovalRefusal("approval_password_required");
+        }
+        if (answer.allowFromNowOn === true) {
+          granted = grantStanding(row, deciderId, answer.decision);
         }
         const settler = row.source_ref === null ? undefined : settlers.get(row.source);
         const outcome =
@@ -581,6 +621,7 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
         throw error;
       }
       announce(claimed.approval, deciderId);
+      announceRecorded(granted);
       return claimed;
     },
   };

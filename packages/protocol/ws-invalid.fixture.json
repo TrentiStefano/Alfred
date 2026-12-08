@@ -94,6 +94,17 @@
         "digest": "3f1c9a2be4d07a6655c1d0b8e9f2a7c4d3b1e0f9a8c7b6d5e4f3a2b1c0d9e8f7",
         "password": ""
       }
+    },
+    {
+      "name": "approval decision with a non-boolean allowFromNowOn",
+      "payload": {
+        "type": "approval_decision",
+        "requestId": "req-apv-4",
+        "approvalId": "apv-003",
+        "decision": "approve",
+        "digest": "3f1c9a2be4d07a6655c1d0b8e9f2a7c4d3b1e0f9a8c7b6d5e4f3a2b1c0d9e8f7",
+        "allowFromNowOn": "yes"
+      }
     }
   ],
   "daemon": [

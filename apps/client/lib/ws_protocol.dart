@@ -67,7 +67,8 @@ enum ProtocolErrorCode {
   approvalUnavailable('approval_unavailable'),
   approvalMismatch('approval_mismatch'),
   approvalPasswordRequired('approval_password_required'),
-  approvalPasswordRejected('approval_password_rejected');
+  approvalPasswordRejected('approval_password_rejected'),
+  approvalStandingUnavailable('approval_standing_unavailable');
 
   const ProtocolErrorCode(this.wireValue);
   final String wireValue;
@@ -239,6 +240,7 @@ final class ClientApprovalDecisionMessage extends ClientMessage {
     required this.digest,
     this.note,
     this.password,
+    this.allowFromNowOn,
   });
 
   final String requestId;
@@ -249,6 +251,10 @@ final class ClientApprovalDecisionMessage extends ClientMessage {
 
   /// The answering Profile's password, needed to approve a destructive call.
   final String? password;
+
+  /// Whether approving also grants the Profile's Standing Approval for the
+  /// Tool, in the same step.
+  final bool? allowFromNowOn;
 
   static ClientApprovalDecisionMessage fromJsonObject(Object? decoded) {
     final Map<String, Object?> map = _expectStrictObject(
@@ -261,6 +267,7 @@ final class ClientApprovalDecisionMessage extends ClientMessage {
         'digest',
         'note',
         'password',
+        'allowFromNowOn',
       },
       context: 'approval_decision',
     );
@@ -281,6 +288,13 @@ final class ClientApprovalDecisionMessage extends ClientMessage {
         map['password'],
         'approval_decision.password',
       ),
+      allowFromNowOn: switch (map['allowFromNowOn']) {
+        null => null,
+        final bool value => value,
+        final Object? other => throw FormatException(
+          'Invalid approval_decision.allowFromNowOn: $other',
+        ),
+      },
     );
   }
 
@@ -294,6 +308,7 @@ final class ClientApprovalDecisionMessage extends ClientMessage {
       'digest': digest,
       if (note != null) 'note': note,
       if (password != null) 'password': password,
+      if (allowFromNowOn != null) 'allowFromNowOn': allowFromNowOn,
     };
   }
 }

@@ -31,6 +31,7 @@ export const ProtocolErrorCodeSchema = z.enum([
   "approval_mismatch",
   "approval_password_required",
   "approval_password_rejected",
+  "approval_standing_unavailable",
 ]);
 export type ProtocolErrorCode = z.infer<typeof ProtocolErrorCodeSchema>;
 
