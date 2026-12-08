@@ -32,6 +32,32 @@
   <title>Alfred</title>
   <link rel="manifest" href="manifest.json">
   <script src="alfred_push.js"></script>
+  <script>
+    // Keep a copy of the app shell, so Alfred opens and says "Not connected" when the daemon is
+    // out of reach. Only when the daemon served this page: it owns the origin and its routes.
+    (function () {
+      "use strict";
+      if (!("serviceWorker" in navigator)) return;
+      if (document.querySelector('meta[name="alfred-daemon"]') === null) return;
+      window.addEventListener("load", function () {
+        navigator.serviceWorker
+          .register("alfred_service_worker.js")
+          .then(function () {
+            return navigator.serviceWorker.ready;
+          })
+          .then(function (registration) {
+            // Files this launch loaded before the worker took over, such as CanvasKit.
+            var urls = performance.getEntriesByType("resource").map(function (entry) {
+              return entry.name;
+            });
+            registration.active.postMessage({ type: "alfred-cache-loaded", urls: urls });
+          })
+          .catch(function () {
+            // Without the worker, Alfred still works whenever the daemon is reachable.
+          });
+      });
+    })();
+  </script>
 </head>
 <body>
   <!--
