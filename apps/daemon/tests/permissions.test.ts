@@ -201,8 +201,7 @@ describe("Approval rules on the Permissions page", () => {
         await client.next(isSnapshot);
         return client;
       },
-      async addMember() {
-        const username = "example-member";
+      async addMember(username = "example-member") {
         await profiles.store.create(ownerSession.token, username, "a-temporary-member-password");
         const temporary = ProfileSessionSchema.parse(
           await (
@@ -426,6 +425,47 @@ describe("Approval rules on the Permissions page", () => {
     ]);
     expect(history.changes.every((entry) => !Number.isNaN(Date.parse(entry.at)))).toBe(true);
   });
+
+  it("shows a Profile the household changes that affect its calls, including Alfred's own", async () => {
+    const daemon = await startDaemon({
+      beforeStart: (store) => {
+        // A migration on start changes a rule as Alfred.
+        store.approvals.change("alfred", {
+          kind: "owner_explicit",
+          tool: "alfred_delete_note",
+          required: true,
+        });
+      },
+    });
+    const member = await daemon.addMember();
+    await daemon.request("/auth/permissions/rules", daemon.ownerToken, {
+      kind: "risk_level",
+      tool: "alfred_save_note",
+      risk: "destructive",
+    });
+
+    const response = await daemon.request("/auth/permissions/history", member.token);
+
+    expect(response.status).toBe(200);
+    const { changes } = RuleHistorySchema.parse(response.body);
+    expect(
+      changes.map(({ actor, tool, kind, profile, from, to }) => [
+        actor,
+        tool,
+        kind,
+        profile,
+        from,
+        to,
+      ]),
+    ).toEqual([
+      [null, "alfred_delete_note", "owner_explicit", null, false, true],
+      ["owner", "alfred_save_note", "risk_level", null, null, "destructive"],
+    ]);
+    expect(await daemon.request("/auth/permissions/history", "")).toEqual({
+      status: 401,
+      body: { error: "unauthorized" },
+    });
+  });
   it("keeps the rules of a Tool that is no longer registered and shows it as not available", async () => {
     const daemon = await startDaemon({
       beforeStart: (_store, dataDir) => {
@@ -621,6 +661,28 @@ describe("Approval rules on the Permissions page", () => {
         to: null,
       },
     ]);
+  });
+
+  it("shows a Profile's stricter level in its own history and the Owner's, never another Profile's", async () => {
+    const daemon = await startDaemon();
+    const member = await daemon.addMember();
+    const other = await daemon.addMember("example-other-member");
+    const raise = (token: string) =>
+      daemon.request("/auth/permissions/rules", token, {
+        kind: "profile_risk_level",
+        tool: "alfred_save_note",
+        risk: "destructive",
+      });
+    await raise(member.token);
+    await raise(other.token);
+
+    const levelsIn = async (token: string) =>
+      RuleHistorySchema.parse((await daemon.request("/auth/permissions/history", token)).body)
+        .changes.filter((entry) => entry.kind === "profile_risk_level")
+        .map((entry) => entry.profile);
+    expect(await levelsIn(member.token)).toEqual([member.username]);
+    expect(await levelsIn(other.token)).toEqual([other.username]);
+    expect(await levelsIn(daemon.ownerToken)).toEqual([member.username, other.username]);
   });
 
   it("asks for the password on a Profile's next save once it made saving destructive, and leaves other Profiles alone", async () => {

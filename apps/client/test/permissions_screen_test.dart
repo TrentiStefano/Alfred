@@ -88,6 +88,9 @@ class _FakeRules {
   String? saveNoteBaseline;
   bool saveNoteOwnerExplicit = false;
 
+  /// The rule-change history this viewer may read, oldest first.
+  final List<Map<String, Object?>> history = <Map<String, Object?>>[];
+
   /// The signed-in Profile's own stricter level for "Save a note".
   String? saveNoteOwnRisk;
 
@@ -183,6 +186,11 @@ class _FakeRules {
         }
         return http.Response(
           jsonEncode(<String, Object?>{'tool': _saveNote}),
+          200,
+        );
+      case '/auth/permissions/history':
+        return http.Response(
+          jsonEncode(<String, Object?>{'changes': history}),
           200,
         );
       case '/auth/agents/main/appearance':
@@ -506,4 +514,183 @@ void main() {
       findsOneWidget,
     );
   });
+
+  for (final MapEntry<String, Size> viewport in _viewports.entries) {
+    testWidgets(
+      'the Owner reads every rule change, newest first, on ${viewport.key}',
+      (WidgetTester tester) async {
+        final _FakeRules rules = _FakeRules(owner: true);
+        rules.history.addAll(<Map<String, Object?>>[
+          _historyEntry(
+            1,
+            actor: null,
+            tool: 'alfred_delete_note',
+            kind: 'owner_explicit',
+            from: false,
+            to: true,
+          ),
+          _historyEntry(
+            2,
+            actor: 'fixture-owner',
+            tool: 'alfred_save_note',
+            kind: 'risk_level',
+            from: null,
+            to: 'destructive',
+          ),
+          _historyEntry(
+            3,
+            actor: 'example-member',
+            tool: 'alfred_save_note',
+            kind: 'risk_level',
+            profile: 'example-member',
+            from: 'read',
+            to: null,
+          ),
+        ]);
+        await _pumpSignedIn(tester, rules, viewport.value);
+        await _openPermissions(tester, viewport.key);
+        await _scrollToEntry(tester, 1);
+
+        expect(find.text('Change history'), findsOneWidget);
+        // A migration changed this rule, so Alfred is its actor.
+        final Finder migration = _historyEntryFinder(1);
+        expect(_entryText(migration, 'Alfred'), findsOneWidget);
+        expect(_entryText(migration, 'Owner explicit Approval'), findsOne);
+        expect(_entryText(migration, 'off → on'), findsOneWidget);
+        expect(
+          _entryText(_historyEntryFinder(2), 'default → destructive'),
+          findsOneWidget,
+        );
+        expect(_entryText(_historyEntryFinder(2), 'Household'), findsOne);
+        expect(
+          _entryText(_historyEntryFinder(3), 'For example-member'),
+          findsOneWidget,
+        );
+        expect(
+          tester.getTopLeft(_historyEntryFinder(3)).dy,
+          lessThan(tester.getTopLeft(_historyEntryFinder(2)).dy),
+        );
+        expect(
+          tester.getTopLeft(_historyEntryFinder(2)).dy,
+          lessThan(tester.getTopLeft(migration).dy),
+        );
+      },
+    );
+
+    testWidgets(
+      'a Profile reads the changes that affect it on ${viewport.key}',
+      (WidgetTester tester) async {
+        final _FakeRules rules = _FakeRules(owner: false);
+        rules.history.add(
+          _historyEntry(
+            1,
+            actor: 'fixture-owner',
+            tool: 'alfred_save_note',
+            kind: 'risk_level',
+            from: 'write',
+            to: 'destructive',
+          ),
+        );
+        await _pumpSignedIn(tester, rules, viewport.value);
+        await _openPermissions(tester, viewport.key);
+        await _scrollToEntry(tester, 1);
+
+        final Finder entry = _historyEntryFinder(1);
+        expect(_entryText(entry, 'Save a note'), findsOneWidget);
+        expect(_entryText(entry, 'fixture-owner'), findsOneWidget);
+        expect(_entryText(entry, 'write → destructive'), findsOneWidget);
+      },
+    );
+  }
+
+  testWidgets('a change to a Tool Alfred no longer registers shows its name', (
+    WidgetTester tester,
+  ) async {
+    final _FakeRules rules = _FakeRules(owner: true);
+    rules.history.add(
+      _historyEntry(
+        1,
+        actor: 'fixture-owner',
+        tool: 'example_retired_tool',
+        kind: 'risk_level',
+        from: null,
+        to: 'write',
+      ),
+    );
+    await _pumpSignedIn(tester, rules, _viewports['desktop']!);
+    await _openPermissions(tester, 'desktop');
+    await _scrollToEntry(tester, 1);
+
+    expect(
+      _entryText(_historyEntryFinder(1), 'example_retired_tool'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('a new rule change reaches the open history live', (
+    WidgetTester tester,
+  ) async {
+    final _FakeRules rules = _FakeRules(owner: false);
+    final _FakeDaemonSocket socket = await _pumpSignedIn(
+      tester,
+      rules,
+      _viewports['iPhone']!,
+    );
+    await _openPermissions(tester, 'iPhone');
+    await _scrollTo(tester, 'No rule changes yet.');
+
+    final Map<String, Object?> change = _historyEntry(
+      1,
+      actor: 'fixture-owner',
+      tool: 'alfred_save_note',
+      kind: 'owner_explicit',
+      from: false,
+      to: true,
+    );
+    rules.history.add(change);
+    socket.send(
+      DaemonRulesChangedMessage(
+        protocolVersion: 1,
+        change: RuleChange.fromJsonObject(change),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('No rule changes yet.'), findsNothing);
+    expect(_entryText(_historyEntryFinder(1), 'off → on'), findsOneWidget);
+  });
+}
+
+Map<String, Object?> _historyEntry(
+  int id, {
+  required String? actor,
+  required String tool,
+  required String kind,
+  String? profile,
+  required Object? from,
+  required Object? to,
+}) => <String, Object?>{
+  'id': id,
+  'at': '2026-12-0${id}T09:30:00.000Z',
+  'actor': actor,
+  'tool': tool,
+  'kind': kind,
+  'profile': profile,
+  'from': from,
+  'to': to,
+};
+
+Finder _historyEntryFinder(int id) =>
+    find.byKey(ValueKey<String>('rule-change-$id'));
+
+Finder _entryText(Finder entry, String text) =>
+    find.descendant(of: entry, matching: find.textContaining(text));
+
+Future<void> _scrollToEntry(WidgetTester tester, int id) async {
+  await tester.scrollUntilVisible(
+    _historyEntryFinder(id),
+    200,
+    scrollable: find.byType(Scrollable).last,
+  );
+  await tester.pumpAndSettle();
 }

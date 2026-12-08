@@ -5,6 +5,7 @@ import 'package:phosphor_icons/phosphor_icons.dart';
 
 import 'profile_client.dart';
 import 'ws_client.dart';
+import 'ws_protocol.dart' show RuleChange;
 
 const List<String> _riskLevels = <String>['read', 'write', 'destructive'];
 
@@ -50,6 +51,11 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
   int _loadedRevision = -1;
   int _request = 0;
 
+  /// The rule changes this Profile may read, oldest first, once loaded.
+  List<RuleChange>? _history;
+  bool _historyError = false;
+  int _historyRequest = 0;
+
   /// Tools with a change on its way to the daemon.
   final Set<String> _saving = <String>{};
 
@@ -73,6 +79,7 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
   Future<void> _load() async {
     final int request = ++_request;
     _loadedRevision = widget.client.rulesRevision;
+    unawaited(_loadHistory());
     try {
       final List<ToolRules> tools = await widget.profiles.loadPermissions(
         widget.token,
@@ -85,6 +92,23 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
     } catch (_) {
       if (!mounted || request != _request) return;
       setState(() => _loadError = 'The Approval rules could not be loaded.');
+    }
+  }
+
+  Future<void> _loadHistory() async {
+    final int request = ++_historyRequest;
+    try {
+      final List<RuleChange> history = await widget.profiles.loadRuleHistory(
+        widget.token,
+      );
+      if (!mounted || request != _historyRequest) return;
+      setState(() {
+        _history = history;
+        _historyError = false;
+      });
+    } catch (_) {
+      if (!mounted || request != _historyRequest) return;
+      setState(() => _historyError = true);
     }
   }
 
@@ -182,6 +206,109 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
                   unawaited(_change(rules.tool, change)),
             ),
         ],
+        _RuleHistory(
+          history: _history,
+          failed: _historyError,
+          labels: <String, String>{
+            for (final ToolRules rules in tools) rules.tool: rules.label,
+          },
+        ),
+      ],
+    );
+  }
+}
+
+/// Names for the rule kinds this app knows; any other kind is shown by its
+/// own name, so new kinds appear without a change here.
+const Map<String, String> _ruleKindLabels = <String, String>{
+  'risk_level': 'Risk level',
+  'owner_explicit': 'Owner explicit Approval',
+  'profile_risk_level': 'Own Risk level',
+};
+
+String _ruleKindLabel(String kind) {
+  final String? known = _ruleKindLabels[kind];
+  if (known != null) return known;
+  final String words = kind.replaceAll('_', ' ');
+  return words.isEmpty ? kind : words[0].toUpperCase() + words.substring(1);
+}
+
+String _ruleValueText(Object? value) => switch (value) {
+  null => 'default',
+  true => 'on',
+  false => 'off',
+  _ => '$value',
+};
+
+String _twoDigits(int value) => value.toString().padLeft(2, '0');
+
+String _changeTime(String at) {
+  final DateTime time = DateTime.parse(at).toLocal();
+  return '${time.year}-${_twoDigits(time.month)}-${_twoDigits(time.day)} '
+      '${_twoDigits(time.hour)}:${_twoDigits(time.minute)}';
+}
+
+/// The rule-change history, newest first: who changed what, when, for which
+/// Tool and Profile, and the old and new value. A rule change sends no
+/// notification; this is where a Profile learns about it.
+class _RuleHistory extends StatelessWidget {
+  const _RuleHistory({
+    required this.history,
+    required this.failed,
+    required this.labels,
+  });
+
+  final List<RuleChange>? history;
+  final bool failed;
+
+  /// Tool labels by Tool name, for the Tools Alfred lists.
+  final Map<String, String> labels;
+
+  @override
+  Widget build(BuildContext context) {
+    final TextTheme text = Theme.of(context).textTheme;
+    final List<RuleChange>? changes = history;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Padding(
+          padding: const EdgeInsets.only(top: 24, bottom: 8),
+          child: Text('Change history', style: text.titleMedium),
+        ),
+        if (changes == null)
+          Text(
+            failed
+                ? 'The change history could not be loaded.'
+                : 'Loading the change history…',
+          )
+        else if (changes.isEmpty)
+          const Text('No rule changes yet.')
+        else
+          for (final RuleChange change in changes.reversed)
+            Padding(
+              key: ValueKey<String>('rule-change-${change.id}'),
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    '${labels[change.tool] ?? change.tool}: '
+                    '${_ruleKindLabel(change.kind)}',
+                    style: text.titleSmall,
+                  ),
+                  Text(
+                    '${_ruleValueText(change.from)} → '
+                    '${_ruleValueText(change.to)}',
+                  ),
+                  Text(
+                    '${change.profile == null ? 'Household' : 'For ${change.profile}'}'
+                    ' · by ${change.actor ?? 'Alfred'}'
+                    ' · ${_changeTime(change.at)}',
+                    style: text.bodySmall,
+                  ),
+                ],
+              ),
+            ),
       ],
     );
   }

@@ -20,7 +20,8 @@ const REFUSAL_STATUS = {
  * Profile may change.
  * - `GET /auth/permissions`: every Tool with the rules in force for the viewer.
  * - `POST /auth/permissions/rules`: change one rule; answers with that Tool's rules.
- * - `GET /auth/permissions/history`: the rule-change history (Owner only for now).
+ * - `GET /auth/permissions/history`: the rule-change history: all of it for the Owner, and for a
+ *   Profile the entries that affect its calls.
  */
 export function permissionsHttp(store: ProfileStore) {
   return async (req: IncomingMessage, path: string, reply: Reply): Promise<void> => {
@@ -35,8 +36,7 @@ export function permissionsHttp(store: ProfileStore) {
       return;
     }
     if (path === "/auth/permissions/history" && req.method === "GET") {
-      if (!identity.owner) reply(403, { error: "rule_owner_only" });
-      else reply(200, { changes: store.approvals.history() });
+      reply(200, { changes: store.approvals.history(identity) });
       return;
     }
     if (path === "/auth/permissions/rules" && req.method === "POST") {
