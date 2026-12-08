@@ -6,15 +6,6 @@ import type { ProfileStore } from "./profiles.ts";
 
 type Reply = (status: number, payload: unknown) => void;
 
-const REFUSAL_STATUS = {
-  invalid_rule_change: 400,
-  rule_not_allowed: 403,
-  rule_owner_only: 403,
-  rule_below_baseline: 409,
-  rule_destructive_standing: 409,
-  rule_unknown_tool: 404,
-} as const;
-
 /**
  * The Permissions page's routes. Being signed in is enough authority; the rules decide what each
  * Profile may change.
@@ -38,7 +29,7 @@ export function permissionsHttp(store: ProfileStore) {
     if (path === "/auth/permissions" && req.method === "GET") {
       reply(200, {
         tools: store.approvals.toolRules(identity.id),
-        regrantNotice: store.regrantNoticeShown(identity.id),
+        regrantNotice: store.regrantNoticePending(identity.id),
       });
       return;
     }
@@ -63,16 +54,13 @@ export function permissionsHttp(store: ProfileStore) {
         reply(401, { error: "unauthorized" });
         return;
       }
-      const request = RuleChangeRequestSchema.safeParse(body);
-      if (!request.success) {
-        reply(400, { error: "invalid_rule_change" });
-        return;
-      }
       try {
+        const request = RuleChangeRequestSchema.safeParse(body);
+        if (!request.success) throw new RuleChangeRefusal("invalid_rule_change");
         reply(200, { tool: store.approvals.change(actor, request.data) });
       } catch (error) {
         if (!(error instanceof RuleChangeRefusal)) throw error;
-        reply(REFUSAL_STATUS[error.code], { error: error.code });
+        reply(error.status, { error: error.code });
       }
       return;
     }

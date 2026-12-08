@@ -51,7 +51,7 @@ class ThreadScreen extends StatefulWidget {
   final VoidCallback? toggleTheme;
   final String? sessionToken;
 
-  /// Whether the signed-in Profile is the Owner, who may change household rules.
+  /// Whether the signed-in Profile is the Owner, who may change the rules for every Profile.
   final bool owner;
   final VoidCallback? onSessionExpired;
   final VoidCallback? onProfile;
@@ -181,7 +181,8 @@ class _ThreadScreenState extends State<ThreadScreen> {
   }
 
   /// Reads which Tools offer "Approve and allow from now on": those where the
-  /// Owner allows Standing Approval and the Profile's own calls are `write`.
+  /// Owner allows Standing Approval without Owner explicit Approval, and the
+  /// Profile's own calls are `write`.
   Future<void> _loadStandingOffers() async {
     final ProfileClient? profiles = _profiles;
     final String? token = widget.sessionToken;
@@ -194,7 +195,12 @@ class _ThreadScreenState extends State<ThreadScreen> {
       setState(() {
         _standingOffers = <String>{
           for (final ToolRules tool in tools)
-            if (tool.standingAllowed && tool.effectiveRisk == 'write')
+            // Under Owner explicit Approval every call asks the Owner, so
+            // a Standing Approval would never apply.
+            if (tool.governed &&
+                tool.standingAllowed &&
+                !tool.ownerExplicit &&
+                tool.effectiveRisk == 'write')
               tool.tool,
         };
       });

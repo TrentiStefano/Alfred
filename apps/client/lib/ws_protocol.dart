@@ -1128,8 +1128,8 @@ final class DaemonErrorMessage extends DaemonMessage {
   }
 }
 
-/// A Tool call's consequence, as the daemon names it.
-const Set<String> kRiskLevels = <String>{'read', 'write', 'destructive'};
+/// A Tool call's consequence, as the daemon names it, least strict first.
+const List<String> kRiskLevels = <String>['read', 'write', 'destructive'];
 
 /// The kinds of Approval rule a change can touch.
 const Set<String> kRuleKinds = <String>{
@@ -1138,6 +1138,7 @@ const Set<String> kRuleKinds = <String>{
   'standing_allowed',
   'standing_approval',
   'profile_risk_level',
+  'shopping_list_automatic',
 };
 
 /// One entry of the daemon's append-only Approval rule-change history.
@@ -1161,7 +1162,7 @@ class RuleChange {
   final String tool;
   final String kind;
 
-  /// The username of the Profile the rule applies to, or null for the whole household.
+  /// The username of the Profile the rule applies to, or null for every Profile.
   final String? profile;
 
   /// A Risk level, a switch, or null for the default.

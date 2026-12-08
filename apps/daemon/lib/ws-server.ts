@@ -18,6 +18,7 @@ import {
 } from "@alfred/protocol";
 import { AgentRuntimeError, type AgentRuntime, type ThreadDeltaEvent } from "./agent-runtime.ts";
 import { answerApproval as answerProfileApproval } from "./approval-answers.ts";
+import { OWNER_ID } from "./approval-rules.ts";
 import { ApprovalRefusal } from "./approvals.ts";
 import type { ProfileAccess } from "./profiles.ts";
 
@@ -88,11 +89,11 @@ export function attachWebSocketServer(
         }, 1000);
   checkSessions?.unref();
 
-  /** A rule change reaches the Owner and every Profile it applies to; a household rule reaches all. */
+  /** A rule change reaches the Owner and every Profile it applies to; a rule for every Profile reaches all. */
   function sendRuleChange(change: RuleChange, profileId: string | null): void {
     for (const conn of connections) {
       if (!conn.live || conn.profileId === undefined) continue;
-      if (profileId !== null && conn.profileId !== profileId && conn.profileId !== "owner")
+      if (profileId !== null && conn.profileId !== profileId && conn.profileId !== OWNER_ID)
         continue;
       if (!authorized(conn)) continue;
       sendMessage(conn.socket, createRulesChangedMessage({ change }));

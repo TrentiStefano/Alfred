@@ -13,6 +13,7 @@ import {
   vapidKeySource,
 } from "./index.ts";
 import { loadMainAgentDefinition } from "./lib/agent-config.ts";
+import { SEARXNG_SEARCH_TOOL } from "./lib/tool-catalog.ts";
 
 const localEnvPath = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", ".env");
 if (existsSync(localEnvPath)) {
@@ -69,13 +70,15 @@ if (process.argv[2] === "rotate-push-keys") {
   await serve();
 }
 
+const searxngEnabled = process.env.ALFRED_SEARXNG_ENABLED === "true";
+
 function createOwnerRuntime(sqlitePath: string, store: ReturnType<typeof openProfiles>) {
   return createPiDurableAgentRuntime({
     sqlitePath,
     shoppingLists: { store, profileId: "owner" },
     approvals: { store: store.approvals, notes: store.demoNotes, profileId: "owner" },
     searxng: {
-      enabled: process.env.ALFRED_SEARXNG_ENABLED === "true",
+      enabled: searxngEnabled,
       ...(process.env.ALFRED_SEARXNG_IMAGE !== undefined
         ? { image: process.env.ALFRED_SEARXNG_IMAGE }
         : {}),
@@ -108,10 +111,14 @@ function createProfileRuntime(
 }
 
 async function serve() {
-  const profiles = openProfileRuntimes(dataDir, (sqlitePath, owner, profileId, store) =>
-    owner
-      ? createOwnerRuntime(sqlitePath, store)
-      : createProfileRuntime(sqlitePath, profileId, store),
+  const profiles = openProfileRuntimes(
+    dataDir,
+    (sqlitePath, owner, profileId, store) =>
+      owner
+        ? createOwnerRuntime(sqlitePath, store)
+        : createProfileRuntime(sqlitePath, profileId, store),
+    // The Permissions page shows a Connector's Tools as available only while it is installed.
+    { enabledConnectors: searxngEnabled ? [SEARXNG_SEARCH_TOOL.source.name] : [] },
   );
   if (existsSync(join(dataDir, "main.sqlite"))) await profiles.runtimeFor("owner");
   const serveWeb = existsSync(join(webRoot, "index.html"));

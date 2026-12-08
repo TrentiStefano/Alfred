@@ -14,17 +14,22 @@ export const ToolSourceSchema = z.strictObject({
 export type ToolSource = z.infer<typeof ToolSourceSchema>;
 
 /**
- * One Tool on the Permissions page, with the rules in force for the Profile viewing it. A Tool that
- * is no longer registered keeps its rules and shows as not `available`, without a built-in Risk
- * level or source.
+ * One Tool on the Permissions page, with the rules in force for the Profile viewing it. A Tool the
+ * daemon doesn't install now, such as one of a disabled Connector, shows as not `available`; one
+ * Alfred no longer knows at all keeps its rules and also has no built-in Risk level or source.
  */
 export const ToolRulesSchema = z.strictObject({
   tool: ToolNameSchema,
   label: z.string().min(1),
   available: z.boolean(),
+  /**
+   * Whether these rules decide the Tool's calls. A Tool they never route (such as a Shopping List
+   * Tool whose batch asks when it is added) is listed, but its rules can't be changed.
+   */
+  governed: z.boolean(),
   builtInRisk: RiskLevelSchema.exactOptional(),
   source: ToolSourceSchema.exactOptional(),
-  /** The Owner's household baseline, or `null` when the built-in Risk level applies. */
+  /** The Owner's baseline for every Profile, or `null` when the built-in Risk level applies. */
   baseline: RiskLevelSchema.nullable(),
   /** Whether every call to the Tool needs the Owner's own Approval. */
   ownerExplicit: z.boolean(),
@@ -65,12 +70,14 @@ export const RuleKindSchema = z.enum([
   "profile_risk_level",
   "standing_allowed",
   "standing_approval",
+  /** The Shopping List's former "automatic" mode, dropped by Alfred when it moved onto these rules. */
+  "shopping_list_automatic",
 ]);
 export type RuleKind = z.infer<typeof RuleKindSchema>;
 
 /**
  * `POST /auth/permissions/rules`: one rule change.
- * - `risk_level`: the Owner's household baseline; `null` resets it to the built-in Risk level.
+ * - `risk_level`: the Owner's baseline for every Profile; `null` resets it to the built-in Risk level.
  * - `owner_explicit`: whether every call needs the Owner's own Approval.
  * - `profile_risk_level`: a stricter Risk level for the signed-in Profile's own calls, never below
  *   the Owner's baseline; `null` removes it.
@@ -116,6 +123,10 @@ export const RuleChangeRefusalCodeSchema = z.enum([
   "rule_below_baseline",
   "rule_destructive_standing",
   "rule_unknown_tool",
+  /** Owner explicit Approval and Standing Approval never apply to a `read` Tool, which never asks. */
+  "rule_read_tool",
+  /** The rules never route this Tool's calls, so they can't be changed for it. */
+  "rule_not_governed",
 ]);
 export type RuleChangeRefusalCode = z.infer<typeof RuleChangeRefusalCodeSchema>;
 
@@ -131,7 +142,7 @@ export const RuleChangeSchema = z.strictObject({
   actor: z.string().min(1).nullable(),
   tool: ToolNameSchema,
   kind: RuleKindSchema,
-  /** The username of the Profile the rule applies to, or `null` for the whole household. */
+  /** The username of the Profile the rule applies to, or `null` for every Profile. */
   profile: z.string().min(1).nullable(),
   from: RuleValueSchema,
   to: RuleValueSchema,
@@ -140,7 +151,7 @@ export type RuleChange = z.infer<typeof RuleChangeSchema>;
 
 /**
  * `GET /auth/permissions/history`: rule changes, oldest first. The Owner reads every entry; a
- * Profile reads the household changes and those made to its own rules.
+ * Profile reads the changes for every Profile and those made to its own rules.
  */
 export const RuleHistorySchema = z.strictObject({
   changes: z.array(RuleChangeSchema),
@@ -156,7 +167,7 @@ export const StandingCallSchema = z.strictObject({
   agentName: z.string().min(1),
   threadId: z.string().min(1),
   /** The history entry that granted the Standing Approval which let the call through. */
-  grant: z.number().int().positive(),
+  grantChangeId: z.number().int().positive(),
 });
 export type StandingCall = z.infer<typeof StandingCallSchema>;
 

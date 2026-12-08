@@ -81,6 +81,7 @@ class ToolRules {
     required this.tool,
     required this.label,
     required this.available,
+    this.governed = true,
     required this.builtInRisk,
     required this.source,
     required this.baseline,
@@ -101,6 +102,7 @@ class ToolRules {
       tool: data['tool'] as String,
       label: data['label'] as String,
       available: data['available'] as bool,
+      governed: data['governed'] as bool,
       builtInRisk: data['builtInRisk'] as String?,
       source: source == null
           ? null
@@ -125,12 +127,17 @@ class ToolRules {
   final String tool;
   final String label;
 
-  /// False when Alfred no longer registers the Tool; its rules are kept.
+  /// False when the daemon doesn't install the Tool now, such as one of a
+  /// disabled Connector or one Alfred no longer knows; its rules are kept.
   final bool available;
+
+  /// Whether the Approval rules decide this Tool's calls. One they never route
+  /// is listed, but its rules can't be changed.
+  final bool governed;
   final String? builtInRisk;
   final ToolSource? source;
 
-  /// The Owner's household baseline, or null when the built-in Risk level applies.
+  /// The Owner's baseline for every Profile, or null when the built-in Risk level applies.
   final String? baseline;
   final bool ownerExplicit;
   final String effectiveRisk;

@@ -341,7 +341,15 @@ describe("Shopping List batches on the shared Approval rules", () => {
     const { dir, memberToken } = await legacyDatabase({ mode: "automatic", ownerExplicit: false });
     const daemon = await startDaemon(dir, [["Rice"]]);
 
-    expect(await daemon.history()).toEqual([]);
+    const dropped = {
+      actor: null,
+      tool: BATCH_TOOL,
+      kind: "shopping_list_automatic",
+      profile: null,
+      from: true,
+      to: false,
+    };
+    expect(await daemon.history()).toMatchObject([dropped]);
     expect(await daemon.batchRules(memberToken)).toMatchObject({
       ownerExplicit: false,
       standingAllowed: false,
@@ -355,7 +363,7 @@ describe("Shopping List batches on the shared Approval rules", () => {
     expect(daemon.store.shoppingListItems("shared")).toEqual([]);
 
     const again = await restart(dir);
-    expect(await again.history()).toEqual([]);
+    expect(await again.history()).toMatchObject([dropped]);
   });
 
   it("lets Profiles grant Standing Approval, drops per-list grants and asks to grant again", async () => {
@@ -368,6 +376,14 @@ describe("Shopping List batches on the shared Approval rules", () => {
 
     expect(await daemon.history()).toMatchObject([
       { actor: null, tool: BATCH_TOOL, kind: "standing_allowed", from: false, to: true },
+      {
+        actor: null,
+        tool: BATCH_TOOL,
+        kind: "standing_approval",
+        profile: MEMBER,
+        from: true,
+        to: false,
+      },
     ]);
     expect(await daemon.batchRules(memberToken)).toMatchObject({
       standingAllowed: true,
@@ -398,7 +414,7 @@ describe("Shopping List batches on the shared Approval rules", () => {
     await memberDevice.next(approvalWithStatus("rejected"));
 
     expect(
-      (await daemon.request("/auth/shopping-list", memberToken, { dismissRegrantNotice: true }))
+      (await daemon.request("/auth/permissions/regrant-notice", memberToken, { dismissed: true }))
         .status,
     ).toBe(200);
     expect(await daemon.regrantNotice(memberToken)).toEqual({
@@ -432,7 +448,7 @@ describe("Shopping List batches on the shared Approval rules", () => {
       permissions: false,
       shoppingList: false,
     });
-    expect(await again.history()).toHaveLength(2);
+    expect(await again.history()).toHaveLength(3);
     expect(await again.batchRules(memberToken)).toMatchObject({ standingApproval: true });
   });
 
@@ -443,7 +459,7 @@ describe("Shopping List batches on the shared Approval rules", () => {
       memberGrant: true,
     });
     const daemon = await startDaemon(dir);
-    expect(await daemon.history()).toHaveLength(2);
+    expect(await daemon.history()).toHaveLength(3);
     expect(
       (await daemon.request("/auth/permissions/regrant-notice", memberToken, { dismissed: true }))
         .status,

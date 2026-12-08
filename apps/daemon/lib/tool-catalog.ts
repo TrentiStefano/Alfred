@@ -45,9 +45,10 @@ export const SEARXNG_SEARCH_TOOL = {
 } as const satisfies CatalogTool;
 
 /**
- * Every Tool the daemon registers for any Agent. Agents' runtimes start lazily, so this list is
- * static: the Permissions page and the Approval gate both read it, and a Tool missing from it
- * whose rules are still stored shows as "Not available".
+ * Every Tool the daemon can register for an Agent. Agents' runtimes start lazily, so this list is
+ * static: the Permissions page and the Approval gate both read it. A Tool of a Connector the daemon
+ * doesn't install, or one missing from this list whose rules are still stored, shows as
+ * "Not available".
  */
 export const TOOL_CATALOG: readonly CatalogTool[] = [
   SAVE_NOTE_TOOL,
@@ -88,3 +89,20 @@ export function catalogTool(name: string): CatalogTool | undefined {
 export const GATED_TOOLS: ReadonlyMap<string, CatalogTool> = new Map(
   [SAVE_NOTE_TOOL, DELETE_NOTE_TOOL, SEARXNG_SEARCH_TOOL].map((tool) => [tool.name, tool]),
 );
+
+/**
+ * Whether the shared rules decide calls to the catalog Tool `name`: the gate's Tools and the
+ * Shopping List batch. The other Shopping List Tools are never routed, so rules for them would do
+ * nothing.
+ */
+export function isGoverned(name: string): boolean {
+  return GATED_TOOLS.has(name) || name === SHOPPING_BATCH_TOOL.name;
+}
+
+/**
+ * Whether the daemon installs `tool`: a Module's Tools always, a Connector's only while that
+ * Connector is among `enabledConnectors`, by name.
+ */
+export function isInstalled(tool: CatalogTool, enabledConnectors: readonly string[]): boolean {
+  return tool.source.kind === "module" || enabledConnectors.includes(tool.source.name);
+}

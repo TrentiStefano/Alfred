@@ -108,6 +108,7 @@ class _FakeRules {
     'tool': 'alfred_delete_note',
     'label': 'Delete a note',
     'available': true,
+    'governed': true,
     'builtInRisk': 'destructive',
     'source': <String, Object?>{'kind': 'module', 'name': 'Notes demo'},
     'baseline': null,
@@ -135,6 +136,7 @@ class _FakeRules {
       'tool': 'alfred_save_note',
       'label': 'Save a note',
       'available': true,
+      'governed': true,
       'builtInRisk': 'write',
       'source': <String, Object?>{'kind': 'module', 'name': 'Notes demo'},
       'baseline': saveNoteBaseline,
@@ -160,8 +162,27 @@ class _FakeRules {
     'tool': 'searxng_web_search',
     'label': 'Search the web',
     'available': true,
+    'governed': true,
     'builtInRisk': 'read',
     'source': <String, Object?>{'kind': 'connector', 'name': 'SearXNG'},
+    'baseline': null,
+    'ownerExplicit': false,
+    'effectiveRisk': 'read',
+    'standingAllowed': false,
+    'standingApproval': false,
+    if (owner) 'standingApprovals': <String>[],
+    'ownRisk': null,
+    'profileRisks': <Object?>[],
+  };
+
+  /// A Shopping List Tool the rules never route: its batch asks when added.
+  Map<String, Object?> get _findLists => <String, Object?>{
+    'tool': 'shopping_list_find',
+    'label': 'Find Shopping Lists',
+    'available': true,
+    'governed': false,
+    'builtInRisk': 'read',
+    'source': <String, Object?>{'kind': 'module', 'name': 'Shopping List'},
     'baseline': null,
     'ownerExplicit': false,
     'effectiveRisk': 'read',
@@ -176,6 +197,7 @@ class _FakeRules {
     'tool': 'example_retired_tool',
     'label': 'example_retired_tool',
     'available': false,
+    'governed': true,
     'baseline': null,
     'ownerExplicit': true,
     'effectiveRisk': 'destructive',
@@ -200,7 +222,13 @@ class _FakeRules {
       case '/auth/permissions':
         return http.Response(
           jsonEncode(<String, Object?>{
-            'tools': <Object?>[_saveNote, _deleteNote, _search, _retired],
+            'tools': <Object?>[
+              _saveNote,
+              _deleteNote,
+              _findLists,
+              _search,
+              _retired,
+            ],
             'regrantNotice': regrantNotice,
           }),
           200,
@@ -211,13 +239,7 @@ class _FakeRules {
         return http.Response('{"regrantNotice":false}', 200);
       case '/auth/shopping-list':
         if (request.method == 'POST') {
-          final Map<String, Object?> change =
-              jsonDecode(request.body) as Map<String, Object?>;
-          if (change['dismissRegrantNotice'] == true) {
-            regrantNotice = false;
-            regrantDismissals.add(request.url.path);
-          }
-          return http.Response('{"regrantNotice":false}', 200);
+          return http.Response('{"error":"invalid_item_change"}', 400);
         }
         return http.Response(
           jsonEncode(<String, Object?>{
@@ -418,6 +440,14 @@ void main() {
           findsOneWidget,
         );
 
+        await tester.tap(find.text('Reset to built-in'));
+        await tester.pumpAndSettle();
+        expect(rules.changes.last, <String, Object?>{
+          'kind': 'risk_level',
+          'tool': 'alfred_save_note',
+          'risk': null,
+        });
+
         await tester.tap(
           find.descendant(
             of: _toolCard('Save a note'),
@@ -431,14 +461,6 @@ void main() {
           'kind': 'owner_explicit',
           'tool': 'alfred_save_note',
           'required': true,
-        });
-
-        await tester.tap(find.text('Reset to built-in'));
-        await tester.pumpAndSettle();
-        expect(rules.changes.last, <String, Object?>{
-          'kind': 'risk_level',
-          'tool': 'alfred_save_note',
-          'risk': null,
         });
 
         await _scrollTo(tester, 'SearXNG');
@@ -462,7 +484,9 @@ void main() {
       await _openPermissions(tester, viewport.key);
 
       expect(
-        find.textContaining('Only the Owner can change the household rules.'),
+        find.textContaining(
+          'Only the Owner can change the rules for every Profile.',
+        ),
         findsOne,
       );
       expect(
@@ -517,12 +541,12 @@ void main() {
           find.descendant(
             of: _toolCard('Save a note'),
             matching: find.text(
-              "Lower levels aren't available: the household level for this Tool is write.",
+              "Lower levels aren't available: the level for every Profile is write.",
             ),
           ),
           findsOneWidget,
         );
-        expect(find.text('Use the household level'), findsNothing);
+        expect(find.text('Use the level for every Profile'), findsNothing);
 
         await tester.ensureVisible(ownLevel);
         await tester.tap(ownLevel);
@@ -554,8 +578,10 @@ void main() {
           findsOneWidget,
         );
 
-        await tester.ensureVisible(find.text('Use the household level'));
-        await tester.tap(find.text('Use the household level'));
+        await tester.ensureVisible(
+          find.text('Use the level for every Profile'),
+        );
+        await tester.tap(find.text('Use the level for every Profile'));
         await tester.pumpAndSettle();
         expect(rules.changes.last, <String, Object?>{
           'kind': 'profile_risk_level',
@@ -664,7 +690,10 @@ void main() {
           _entryText(_historyEntryFinder(2), 'default → destructive'),
           findsOneWidget,
         );
-        expect(_entryText(_historyEntryFinder(2), 'Household'), findsOne);
+        expect(
+          _entryText(_historyEntryFinder(2), 'For every Profile'),
+          findsOne,
+        );
         expect(
           _entryText(_historyEntryFinder(3), 'For example-member'),
           findsOneWidget,
@@ -815,6 +844,115 @@ void main() {
           findsOneWidget,
         );
         expect(tester.widget<Switch>(deleteSwitch).onChanged, isNull);
+
+        final Finder searchSwitch = find.byKey(
+          const ValueKey<String>('standing-approval-searxng_web_search'),
+        );
+        await _scrollTo(tester, 'Search the web');
+        await tester.ensureVisible(searchSwitch);
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: _toolCard('Search the web'),
+            matching: find.text('Read Tools never ask.'),
+          ),
+          findsOneWidget,
+        );
+        expect(tester.widget<Switch>(searchSwitch).onChanged, isNull);
+      },
+    );
+
+    testWidgets(
+      "a Profile's Standing Approval shows as not applied while the Owner "
+      'has turned Standing Approval off on ${viewport.key}',
+      (WidgetTester tester) async {
+        final _FakeRules rules = _FakeRules(owner: false)
+          ..saveNoteStanding = true;
+        await _pumpSignedIn(tester, rules, viewport.value);
+        await _openPermissions(tester, viewport.key);
+
+        await tester.ensureVisible(_ownStandingSwitch);
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: _toolCard('Save a note'),
+            matching: find.text(
+              'Not applied: the Owner turned off Standing Approval for this Tool.',
+            ),
+          ),
+          findsOneWidget,
+        );
+        // It can still be revoked.
+        await _tapVisible(tester, _ownStandingSwitch);
+        expect(rules.changes.last, <String, Object?>{
+          'kind': 'standing_approval',
+          'tool': 'alfred_save_note',
+          'granted': false,
+        });
+      },
+    );
+
+    testWidgets('the Owner cannot set rules that never apply to a read Tool on '
+        '${viewport.key}', (WidgetTester tester) async {
+      final _FakeRules rules = _FakeRules(owner: true);
+      await _pumpSignedIn(tester, rules, viewport.value);
+      await _openPermissions(tester, viewport.key);
+
+      await _scrollTo(tester, 'Search the web');
+      for (final String key in <String>[
+        'owner-explicit-searxng_web_search',
+        'standing-allowed-searxng_web_search',
+      ]) {
+        final Finder control = find.byKey(ValueKey<String>(key));
+        await tester.ensureVisible(control);
+        await tester.pumpAndSettle();
+        expect(tester.widget<Switch>(control).onChanged, isNull);
+      }
+      expect(
+        find.descendant(
+          of: _toolCard('Search the web'),
+          matching: find.text('Read Tools never ask.'),
+        ),
+        findsWidgets,
+      );
+    });
+
+    testWidgets(
+      'a Shopping List Tool the rules never route offers no rule controls on '
+      '${viewport.key}',
+      (WidgetTester tester) async {
+        final _FakeRules rules = _FakeRules(owner: true);
+        await _pumpSignedIn(tester, rules, viewport.value);
+        await _openPermissions(tester, viewport.key);
+
+        await _scrollTo(tester, 'Find Shopping Lists');
+        final Finder card = _toolCard('Find Shopping Lists');
+        expect(
+          find.descendant(
+            of: card,
+            matching: find.text(
+              'The Shopping List asks when a batch is added, so these rules '
+              "don't apply to this Tool.",
+            ),
+          ),
+          findsOneWidget,
+        );
+        for (final Switch control in tester.widgetList<Switch>(
+          find.descendant(of: card, matching: find.byType(Switch)),
+        )) {
+          expect(control.onChanged, isNull);
+        }
+        expect(
+          tester
+              .widget<DropdownButton<String>>(
+                find.descendant(
+                  of: card,
+                  matching: find.byType(DropdownButton<String>),
+                ),
+              )
+              .onChanged,
+          isNull,
+        );
       },
     );
   }
@@ -940,7 +1078,9 @@ void main() {
           find.descendant(of: _regrantNotice, matching: find.text('Dismiss')),
         );
         await tester.pumpAndSettle();
-        expect(rules.regrantDismissals, hasLength(1));
+        expect(rules.regrantDismissals, <String>[
+          '/auth/permissions/regrant-notice',
+        ]);
         expect(_regrantNotice, findsNothing);
       },
     );

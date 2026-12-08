@@ -10,7 +10,7 @@ import type {
   StandingCall,
   ToolRules,
 } from "@alfred/protocol";
-import { TOOL_CATALOG, catalogTool } from "./tool-catalog.ts";
+import { TOOL_CATALOG, catalogTool, isGoverned, isInstalled } from "./tool-catalog.ts";
 
 /**
  * What a Tool call needs before it runs, decided when the call reaches its gate: nothing, or an
@@ -29,7 +29,8 @@ export interface StandingCallRecord {
   tool: string;
   agentName: string;
   threadId: string;
-  grant: number;
+  /** The history entry that granted the Standing Approval. */
+  grantChangeId: number;
 }
 
 export const RISK_ORDER: Record<RiskLevel, number> = { read: 0, write: 1, destructive: 2 };
@@ -42,33 +43,50 @@ function stricter(a: RiskLevel, b: RiskLevel): RiskLevel {
 const OWNER_BASELINE = "";
 
 /** The Owner's Profile id. */
-const OWNER_ID = "owner";
+export const OWNER_ID = "owner";
 
 /** Who changes a rule: a signed-in Profile, or Alfred itself (a migration or system change). */
 export type RuleActor = { id: string; owner: boolean } | "alfred";
 
-const REFUSAL_MESSAGES: Record<RuleChangeRefusalCode, string> = {
-  invalid_rule_change: "This rule change is not valid.",
-  rule_not_allowed: "The Owner hasn't allowed this change.",
-  rule_owner_only: "Only the Owner can change this rule.",
-  rule_below_baseline: "A Profile can't make a Tool less strict than the Owner's baseline.",
-  rule_destructive_standing: "Destructive calls always ask, so no Standing Approval covers them.",
-  rule_unknown_tool: "Alfred doesn't know this Tool.",
+/** Each refusal's HTTP status and the words that explain it. */
+const RULE_REFUSALS: Record<RuleChangeRefusalCode, { status: number; message: string }> = {
+  invalid_rule_change: { status: 400, message: "This rule change is not valid." },
+  rule_not_allowed: { status: 403, message: "The Owner hasn't allowed this change." },
+  rule_owner_only: { status: 403, message: "Only the Owner can change this rule." },
+  rule_below_baseline: {
+    status: 409,
+    message: "A Profile can't make a Tool less strict than the Owner's baseline.",
+  },
+  rule_destructive_standing: {
+    status: 409,
+    message: "Destructive calls always ask, so no Standing Approval covers them.",
+  },
+  rule_unknown_tool: { status: 404, message: "Alfred doesn't know this Tool." },
+  rule_read_tool: {
+    status: 409,
+    message: "Read Tools never ask, so neither Owner explicit nor Standing Approval applies.",
+  },
+  rule_not_governed: {
+    status: 409,
+    message: "The Approval rules never route this Tool's calls, so they can't be changed for it.",
+  },
 };
 
-/** Why a rule change was refused, mapped onto the protocol's refusal codes. */
+/** Why a rule change was refused, mapped onto the protocol's refusal codes and an HTTP status. */
 export class RuleChangeRefusal extends Error {
   readonly code: RuleChangeRefusalCode;
+  readonly status: number;
 
   constructor(code: RuleChangeRefusalCode) {
-    super(REFUSAL_MESSAGES[code]);
+    super(RULE_REFUSALS[code].message);
     this.code = code;
+    this.status = RULE_REFUSALS[code].status;
   }
 }
 
 /**
  * Receives each recorded rule change after it is committed, with the id of the Profile it applies
- * to, or `null` when it applies to the whole household.
+ * to, or `null` when it applies to every Profile.
  */
 export type RuleListener = (change: RuleChange, profileId: string | null) => void;
 
@@ -90,7 +108,12 @@ interface HistoryRow {
  * Approvals. Every change goes through `change`, which checks who may make it, applies it, appends
  * it to the history and announces it once committed.
  */
-export function createApprovalRules(db: DatabaseSync, now: () => number) {
+export function createApprovalRules(
+  db: DatabaseSync,
+  now: () => number,
+  /** The Connectors the daemon installs, by name; their Tools show as available. */
+  enabledConnectors: readonly string[] = [],
+) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS tool_risk_levels (
       tool TEXT NOT NULL,
@@ -185,6 +208,11 @@ export function createApprovalRules(db: DatabaseSync, now: () => number) {
     return catalogTool(tool)?.risk ?? "destructive";
   }
 
+  /** The Risk level for every Profile: the Owner's baseline, else the built-in one. */
+  function baselineRisk(tool: string): RiskLevel {
+    return baseline(tool) ?? declaredRisk(tool);
+  }
+
   function effectiveRisk(profileId: string, tool: string, declared: RiskLevel): RiskLevel {
     const levels = db
       .prepare(
@@ -237,7 +265,8 @@ export function createApprovalRules(db: DatabaseSync, now: () => number) {
     return {
       tool,
       label: entry?.label ?? tool,
-      available: entry !== undefined,
+      available: entry !== undefined && isInstalled(entry, enabledConnectors),
+      governed: entry === undefined || isGoverned(tool),
       ...(entry === undefined ? {} : { builtInRisk: entry.risk, source: entry.source }),
       baseline: baseline(tool),
       ownerExplicit: ownerExplicit(tool),
@@ -305,10 +334,7 @@ export function createApprovalRules(db: DatabaseSync, now: () => number) {
         const from = baseline(request.tool);
         if (from === request.risk) return undefined;
         if (request.risk === null) {
-          db.prepare("DELETE FROM tool_risk_levels WHERE tool = ? AND profile_id = ?").run(
-            request.tool,
-            OWNER_BASELINE,
-          );
+          clearRiskLevel(request.tool, OWNER_BASELINE);
         } else {
           writeRiskLevel(request.tool, request.risk, OWNER_BASELINE);
         }
@@ -318,6 +344,7 @@ export function createApprovalRules(db: DatabaseSync, now: () => number) {
         ownerOnly(actor);
         const from = ownerExplicit(request.tool);
         if (from === request.required) return undefined;
+        if (request.required) refuseForRead(baselineRisk(request.tool));
         writeOwnerExplicit(request.tool, request.required);
         return record(actor, request.tool, "owner_explicit", null, from, request.required);
       }
@@ -327,13 +354,9 @@ export function createApprovalRules(db: DatabaseSync, now: () => number) {
         const from = ownRisk(request.tool, actor.id);
         if (from === request.risk) return undefined;
         if (request.risk === null) {
-          db.prepare("DELETE FROM tool_risk_levels WHERE tool = ? AND profile_id = ?").run(
-            request.tool,
-            actor.id,
-          );
+          clearRiskLevel(request.tool, actor.id);
         } else {
-          const floor = baseline(request.tool) ?? catalogTool(request.tool)?.risk ?? "destructive";
-          if (RISK_ORDER[request.risk] < RISK_ORDER[floor]) {
+          if (RISK_ORDER[request.risk] < RISK_ORDER[baselineRisk(request.tool)]) {
             throw new RuleChangeRefusal("rule_below_baseline");
           }
           writeRiskLevel(request.tool, request.risk, actor.id);
@@ -345,6 +368,7 @@ export function createApprovalRules(db: DatabaseSync, now: () => number) {
         const from = standingAllowed(request.tool);
         if (from === request.allowed) return undefined;
         if (request.allowed) {
+          refuseForRead(baselineRisk(request.tool));
           db.prepare("INSERT INTO tool_standing_allowed VALUES (?)").run(request.tool);
         } else {
           db.prepare("DELETE FROM tool_standing_allowed WHERE tool = ?").run(request.tool);
@@ -357,8 +381,7 @@ export function createApprovalRules(db: DatabaseSync, now: () => number) {
           if (!standingAllowed(request.tool)) throw new RuleChangeRefusal("rule_not_allowed");
           const risk = effectiveRisk(profileId, request.tool, declaredRisk(request.tool));
           if (risk === "destructive") throw new RuleChangeRefusal("rule_destructive_standing");
-          // A `read` call never asks, so there is nothing to consent to in advance.
-          if (risk === "read") throw new RuleChangeRefusal("rule_not_allowed");
+          refuseForRead(risk);
         }
         const from = hasStanding(profileId, request.tool);
         if (from === request.granted) return undefined;
@@ -376,6 +399,11 @@ export function createApprovalRules(db: DatabaseSync, now: () => number) {
         return record(actor, request.tool, "standing_approval", profileId, from, request.granted);
       }
     }
+  }
+
+  /** A `read` call never asks, so there is nothing to ask the Owner for or consent to in advance. */
+  function refuseForRead(risk: RiskLevel): void {
+    if (risk === "read") throw new RuleChangeRefusal("rule_read_tool");
   }
 
   function ownerOnly(actor: RuleActor): void {
@@ -407,6 +435,13 @@ export function createApprovalRules(db: DatabaseSync, now: () => number) {
     ).run(tool, profileId, risk);
   }
 
+  function clearRiskLevel(tool: string, profileId: string): void {
+    db.prepare("DELETE FROM tool_risk_levels WHERE tool = ? AND profile_id = ?").run(
+      tool,
+      profileId,
+    );
+  }
+
   function writeOwnerExplicit(tool: string, required: boolean): void {
     if (required) db.prepare("INSERT OR IGNORE INTO tool_owner_explicit VALUES (?)").run(tool);
     else db.prepare("DELETE FROM tool_owner_explicit WHERE tool = ?").run(tool);
@@ -426,6 +461,9 @@ export function createApprovalRules(db: DatabaseSync, now: () => number) {
   /** Checks, applies and records `request` inside the caller's transaction. */
   function applyChange(actor: RuleActor, request: RuleChangeRequest): number | undefined {
     if (!known(request.tool)) throw new RuleChangeRefusal("rule_unknown_tool");
+    if (catalogTool(request.tool) !== undefined && !isGoverned(request.tool)) {
+      throw new RuleChangeRefusal("rule_not_governed");
+    }
     return apply(actor, request);
   }
 
@@ -466,22 +504,37 @@ export function createApprovalRules(db: DatabaseSync, now: () => number) {
     /**
      * Grants `profileId`'s own Standing Approval for `tool` inside the caller's transaction, so it
      * commits or rolls back with whatever else the caller records (an Approval answered with "allow
-     * from now on"). Refuses, like `change`, where the rules don't allow it. Returns the history
+     * from now on"). Refuses, like `change`, where the rules don't allow it, and while Owner
+     * explicit Approval is on for the Tool, since the grant would never apply. Returns the history
      * entry to pass to `announceRecorded` once the transaction commits, or `undefined` when the
      * Profile already had it.
      */
-    grantStandingWithin: (profileId: string, tool: string): number | undefined =>
-      applyChange(
+    grantStandingWithin: (profileId: string, tool: string): number | undefined => {
+      if (ownerExplicit(tool)) throw new RuleChangeRefusal("rule_not_allowed");
+      return applyChange(
         { id: profileId, owner: profileId === OWNER_ID },
         { kind: "standing_approval", tool, granted: true },
-      ),
+      );
+    },
+
+    /**
+     * Records, inside the caller's transaction, a change Alfred made to rules kept outside these
+     * tables, such as a migration dropping a Shopping List setting. Returns the history entry.
+     */
+    recordAlfredChange: (
+      tool: string,
+      kind: RuleKind,
+      profileId: string | null,
+      from: RuleValue,
+      to: RuleValue,
+    ): number => record("alfred", tool, kind, profileId, from, to),
 
     /** Announces a change recorded inside a caller's transaction, once it is committed. */
     announceRecorded,
 
     /**
      * Recorded rule changes, oldest first: every one for the Owner, or for another `viewer` only
-     * those that affect its calls (household rules and rules for that Profile).
+     * those that affect its calls (rules for every Profile and rules for that Profile).
      */
     history(viewer?: { id: string; owner: boolean }): RuleChange[] {
       const rows = (viewer === undefined || viewer.owner
@@ -512,7 +565,7 @@ export function createApprovalRules(db: DatabaseSync, now: () => number) {
         call.tool,
         call.agentName,
         call.threadId,
-        call.grant,
+        call.grantChangeId,
       );
     },
 
@@ -521,7 +574,7 @@ export function createApprovalRules(db: DatabaseSync, now: () => number) {
       const rows = db
         .prepare(
           `SELECT s.at, s.tool, COALESCE(p.username, s.profile_id) AS profile,
-             s.agent_name AS agentName, s.thread_id AS threadId, s.grant_change_id AS "grant"
+             s.agent_name AS agentName, s.thread_id AS threadId, s.grant_change_id AS grantChangeId
            FROM standing_calls s LEFT JOIN profiles p ON p.id = s.profile_id
            WHERE ? OR s.profile_id = ? ORDER BY s.rowid`,
         )

@@ -378,7 +378,7 @@
         "messages": []
       }
     },
-    "rulesChangedHousehold": {
+    "rulesChangedEveryProfile": {
       "type": "rules_changed",
       "protocolVersion": 1,
       "change": {

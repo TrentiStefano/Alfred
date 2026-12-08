@@ -117,7 +117,12 @@ describe("Approval rules on the Permissions page", () => {
    * Tool did. `toolResults` receives each report.
    */
   async function startDaemon(
-    options: { beforeStart?: (store: ProfileStore, dataDir: string) => void; calls?: number } = {},
+    options: {
+      beforeStart?: (store: ProfileStore, dataDir: string) => void;
+      calls?: number;
+      /** The Connectors the daemon installs, by name. */
+      connectors?: readonly string[];
+    } = {},
   ) {
     const dir = mkdtempSync(join(tmpdir(), "alfred-permissions-"));
     dirs.push(dir);
@@ -149,15 +154,18 @@ describe("Approval rules on the Permissions page", () => {
     faux.setResponses(responses);
     const models = createModels();
     models.setProvider(faux.provider);
-    const profiles = openProfileRuntimes(dir, (sqlitePath, _owner, profileId, store) =>
-      createPiDurableAgentRuntime({
-        sqlitePath,
-        models,
-        model: { provider: faux.provider.id, modelId: faux.getModel().id },
-        retry: { enabled: false },
-        shoppingLists: { store, profileId },
-        approvals: { store: store.approvals, notes: store.demoNotes, profileId },
-      }),
+    const profiles = openProfileRuntimes(
+      dir,
+      (sqlitePath, _owner, profileId, store) =>
+        createPiDurableAgentRuntime({
+          sqlitePath,
+          models,
+          model: { provider: faux.provider.id, modelId: faux.getModel().id },
+          retry: { enabled: false },
+          shoppingLists: { store, profileId },
+          approvals: { store: store.approvals, notes: store.demoNotes, profileId },
+        }),
+      { enabledConnectors: options.connectors ?? [] },
     );
     await profiles.store.bootstrap("owner", OWNER_PASSWORD);
     options.beforeStart?.(profiles.store, dir);
@@ -251,6 +259,7 @@ describe("Approval rules on the Permissions page", () => {
       tool: "alfred_save_note",
       label: "Save a note",
       available: true,
+      governed: true,
       builtInRisk: "write",
       source: { kind: "module", name: "Notes demo" },
       baseline: null,
@@ -263,6 +272,7 @@ describe("Approval rules on the Permissions page", () => {
       standingApprovals: [],
     });
     expect(tools.find((tool) => tool.tool === "searxng_web_search")).toMatchObject({
+      available: false,
       builtInRisk: "read",
       source: { kind: "connector", name: "SearXNG" },
     });
@@ -275,6 +285,98 @@ describe("Approval rules on the Permissions page", () => {
         "shopping_list_suggest_pin",
       ]),
     );
+  });
+
+  it("shows a Connector's Tool as available only while the daemon installs the Connector", async () => {
+    const daemon = await startDaemon({ connectors: ["SearXNG"] });
+
+    const { tools } = PermissionsSchema.parse(
+      (await daemon.request("/auth/permissions", daemon.ownerToken)).body,
+    );
+    expect(tools.find((tool) => tool.tool === "searxng_web_search")).toMatchObject({
+      available: true,
+      builtInRisk: "read",
+    });
+  });
+
+  it("refuses Owner explicit Approval and Standing Approval for a read Tool, which never asks", async () => {
+    const daemon = await startDaemon();
+    const rules = "/auth/permissions/rules";
+    const readTool = { status: 409, body: { error: "rule_read_tool" } };
+
+    expect(
+      await daemon.request(rules, daemon.ownerToken, {
+        kind: "owner_explicit",
+        tool: "searxng_web_search",
+        required: true,
+      }),
+    ).toEqual(readTool);
+    expect(
+      await daemon.request(rules, daemon.ownerToken, {
+        kind: "standing_allowed",
+        tool: "searxng_web_search",
+        allowed: true,
+      }),
+    ).toEqual(readTool);
+
+    // A Tool the Owner lowered to `read` never asks either.
+    await daemon.request(rules, daemon.ownerToken, {
+      kind: "risk_level",
+      tool: "alfred_save_note",
+      risk: "read",
+    });
+    expect(
+      await daemon.request(rules, daemon.ownerToken, {
+        kind: "owner_explicit",
+        tool: "alfred_save_note",
+        required: true,
+      }),
+    ).toEqual(readTool);
+    // Turning a rule off is never refused.
+    expect(
+      (
+        await daemon.request(rules, daemon.ownerToken, {
+          kind: "standing_allowed",
+          tool: "alfred_save_note",
+          allowed: false,
+        })
+      ).status,
+    ).toBe(200);
+  });
+
+  it("refuses rule changes for Shopping List Tools the rules never route, but still lists them", async () => {
+    const daemon = await startDaemon();
+    const rules = "/auth/permissions/rules";
+    const page = PermissionsSchema.parse(
+      (await daemon.request("/auth/permissions", daemon.ownerToken)).body,
+    );
+    const governed = Object.fromEntries(page.tools.map((tool) => [tool.tool, tool.governed]));
+    expect(governed).toMatchObject({
+      alfred_save_note: true,
+      shopping_list_add_batch: true,
+      shopping_list_find: false,
+      shopping_list_propose_batch: false,
+      shopping_list_suggest_pin: false,
+    });
+
+    for (const tool of [
+      "shopping_list_find",
+      "shopping_list_propose_batch",
+      "shopping_list_suggest_pin",
+    ]) {
+      expect(
+        await daemon.request(rules, daemon.ownerToken, { kind: "risk_level", tool, risk: "write" }),
+      ).toEqual({ status: 409, body: { error: "rule_not_governed" } });
+    }
+    expect(
+      (
+        await daemon.request(rules, daemon.ownerToken, {
+          kind: "owner_explicit",
+          tool: "shopping_list_add_batch",
+          required: true,
+        })
+      ).status,
+    ).toBe(200);
   });
 
   it("refuses a Profile's rule change and shows the page to it read-only", async () => {
@@ -430,7 +532,7 @@ describe("Approval rules on the Permissions page", () => {
     expect(history.changes.every((entry) => !Number.isNaN(Date.parse(entry.at)))).toBe(true);
   });
 
-  it("shows a Profile the household changes that affect its calls, including Alfred's own", async () => {
+  it("shows a Profile the changes for every Profile that affect its calls, including Alfred's own", async () => {
     const daemon = await startDaemon({
       beforeStart: (store) => {
         // A migration on start changes a rule as Alfred.
@@ -487,6 +589,7 @@ describe("Approval rules on the Permissions page", () => {
       tool: "example_retired_tool",
       label: "example_retired_tool",
       available: false,
+      governed: true,
       baseline: null,
       ownerExplicit: true,
       effectiveRisk: "destructive",
@@ -532,6 +635,58 @@ describe("Approval rules on the Permissions page", () => {
       digest: waiting.digest,
     });
     expect(await daemon.nextToolResult()).toBe("Saved the note: Note 0");
+  });
+
+  it("runs a call the Owner approves after turning Owner explicit Approval off", async () => {
+    const daemon = await startDaemon();
+    const owner = await daemon.device(daemon.ownerToken);
+    const member = await daemon.addMember();
+    const phone = await daemon.device(member.token);
+    await daemon.request("/auth/permissions/rules", daemon.ownerToken, {
+      kind: "owner_explicit",
+      tool: "alfred_save_note",
+      required: true,
+    });
+    saveNote(phone, "req-asks-owner");
+    const waiting = approvalOf(await owner.next(approvalWithStatus("pending")));
+
+    await daemon.request("/auth/permissions/rules", daemon.ownerToken, {
+      kind: "owner_explicit",
+      tool: "alfred_save_note",
+      required: false,
+    });
+    owner.send({
+      type: "approval_decision",
+      requestId: "req-owner-approves-after-loosening",
+      approvalId: waiting.id,
+      decision: "approve",
+      digest: waiting.digest,
+    });
+
+    expect(await daemon.nextToolResult()).toBe("Saved the note: Note 0");
+  });
+
+  it("blocks a Profile's approved call once the rules require the Owner", async () => {
+    const daemon = await startDaemon();
+    const member = await daemon.addMember();
+    const phone = await daemon.device(member.token);
+    saveNote(phone, "req-asks-member");
+    const waiting = approvalOf(await phone.next(approvalWithStatus("pending")));
+
+    await daemon.request("/auth/permissions/rules", daemon.ownerToken, {
+      kind: "owner_explicit",
+      tool: "alfred_save_note",
+      required: true,
+    });
+    phone.send({
+      type: "approval_decision",
+      requestId: "req-member-approves-after-tightening",
+      approvalId: waiting.id,
+      decision: "approve",
+      digest: waiting.digest,
+    });
+
+    expect(await daemon.nextToolResult()).toContain("rules for this call changed");
   });
 
   it("blocks an approved call whose rules became stricter before it ran", async () => {
@@ -625,11 +780,11 @@ describe("Approval rules on the Permissions page", () => {
     ).toEqual({ status: 409, body: { error: "rule_below_baseline" } });
     await daemon.request("/auth/permissions/rules", daemon.ownerToken, {
       kind: "risk_level",
-      tool: "shopping_list_find",
+      tool: "searxng_web_search",
       risk: "write",
     });
     expect(
-      await change({ kind: "profile_risk_level", tool: "shopping_list_find", risk: "read" }),
+      await change({ kind: "profile_risk_level", tool: "searxng_web_search", risk: "read" }),
     ).toEqual({ status: 409, body: { error: "rule_below_baseline" } });
     expect(
       await change({ kind: "profile_risk_level", tool: "example_unknown_tool", risk: "write" }),
@@ -835,7 +990,7 @@ describe("Approval rules on the Permissions page", () => {
           tool: "alfred_save_note",
           profile: "owner",
           threadId: DEFAULT_MAIN_THREAD_ID,
-          grant: grant?.id,
+          grantChangeId: grant?.id,
         }),
       ]);
     });
@@ -923,8 +1078,8 @@ describe("Approval rules on the Permissions page", () => {
         risk: "read",
       });
       expect(await grant(member.token, { tool: "alfred_save_note" })).toEqual({
-        status: 403,
-        body: { error: "rule_not_allowed" },
+        status: 409,
+        body: { error: "rule_read_tool" },
       });
     });
 
@@ -1144,6 +1299,31 @@ describe("Approval rules on the Permissions page", () => {
         (await daemon.request("/auth/permissions/history", daemon.ownerToken)).body,
       );
       expect(history.changes.filter((entry) => entry.kind === "standing_approval")).toEqual([]);
+    });
+
+    it("refuses it on the Owner's own call while Owner explicit Approval is on", async () => {
+      const daemon = await startDaemon();
+      const owner = await daemon.device(daemon.ownerToken);
+      await allowSaving(daemon);
+      await daemon.request(rules, daemon.ownerToken, {
+        kind: "owner_explicit",
+        tool: "alfred_save_note",
+        required: true,
+      });
+
+      saveNote(owner, "req-owner-explicit");
+      const asked = approvalOf(await owner.next(approvalWithStatus("pending")));
+      approveAndAllow(owner, "req-owner-allow", asked);
+
+      expect(
+        await owner.next((m) => m.type === "error" && m.requestId === "req-owner-allow"),
+      ).toMatchObject({ type: "error", code: "approval_standing_unavailable" });
+      const page = PermissionsSchema.parse(
+        (await daemon.request("/auth/permissions", daemon.ownerToken)).body,
+      );
+      expect(page.tools.find((tool) => tool.tool === "alfred_save_note")).toMatchObject({
+        standingApproval: false,
+      });
     });
   });
 });

@@ -220,7 +220,7 @@ describe("WebSocket wire protocol contract", () => {
   });
 
   it("parses live Approval rule changes", () => {
-    expect(parseDaemonMessage(validFixture.daemon.rulesChangedHousehold)).toEqual(
+    expect(parseDaemonMessage(validFixture.daemon.rulesChangedEveryProfile)).toEqual(
       createRulesChangedMessage({
         change: {
           id: 7,

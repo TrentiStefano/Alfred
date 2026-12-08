@@ -9,6 +9,7 @@ import type {
 } from "@alfred/protocol";
 import { SHOPPING_BATCH_TOOL } from "./tool-catalog.ts";
 import {
+  OWNER_ID,
   RISK_ORDER,
   RuleChangeRefusal,
   createApprovalRules,
@@ -189,7 +190,11 @@ type Listener = (approval: Approval) => void;
  * it. Every change is announced to the answering Profile's listeners, so each of its devices sees it
  * live.
  */
-export function createApprovalStore(db: DatabaseSync, now: () => number = Date.now) {
+export function createApprovalStore(
+  db: DatabaseSync,
+  now: () => number = Date.now,
+  enabledConnectors: readonly string[] = [],
+) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS approvals (
       id TEXT PRIMARY KEY,
@@ -211,7 +216,11 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
     );
     CREATE INDEX IF NOT EXISTS approvals_waiting ON approvals (profile_id, thread_id, status);
   `);
-  const { grantStandingWithin, announceRecorded, ...rules } = createApprovalRules(db, now);
+  const { grantStandingWithin, announceRecorded, ...rules } = createApprovalRules(
+    db,
+    now,
+    enabledConnectors,
+  );
   const columns = new Set(
     (db.prepare("PRAGMA table_info(approvals)").all() as unknown as { name: string }[]).map(
       (column) => column.name,
@@ -395,12 +404,17 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
 
     /**
      * Whether the rules now in force ask more of a call than its Approval did: a stricter Risk level,
-     * or someone else to answer. Such an answer no longer covers the call (ADR 0006).
+     * or the Owner where someone else answered. Such an answer no longer covers the call (ADR 0006).
+     * A loosening never blocks, even when it means someone else would now be asked: the Owner's
+     * answer still covers a call the rules no longer route to the Owner.
      */
     outdatedBy(approvalId: string, route: ApprovalRoute): boolean {
       const row = byId(approvalId);
       if (row === undefined || !route.ask) return false;
-      return RISK_ORDER[route.risk] > RISK_ORDER[row.risk] || route.deciderId !== row.decider_id;
+      return (
+        RISK_ORDER[route.risk] > RISK_ORDER[row.risk] ||
+        (route.deciderId === OWNER_ID && row.decider_id !== OWNER_ID)
+      );
     },
 
     /** The Approval already recorded for a call, if its gate asked for one. */

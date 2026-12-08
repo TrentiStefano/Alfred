@@ -123,6 +123,15 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
     }
   }
 
+  Future<void> _dismissRegrantNotice() async {
+    setState(() => _regrantNotice = false);
+    try {
+      await _profileClient.dismissRegrantNotice(widget.token);
+    } catch (_) {
+      // Shown again on the next refresh, where it can be dismissed once more.
+    }
+  }
+
   Future<void> _change(Map<String, Object?> change) async {
     if (_busy) {
       return;
@@ -301,9 +310,7 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
           if (_regrantNotice && _error == null)
             RegrantNotice(
               onOpenPermissions: widget.onOpenPermissions,
-              onDismiss: () => unawaited(
-                _change(<String, Object?>{'dismissRegrantNotice': true}),
-              ),
+              onDismiss: () => unawaited(_dismissRegrantNotice()),
             ),
           if (_access == 'edit' && _error == null)
             Padding(

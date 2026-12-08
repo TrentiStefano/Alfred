@@ -5,9 +5,11 @@ import 'package:phosphor_icons/phosphor_icons.dart';
 
 import 'profile_client.dart';
 import 'ws_client.dart';
-import 'ws_protocol.dart' show RuleChange;
+import 'ws_protocol.dart' show RuleChange, kRiskLevels;
 
-const List<String> _riskLevels = <String>['read', 'write', 'destructive'];
+/// Why Owner explicit Approval and Standing Approval never apply to a `read`
+/// Tool.
+const String _readNeverAsks = 'Read Tools never ask.';
 
 /// Why the daemon refused a rule change, in words for the person who tried.
 String _refusalText(String? code) => switch (code) {
@@ -17,12 +19,14 @@ String _refusalText(String? code) => switch (code) {
     "You can't make a Tool less strict than the Owner's baseline.",
   'rule_not_allowed' => "The Owner hasn't allowed this change.",
   'rule_destructive_standing' => 'Destructive calls always ask.',
+  'rule_read_tool' => _readNeverAsks,
+  'rule_not_governed' => "These rules don't apply to this Tool.",
   _ => 'The rule could not be changed. Try again.',
 };
 
 /// The Permissions page: every Tool Alfred knows, grouped by its Module or
-/// Connector, with the Approval rules in force. The Owner changes the
-/// household rules here; a Profile sees what applies to its calls. Rule
+/// Connector, with the Approval rules in force. The Owner changes the rules
+/// for every Profile here; a Profile sees what applies to its calls. Rule
 /// changes from any device show live.
 class PermissionsScreen extends StatefulWidget {
   const PermissionsScreen({
@@ -200,7 +204,7 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
         Text(
           widget.owner
               ? "Choose which Tool calls run unasked, ask the calling Profile, or ask you. Changes apply to each Agent's next call."
-              : 'Only the Owner can change the household rules. You can make a Tool stricter for your own calls, and grant your own Standing Approval where the Owner allows it.',
+              : 'Only the Owner can change the rules for every Profile. You can make a Tool stricter for your own calls, and grant your own Standing Approval where the Owner allows it.',
         ),
         const SizedBox(height: 8),
         for (final _ToolGroup group in _groups(tools)) ...<Widget>[
@@ -241,6 +245,7 @@ const Map<String, String> _ruleKindLabels = <String, String>{
   'profile_risk_level': 'Own Risk level',
   'standing_allowed': 'Profiles may grant Standing Approval',
   'standing_approval': 'Standing Approval',
+  'shopping_list_automatic': 'Shopping List automatic mode',
 };
 
 String _ruleKindLabel(String kind) {
@@ -347,7 +352,7 @@ class _RuleHistory extends StatelessWidget {
                     '${_ruleValueText(change.to)}',
                   ),
                   Text(
-                    '${change.profile == null ? 'Household' : 'For ${change.profile}'}'
+                    'For ${change.profile ?? 'every Profile'}'
                     ' · by ${change.actor ?? 'Alfred'}'
                     ' · ${_changeTime(change.at)}',
                     style: text.bodySmall,
@@ -368,13 +373,14 @@ class _ToolGroup {
 }
 
 /// Tools by their Module or Connector, in the daemon's order. Tools Alfred no
-/// longer registers come last, together.
+/// longer knows come last, together; a Tool the daemon doesn't install now
+/// stays with its Connector.
 List<_ToolGroup> _groups(List<ToolRules> tools) {
   final Map<String, _ToolGroup> groups = <String, _ToolGroup>{};
   final _ToolGroup unavailable = _ToolGroup('No longer available');
   for (final ToolRules rules in tools) {
     final ToolSource? source = rules.source;
-    if (!rules.available || source == null) {
+    if (source == null) {
       unavailable.tools.add(rules);
     } else {
       groups.putIfAbsent(source.name, () => _ToolGroup(source.name));
@@ -387,8 +393,15 @@ List<_ToolGroup> _groups(List<ToolRules> tools) {
   ];
 }
 
+/// Why the rules don't apply to a Tool they never route, in words for the
+/// page.
+String _notGovernedText(ToolRules rules) =>
+    rules.source?.name == 'Shopping List'
+    ? "The Shopping List asks when a batch is added, so these rules don't apply to this Tool."
+    : "Alfred doesn't ask before calls to this Tool, so these rules don't apply to it.";
+
 /// One Tool's rules. Each rule is a row, so the Profile's own level and
-/// Standing Approval can join the Owner's household rules.
+/// Standing Approval can join the Owner's rules for every Profile.
 class _ToolRulesCard extends StatelessWidget {
   const _ToolRulesCard({
     super.key,
@@ -406,8 +419,12 @@ class _ToolRulesCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final TextTheme text = Theme.of(context).textTheme;
-    final bool editable = owner && !saving;
+    final bool editable = owner && !saving && rules.governed;
     final String? builtIn = rules.builtInRisk;
+    // Owner explicit and Standing Approval never apply where calls never
+    // ask; one already on can still be turned off.
+    final bool readTool =
+        (rules.baseline ?? builtIn ?? rules.effectiveRisk) == 'read';
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
       child: Padding(
@@ -432,9 +449,11 @@ class _ToolRulesCard extends StatelessWidget {
                   : 'Built-in Risk level: $builtIn',
               style: text.bodySmall,
             ),
+            if (!rules.governed)
+              Text(_notGovernedText(rules), style: text.bodySmall),
             const SizedBox(height: 12),
             _RuleRow(
-              label: 'Household Risk level',
+              label: 'Risk level for every Profile',
               stacked: true,
               control: Wrap(
                 crossAxisAlignment: WrapCrossAlignment.center,
@@ -443,7 +462,7 @@ class _ToolRulesCard extends StatelessWidget {
                   DropdownButton<String>(
                     value: rules.baseline ?? builtIn ?? rules.effectiveRisk,
                     items: <DropdownMenuItem<String>>[
-                      for (final String level in _riskLevels)
+                      for (final String level in kRiskLevels)
                         DropdownMenuItem<String>(
                           value: level,
                           child: Text(level),
@@ -475,11 +494,13 @@ class _ToolRulesCard extends StatelessWidget {
             ),
             _RuleRow(
               label: 'Owner explicit Approval',
-              detail: 'Every call to this Tool asks the Owner.',
+              detail: owner && readTool
+                  ? _readNeverAsks
+                  : 'Every call to this Tool asks the Owner.',
               control: Switch(
                 key: ValueKey<String>('owner-explicit-${rules.tool}'),
                 value: rules.ownerExplicit,
-                onChanged: editable
+                onChanged: editable && (!readTool || rules.ownerExplicit)
                     ? (bool required) => onChange(<String, Object?>{
                         'kind': 'owner_explicit',
                         'required': required,
@@ -498,14 +519,14 @@ class _ToolRulesCard extends StatelessWidget {
             if (owner)
               _RuleRow(
                 label: 'Profiles may grant Standing Approval',
-                detail: "Where on, a Profile can let its Agents' write calls to this Tool run without asking it.",
+                detail: readTool ? _readNeverAsks : "Where on, a Profile can let its Agents' write calls to this Tool run without asking it.",
                 control: Semantics(
                   label:
                       'Profiles may grant Standing Approval for ${rules.label}',
                   child: Switch(
                     key: ValueKey<String>('standing-allowed-${rules.tool}'),
                     value: rules.standingAllowed,
-                    onChanged: editable
+                    onChanged: editable && (!readTool || rules.standingAllowed)
                         ? (bool allowed) => onChange(<String, Object?>{
                             'kind': 'standing_allowed',
                             'allowed': allowed,
@@ -518,12 +539,14 @@ class _ToolRulesCard extends StatelessWidget {
               for (final String profile in rules.standingApprovals)
                 _RuleRow(
                   label: profile,
-                  detail: 'Has a Standing Approval for this Tool.',
+                  detail: rules.standingAllowed
+                      ? 'Has a Standing Approval for this Tool.'
+                      : 'Has a Standing Approval for this Tool, not applied while Profiles may not grant one.',
                   control: TextButton(
                     key: ValueKey<String>(
                       'revoke-standing-${rules.tool}-$profile',
                     ),
-                    onPressed: saving
+                    onPressed: saving || !rules.governed
                         ? null
                         : () => onChange(<String, Object?>{
                             'kind': 'standing_approval',
@@ -549,9 +572,9 @@ class _ToolRulesCard extends StatelessWidget {
   }
 }
 
-/// A Profile's own Risk level for a Tool: stricter than the household level
-/// or not set. Levels below the household level are shown but can't be
-/// chosen, with the reason.
+/// A Profile's own Risk level for a Tool: stricter than the level for every
+/// Profile or not set. Lower levels are shown but can't be chosen, with the
+/// reason.
 class _OwnRiskRow extends StatelessWidget {
   const _OwnRiskRow({
     required this.rules,
@@ -566,15 +589,16 @@ class _OwnRiskRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final String floor = rules.baseline ?? rules.builtInRisk ?? 'destructive';
-    final int floorIndex = _riskLevels.indexOf(floor);
+    final int floorIndex = kRiskLevels.indexOf(floor);
     final String? own = rules.ownRisk;
-    final String shown = own != null && _riskLevels.indexOf(own) > floorIndex
+    final bool locked = saving || !rules.governed;
+    final String shown = own != null && kRiskLevels.indexOf(own) > floorIndex
         ? own
         : floor;
     return _RuleRow(
       label: 'Your Risk level',
       detail: floorIndex > 0
-          ? "Lower levels aren't available: the household level for this Tool is $floor."
+          ? "Lower levels aren't available: the level for every Profile is $floor."
           : 'Make this Tool stricter for your own calls.',
       stacked: true,
       control: Wrap(
@@ -585,14 +609,14 @@ class _OwnRiskRow extends StatelessWidget {
             key: const ValueKey<String>('own-risk'),
             value: shown,
             items: <DropdownMenuItem<String>>[
-              for (final String level in _riskLevels)
+              for (final String level in kRiskLevels)
                 DropdownMenuItem<String>(
                   value: level,
-                  enabled: _riskLevels.indexOf(level) >= floorIndex,
+                  enabled: kRiskLevels.indexOf(level) >= floorIndex,
                   child: Text(level),
                 ),
             ],
-            onChanged: saving
+            onChanged: locked
                 ? null
                 : (String? level) {
                     if (level != null && level != shown) {
@@ -605,13 +629,13 @@ class _OwnRiskRow extends StatelessWidget {
           ),
           if (own != null)
             TextButton(
-              onPressed: saving
+              onPressed: locked
                   ? null
                   : () => onChange(<String, Object?>{
                       'kind': 'profile_risk_level',
                       'risk': null,
                     }),
-              child: const Text('Use the household level'),
+              child: const Text('Use the level for every Profile'),
             ),
         ],
       ),
@@ -622,18 +646,39 @@ class _OwnRiskRow extends StatelessWidget {
 /// Why the signed-in Profile can't grant its own Standing Approval for a Tool,
 /// or null when it can.
 String? _standingUnavailable(ToolRules rules) {
+  if (!rules.governed) return "These rules don't apply to this Tool.";
   if (rules.effectiveRisk == 'destructive') {
     return 'Destructive calls always ask.';
   }
-  if (rules.effectiveRisk == 'read') return 'Calls to this Tool never ask.';
+  if (rules.effectiveRisk == 'read') return _readNeverAsks;
   if (!rules.standingAllowed) {
     return "The Owner hasn't allowed Standing Approval for this Tool.";
   }
   return null;
 }
 
+/// Why a Standing Approval the signed-in Profile holds doesn't apply now, or
+/// null when it applies.
+String? _standingNotApplied(ToolRules rules) {
+  if (!rules.standingApproval) return null;
+  if (!rules.standingAllowed) {
+    return 'Not applied: the Owner turned off Standing Approval for this Tool.';
+  }
+  if (rules.ownerExplicit) {
+    return 'Not applied: every call to this Tool asks the Owner.';
+  }
+  if (rules.effectiveRisk == 'destructive') {
+    return 'Not applied: destructive calls always ask.';
+  }
+  if (rules.effectiveRisk == 'read') {
+    return 'Not applied: read Tools never ask.';
+  }
+  return null;
+}
+
 /// The signed-in Profile's own Standing Approval for a Tool. Where it can't be
-/// granted, the row says why; one already granted can always be revoked.
+/// granted, the row says why; one already granted can always be revoked, and
+/// says so when the rules in force don't apply it.
 class _OwnStandingRow extends StatelessWidget {
   const _OwnStandingRow({
     required this.rules,
@@ -653,6 +698,7 @@ class _OwnStandingRow extends StatelessWidget {
     return _RuleRow(
       label: 'Your Standing Approval',
       detail:
+          _standingNotApplied(rules) ??
           unavailable ??
           "Your Agents' write calls to this Tool run without asking you.",
       control: Semantics(

@@ -67,7 +67,7 @@ export function createApprovalGate(options: ApprovalGateOptions) {
                   tool: call.name,
                   agentName: options.agentName,
                   threadId: options.threadId,
-                  grant: route.standing,
+                  grantChangeId: route.standing,
                 });
               }
               return undefined;

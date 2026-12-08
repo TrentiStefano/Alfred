@@ -59,6 +59,8 @@ function digest(token: string): string {
 export interface ProfileStoreOptions {
   /** The clock Approvals expire by; tests move it forward. */
   now?: () => number;
+  /** The Connectors the daemon installs, by name, so the Permissions page shows their Tools as available. */
+  enabledConnectors?: readonly string[];
 }
 
 export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
@@ -181,7 +183,7 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
   }
 
   const store = {
-    approvals: createApprovalStore(db, options.now),
+    approvals: createApprovalStore(db, options.now, options.enabledConnectors),
     demoNotes: createDemoNoteStore(db),
     pushSubscriptions: createPushSubscriptionStore(db, digest),
 
@@ -406,7 +408,7 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
      * Whether `profileId` has yet to see the one-time notice that its per-list Standing Approval for
      * Shopping List batches was removed when the Shopping List moved onto the shared rules.
      */
-    regrantNoticeShown(profileId: string): boolean {
+    regrantNoticePending(profileId: string): boolean {
       return (
         db
           .prepare("SELECT value FROM shopping_list_settings WHERE key = ?")
@@ -660,7 +662,7 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
               tool: SHOPPING_BATCH_TOOL.name,
               agentName,
               threadId: DEFAULT_MAIN_THREAD_ID,
-              grant: route.standing,
+              grantChangeId: route.standing,
             });
           }
         }
@@ -913,8 +915,10 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
  * - "standing" mode lets Profiles grant Standing Approval for the batch Tool;
  * - "automatic" mode is dropped, so its batches ask;
  * - per-list Standing grants are removed rather than widened to every list, and each Profile that
- *   had one sees a one-time notice to grant again.
- * Each rule change is a no-op when already made, so an interrupted run completes on the next start.
+ *   had one in force sees a one-time notice to grant again.
+ * The dropped mode and each Profile's removed grants are recorded in the rule history as Alfred's,
+ * in the same transaction that marks the migration done. Each rule change is a no-op when already
+ * made, so an interrupted run completes on the next start without recording anything twice.
  */
 function moveShoppingListPolicyToRules(db: DatabaseSync, approvals: ApprovalStore): void {
   const migration = "agent_policy_moved_to_rules";
@@ -929,6 +933,7 @@ function moveShoppingListPolicyToRules(db: DatabaseSync, approvals: ApprovalStor
         { value: string } | undefined
     )?.value;
   const standingMode = setting("agent_policy") === "standing";
+  const automaticMode = setting("agent_policy") === "automatic";
   if (setting("owner_explicit") === "true") {
     approvals.change("alfred", {
       kind: "owner_explicit",
@@ -951,7 +956,30 @@ function moveShoppingListPolicyToRules(db: DatabaseSync, approvals: ApprovalStor
       .get() !== undefined;
   db.exec("BEGIN IMMEDIATE");
   try {
+    if (automaticMode) {
+      approvals.recordAlfredChange(
+        SHOPPING_BATCH_TOOL.name,
+        "shopping_list_automatic",
+        null,
+        true,
+        false,
+      );
+    }
     if (hasGrants) {
+      const holders = db
+        .prepare(
+          "SELECT DISTINCT profile_id FROM shopping_list_standing_grants ORDER BY profile_id",
+        )
+        .all() as unknown as { profile_id: string }[];
+      for (const { profile_id: profileId } of holders) {
+        approvals.recordAlfredChange(
+          SHOPPING_BATCH_TOOL.name,
+          "standing_approval",
+          profileId,
+          true,
+          false,
+        );
+      }
       // Grants outside "standing" mode never applied, so only those in force earn a notice.
       if (standingMode) {
         db.prepare(

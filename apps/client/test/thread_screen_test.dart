@@ -325,14 +325,16 @@ Map<String, Object?> _toolRules(
   String tool, {
   required String effectiveRisk,
   bool standingAllowed = false,
+  bool ownerExplicit = false,
 }) => <String, Object?>{
   'tool': tool,
   'label': tool,
   'available': true,
+  'governed': true,
   'builtInRisk': effectiveRisk,
   'source': <String, Object?>{'kind': 'module', 'name': 'Notes demo'},
   'baseline': null,
-  'ownerExplicit': false,
+  'ownerExplicit': ownerExplicit,
   'effectiveRisk': effectiveRisk,
   'ownRisk': null,
   'profileRisks': <Object?>[],
@@ -473,6 +475,29 @@ void main() {
         final ClientApprovalDecisionMessage again =
             await channel.nextClientMessage() as ClientApprovalDecisionMessage;
         expect(again.allowFromNowOn, isTrue);
+      },
+    );
+
+    testWidgets(
+      "on $layout the Owner's own call never offers the choice while Owner "
+      'explicit Approval is on',
+      (WidgetTester tester) async {
+        _setViewport(tester, size);
+        await _pumpSignedInWaitingThread(
+          tester,
+          username: 'owner',
+          approvals: const <Approval>[_pendingNote],
+          rules: () => <Map<String, Object?>>[
+            _toolRules(
+              'alfred_save_note',
+              effectiveRisk: 'write',
+              standingAllowed: true,
+              ownerExplicit: true,
+            ),
+          ],
+        );
+        expect(find.text('Waiting for your Approval'), findsOneWidget);
+        expect(_allowFromNowOn, findsNothing);
       },
     );
 

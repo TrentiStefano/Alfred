@@ -245,7 +245,7 @@ export function profileHttp(store: ProfileStore) {
           access,
           pinned: store.shoppingListPinned(profileId),
           pinSuggested: store.shoppingListPinSuggested(profileId),
-          regrantNotice: store.regrantNoticeShown(profileId),
+          regrantNotice: store.regrantNoticePending(profileId),
           lists,
           activeListId,
           items: activeListId === null ? [] : store.shoppingListItems(activeListId),
@@ -280,16 +280,6 @@ export function profileHttp(store: ProfileStore) {
       ) {
         store.dismissShoppingListPinSuggestion(identity.id);
         reply(200, { pinSuggested: false });
-        return;
-      }
-      if (
-        body !== null &&
-        typeof body === "object" &&
-        "dismissRegrantNotice" in body &&
-        body.dismissRegrantNotice === true
-      ) {
-        store.dismissRegrantNotice(identity.id);
-        reply(200, { regrantNotice: false });
         return;
       }
       const change = ShoppingListItemChangeSchema.safeParse(body);
