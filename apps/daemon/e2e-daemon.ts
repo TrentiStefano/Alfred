@@ -115,6 +115,8 @@ const retryEnabled = process.env.ALFRED_E2E_RETRY_ENABLED !== "false";
 const retryBaseDelayMs = Number(process.env.ALFRED_E2E_RETRY_BASE_MS ?? "50");
 const partialIntervalMs = Number(process.env.ALFRED_E2E_PARTIAL_INTERVAL_MS ?? "0");
 const persistWithinMs = Number(process.env.ALFRED_E2E_PERSIST_WITHIN_MS ?? "0");
+/** The built web client, served from the daemon's own origin as on the Owner's host. */
+const webRoot = process.env.ALFRED_E2E_WEB_ROOT;
 
 let callCount = 0;
 let activeStream: ControlledStream | undefined;
@@ -332,6 +334,7 @@ const server = await startDaemonServer({
   host,
   port,
   agentRuntime,
+  ...(webRoot === undefined ? {} : { webRoot }),
   ...(store === undefined
     ? {}
     : {

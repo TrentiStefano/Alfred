@@ -264,9 +264,13 @@ class AlfredWsClient extends ChangeNotifier {
 
     final PendingSubmission? pending = _pendingSubmission;
     if (pending != null && pending.threadId == message.thread.id) {
-      final bool alreadyPersisted = message.thread.messages.any(
-        (ThreadMessage msg) => msg.requestId == pending.requestId,
-      );
+      final bool alreadyPersisted =
+          message.thread.messages.any(
+            (ThreadMessage msg) => msg.requestId == pending.requestId,
+          ) ||
+          (message.thread.queued ?? const <QueuedMessage>[]).any(
+            (QueuedMessage msg) => msg.requestId == pending.requestId,
+          );
       if (alreadyPersisted) {
         _pendingSubmission = null;
       } else {
@@ -308,6 +312,7 @@ class AlfredWsClient extends ChangeNotifier {
       currentThread?.messages ?? const <ThreadMessage>[],
     );
     List<Approval>? approvals = currentThread?.approvals;
+    List<QueuedMessage>? queued = currentThread?.queued;
     ThreadConnectionStatus nextStatus = _status;
     bool turnFailed = false;
 
@@ -317,11 +322,19 @@ class AlfredWsClient extends ChangeNotifier {
         if (approval.status != ApprovalStatus.pending) {
           _answering.removeWhere((String _, String id) => id == approval.id);
         }
+      case DeltaQueuedEvent(:final List<QueuedMessage> messages):
+        queued = messages;
       case DeltaTurnStartEvent(:final String messageId):
         final DeltaTurnStartEvent start = message.event as DeltaTurnStartEvent;
         if (start.requestId != null &&
             _pendingSubmission?.requestId == start.requestId) {
           _pendingSubmission = null;
+        }
+        // The Agent picked up a queued message: it is a normal message now.
+        if (start.requestId != null && queued != null) {
+          queued = List<QueuedMessage>.unmodifiable(
+            queued.where((QueuedMessage q) => q.requestId != start.requestId),
+          );
         }
         final int existingIndex = messages.indexWhere(
           (ThreadMessage m) => m.id == messageId,
@@ -444,6 +457,7 @@ class AlfredWsClient extends ChangeNotifier {
           : ThreadStatus.idle,
       messages: List<ThreadMessage>.unmodifiable(messages),
       approvals: approvals,
+      queued: queued,
     );
     notifyListeners();
   }
@@ -579,6 +593,11 @@ class AlfredWsClient extends ChangeNotifier {
     _reconnectAttempt = 0;
     _openChannel(ThreadConnectionStatus.reconnecting);
   }
+
+  /// Owner messages the daemon accepted that the Agent has not picked up
+  /// yet, oldest first.
+  List<QueuedMessage> get queuedMessages =>
+      _thread?.queued ?? const <QueuedMessage>[];
 
   /// Approvals the Thread is waiting for, oldest first.
   List<Approval> get pendingApprovals =>

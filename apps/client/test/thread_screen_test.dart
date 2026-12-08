@@ -260,6 +260,8 @@ Future<_FakeWebSocketChannel> _pumpWaitingThread(
   WidgetTester tester, {
   String? initialApprovalId,
   List<Approval> approvals = const <Approval>[_pendingNote],
+  List<QueuedMessage>? queued,
+  ThreadStatus status = ThreadStatus.streaming,
   PushBridge? pushBridge,
 }) async {
   late _FakeWebSocketChannel channel;
@@ -282,9 +284,10 @@ Future<_FakeWebSocketChannel> _pumpWaitingThread(
       thread: ThreadSnapshot(
         id: kDefaultMainThreadId,
         agentName: kDefaultMainAgentName,
-        status: ThreadStatus.streaming,
+        status: status,
         messages: const <ThreadMessage>[],
         approvals: approvals,
+        queued: queued,
       ),
     ),
   );
@@ -313,7 +316,142 @@ Future<void> _answeredElsewhere(
   await tester.pumpAndSettle();
 }
 
+const QueuedMessage _queuedEnvelopes = QueuedMessage(
+  id: 'queued-7',
+  requestId: 'req-envelopes',
+  text: 'Also buy envelopes',
+);
+
+/// The daemon's deltas once the Approval is answered and the Agent picks up
+/// the queued message: approved, the Owner message lands, the queue empties.
+Future<void> _approvedAndPickedUp(
+  WidgetTester tester,
+  _FakeWebSocketChannel channel, {
+  required String requestId,
+  required String text,
+}) async {
+  final List<DeltaEvent> events = <DeltaEvent>[
+    DeltaApprovalEvent(approval: _answered(ApprovalStatus.approved)),
+    DeltaTurnStartEvent(
+      messageId: 'entry-9',
+      role: ThreadMessageRole.owner,
+      text: text,
+      requestId: requestId,
+      createdAt: '2026-12-06T12:01:00.000Z',
+    ),
+    const DeltaTurnFinishEvent(messageId: 'entry-9'),
+    const DeltaQueuedEvent(messages: <QueuedMessage>[]),
+  ];
+  for (int i = 0; i < events.length; i++) {
+    channel.sendFromServer(
+      DaemonDeltaMessage(
+        protocolVersion: 1,
+        threadId: kDefaultMainThreadId,
+        seq: 1 + i,
+        event: events[i],
+      ),
+    );
+  }
+  await tester.pumpAndSettle();
+}
+
 void main() {
+  for (final (String layout, Size size) in <(String, Size)>[
+    ('desktop', const Size(1280, 800)),
+    ('iPhone', const Size(390, 844)),
+  ]) {
+    testWidgets(
+      'on $layout a message queued behind an Approval survives a reload and '
+      'becomes a normal message once picked up',
+      (WidgetTester tester) async {
+        _setViewport(tester, size);
+        // A reload while the message waits: the snapshot carries it queued.
+        final _FakeWebSocketChannel channel = await _pumpWaitingThread(
+          tester,
+          queued: const <QueuedMessage>[_queuedEnvelopes],
+        );
+
+        expect(find.text('Also buy envelopes'), findsOneWidget);
+        expect(find.text('Waiting for the Approval above'), findsOneWidget);
+        expect(
+          find.bySemanticsLabel(
+            'Owner (queued): Also buy envelopes. '
+            'Waiting for the Approval above',
+          ),
+          findsOneWidget,
+        );
+
+        // The Approval card stays answerable while the message is queued.
+        await tester.tap(find.widgetWithText(FilledButton, 'Approve'));
+        await tester.pump();
+        final ClientApprovalDecisionMessage answer =
+            await channel.nextClientMessage() as ClientApprovalDecisionMessage;
+        expect(answer.approvalId, _pendingNote.id);
+
+        await _approvedAndPickedUp(
+          tester,
+          channel,
+          requestId: 'req-envelopes',
+          text: 'Also buy envelopes',
+        );
+        expect(find.text('Waiting for the Approval above'), findsNothing);
+        expect(find.text('Also buy envelopes'), findsOneWidget);
+        expect(
+          find.bySemanticsLabel('Owner (complete): Also buy envelopes'),
+          findsOneWidget,
+        );
+      },
+    );
+  }
+
+  testWidgets(
+    'a message sent while an Approval waits shows as queued at once',
+    (WidgetTester tester) async {
+      _setViewport(tester, const Size(390, 844));
+      final _FakeWebSocketChannel channel = await _pumpWaitingThread(
+        tester,
+        status: ThreadStatus.idle,
+      );
+
+      await tester.enterText(find.byType(TextField), 'Also buy glue');
+      await tester.pump();
+      await tester.tap(find.widgetWithText(FilledButton, 'Send'));
+      await tester.pump();
+      final ClientSubmitMessage submit =
+          await channel.nextClientMessage() as ClientSubmitMessage;
+      expect(submit.text, 'Also buy glue');
+
+      channel
+        ..sendFromServer(
+          DaemonAckMessage(
+            threadId: kDefaultMainThreadId,
+            requestId: submit.requestId,
+            submissionId: 'sub-2',
+          ),
+        )
+        ..sendFromServer(
+          DaemonDeltaMessage(
+            protocolVersion: 1,
+            threadId: kDefaultMainThreadId,
+            seq: 1,
+            event: DeltaQueuedEvent(
+              messages: <QueuedMessage>[
+                QueuedMessage(
+                  id: 'queued-2',
+                  requestId: submit.requestId,
+                  text: 'Also buy glue',
+                ),
+              ],
+            ),
+          ),
+        );
+      await tester.pumpAndSettle();
+      expect(find.text('Also buy glue'), findsOneWidget);
+      expect(find.text('Waiting for the Approval above'), findsOneWidget);
+      expect(find.widgetWithText(FilledButton, 'Approve'), findsOneWidget);
+    },
+  );
+
   testWidgets(
     'the desktop sidebar opens the Approvals inbox with a live count',
     (WidgetTester tester) async {

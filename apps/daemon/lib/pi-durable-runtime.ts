@@ -11,6 +11,7 @@ import {
   type Cursor,
   type EntryRecord,
   type HarnessSettings,
+  type InboxState,
   type LiveState,
   type ModelRef,
   type TaskId,
@@ -19,6 +20,7 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import {
   DEFAULT_MAIN_THREAD_ID,
   type DeltaEvent,
+  type QueuedMessage,
   type ThreadMessage,
   type ThreadSnapshot,
   type ThreadStatus,
@@ -38,6 +40,7 @@ import {
   ALFRED_OWNER_ENTRY_KIND,
   projectEntry,
   projectLiveGeneration,
+  projectQueued,
   projectRunFailure,
 } from "./pi-projection.ts";
 import { sanitizeErrorMessage } from "./sanitize-error.ts";
@@ -184,6 +187,10 @@ function deriveThreadStatus(live: LiveState | undefined): ThreadStatus {
     return "error";
   }
   return "idle";
+}
+
+function sameQueued(a: readonly QueuedMessage[], b: readonly QueuedMessage[]): boolean {
+  return a.length === b.length && a.every((message, index) => message.id === b[index]?.id);
 }
 
 async function readAllEntries(conversation: Conversation): Promise<EntryRecord[]> {
@@ -373,6 +380,9 @@ export async function createPiDurableAgentRuntime(
       ? await readAllEntries(conversation)
       : [...watch.value.entries];
   let cachedLive = watch.value.docs["pi.live"] as LiveState | undefined;
+  let cachedQueued: QueuedMessage[] = projectQueued(
+    watch.value.docs["pi.inbox"] as InboxState | undefined,
+  );
 
   const listeners = new Set<(delta: ThreadDeltaEvent) => void>();
   let seq = 0;
@@ -430,6 +440,7 @@ export async function createPiDurableAgentRuntime(
     entries: readonly EntryRecord[],
     before: number | undefined,
     live: LiveState | undefined,
+    inbox: InboxState | undefined,
   ): void {
     if (entries.length > 0) {
       const firstId = entries[0]?.id;
@@ -609,11 +620,23 @@ export async function createPiDurableAgentRuntime(
       });
       activeGeneration = undefined;
     }
+
+    // After the Owner entries above, so a message the run picked up is never missing from the Thread.
+    const queued = projectQueued(inbox);
+    if (!sameQueued(queued, cachedQueued)) {
+      cachedQueued = queued;
+      emitDelta({ kind: "queued", messages: queued });
+    }
   }
 
   watch.start((call) => {
     if (call.kind === "value") {
-      processViewChange(call.value.entries, call.value.before, call.value.docs["pi.live"]);
+      processViewChange(
+        call.value.entries,
+        call.value.before,
+        call.value.docs["pi.live"],
+        call.value.docs["pi.inbox"] as InboxState | undefined,
+      );
     }
     return Promise.resolve();
   });
@@ -633,6 +656,7 @@ export async function createPiDurableAgentRuntime(
             approvals: options.approvals.store.waiting(options.approvals.profileId),
           }
         : {}),
+      ...(cachedQueued.length > 0 ? { queued: cachedQueued } : {}),
     };
   }
 

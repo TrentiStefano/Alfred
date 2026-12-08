@@ -130,6 +130,8 @@ describe("Approval loop for a parked Tool call", () => {
       beforeStart?: (store: ProfileStore) => void;
       /** Receives what the Agent was told about the call. */
       onToolResult?: (text: string) => void;
+      /** Replies for turns after the one that made the call, such as for queued Owner messages. */
+      laterReplies?: string[];
     } = {},
   ) {
     const faux = fauxProvider({ tokensPerSecond: 10_000 });
@@ -146,6 +148,7 @@ describe("Approval loop for a parked Tool call", () => {
         hooks.onToolResult?.(text);
         return fauxAssistantMessage(`Result: ${text}`);
       },
+      ...(hooks.laterReplies ?? []).map((reply) => fauxAssistantMessage(reply)),
     ]);
     const models = createModels();
     models.setProvider(faux.provider);
@@ -198,9 +201,15 @@ describe("Approval loop for a parked Tool call", () => {
     return Promise.resolve(dir);
   }
 
-  async function parkSaveNote(callId: string) {
+  async function parkSaveNote(callId: string, laterReplies?: string[]) {
     const dir = await newDir();
-    const daemon = await startDaemon(dir, callId, true);
+    const daemon = await startDaemon(
+      dir,
+      callId,
+      true,
+      undefined,
+      laterReplies === undefined ? {} : { laterReplies },
+    );
     const snapshot = await daemon.client.next(isSnapshot);
     expect(snapshot.type === "snapshot" ? snapshot.thread.approvals : undefined).toEqual([]);
     daemon.client.send(
@@ -804,6 +813,178 @@ describe("Approval loop for a parked Tool call", () => {
     await client.next(approvalWithStatus("approved"));
     await client.next(agentFinished);
     expect(store.demoNotes.list("owner")).toEqual(["Buy stamps"]);
+  });
+});
+
+describe("Owner messages sent while an Approval waits", () => {
+  const dirs: string[] = [];
+  let server: DaemonServer | undefined;
+  const clients: Client[] = [];
+
+  afterEach(async () => {
+    for (const client of clients.splice(0)) client.close();
+    await server?.close();
+    server = undefined;
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  async function start(dir: string, firstTurn: boolean, bootstrap = firstTurn) {
+    const faux = fauxProvider({ tokensPerSecond: 10_000 });
+    faux.setResponses([
+      ...(firstTurn
+        ? [
+            fauxAssistantMessage(
+              fauxToolCall("alfred_save_note", { text: "Buy stamps" }, { id: "queued" }),
+              { stopReason: "toolUse" },
+            ),
+          ]
+        : []),
+      fauxAssistantMessage("Saved."),
+      fauxAssistantMessage("Envelopes noted."),
+      fauxAssistantMessage("Glue noted."),
+    ]);
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const profiles = openProfileRuntimes(dir, (sqlitePath, _owner, profileId, store) =>
+      createPiDurableAgentRuntime({
+        sqlitePath,
+        models,
+        model: { provider: faux.provider.id, modelId: faux.getModel().id },
+        retry: { enabled: false },
+        approvals: { store: store.approvals, notes: store.demoNotes, profileId },
+      }),
+    );
+    if (bootstrap) await profiles.store.bootstrap("owner", OWNER_PASSWORD);
+    server = await startDaemonServer({ host: "127.0.0.1", port: 0, profiles });
+    const signIn = await fetch(`http://127.0.0.1:${String(server.port)}/auth/sign-in`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "owner", password: OWNER_PASSWORD }),
+    });
+    const { token } = ProfileSessionSchema.parse(await signIn.json());
+    const port = server.port;
+    const device = async () => {
+      const client = await connect(port, token);
+      clients.push(client);
+      return client;
+    };
+    return { device, store: profiles.store };
+  }
+
+  const queuedRequests = (m: DaemonMessage): string[] | undefined =>
+    m.type === "delta" && m.event.kind === "queued"
+      ? m.event.messages.map((message) => message.requestId)
+      : undefined;
+  const isQueued = (requestIds: string[]) => (m: DaemonMessage) =>
+    JSON.stringify(queuedRequests(m)) === JSON.stringify(requestIds);
+  const ackFor = (requestId: string) => (m: DaemonMessage) =>
+    m.type === "ack" && m.requestId === requestId;
+  const ownerMessage = (requestId: string) => (m: DaemonMessage) =>
+    m.type === "delta" &&
+    m.event.kind === "turn_start" &&
+    m.event.role === "owner" &&
+    m.event.requestId === requestId;
+  const submit = (requestId: string, text: string) =>
+    createSubmitMessage({ threadId: DEFAULT_MAIN_THREAD_ID, requestId, text });
+
+  async function park() {
+    const dir = mkdtempSync(join(tmpdir(), "alfred-queued-"));
+    dirs.push(dir);
+    const daemon = await start(dir, true);
+    const client = await daemon.device();
+    await client.next(isSnapshot);
+    client.send(submit("req-park", "Save a note to buy stamps"));
+    const approval = approvalOf(await client.next(approvalWithStatus("pending")));
+    return { ...daemon, dir, client, approval };
+  }
+
+  it("shows the message as queued until the Agent picks it up after the Approval", async () => {
+    const { client, device, store, approval } = await park();
+
+    client.send(submit("req-envelopes", "Also buy envelopes"));
+    await client.next(ackFor("req-envelopes"));
+    const queued = await client.next(isQueued(["req-envelopes"]));
+    const [message] =
+      queued.type === "delta" && queued.event.kind === "queued" ? queued.event.messages : [];
+    expect(message).toEqual({
+      id: message?.id,
+      requestId: "req-envelopes",
+      text: "Also buy envelopes",
+    });
+    expect(message?.id).toMatch(/^queued-/);
+
+    // A reload, or another device, sees it queued too.
+    const reloaded = await device();
+    const snapshot = await reloaded.next(isSnapshot);
+    // The same queued message, under the same id.
+    expect(snapshot.type === "snapshot" ? snapshot.thread.queued : undefined).toEqual([message]);
+    expect(
+      snapshot.type === "snapshot"
+        ? snapshot.thread.messages.some((m) => m.requestId === "req-envelopes")
+        : true,
+    ).toBe(false);
+
+    client.send({
+      type: "approval_decision",
+      requestId: "req-decide",
+      approvalId: approval.id,
+      decision: "approve",
+      digest: approval.digest,
+    });
+    await client.next(approvalWithStatus("approved"));
+    await client.next(ownerMessage("req-envelopes"));
+    await client.next(isQueued([]));
+    expect(store.demoNotes.list("owner")).toEqual(["Buy stamps"]);
+  });
+
+  it("answers an Approval sent right behind a submit on the same connection", async () => {
+    const { client, approval } = await park();
+
+    client.send(submit("req-glue", "Also buy glue"));
+    client.send({
+      type: "approval_decision",
+      requestId: "req-decide",
+      approvalId: approval.id,
+      decision: "approve",
+      digest: approval.digest,
+    });
+    await client.next(ackFor("req-glue"));
+    await client.next(approvalWithStatus("approved"));
+    await client.next(ownerMessage("req-glue"));
+  });
+
+  it("keeps a queued message across a daemon restart", async () => {
+    const parked = await park();
+    parked.client.send(submit("req-envelopes", "Also buy envelopes"));
+    await parked.client.next(isQueued(["req-envelopes"]));
+    for (const client of clients.splice(0)) client.close();
+    await server?.close();
+    server = undefined;
+
+    const { device } = await start(parked.dir, false);
+    const client = await device();
+    const snapshot = await client.next(isSnapshot);
+    expect(
+      snapshot.type === "snapshot" ? snapshot.thread.queued?.map((m) => m.requestId) : undefined,
+    ).toEqual(["req-envelopes"]);
+  });
+
+  it("never shows a message as queued when the Agent is free", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "alfred-queued-"));
+    dirs.push(dir);
+    const { device } = await start(dir, false, true);
+    const client = await device();
+    await client.next(isSnapshot);
+    const seen: DaemonMessage[] = [];
+    client.send(submit("req-hello", "Hello"));
+    for (;;) {
+      const message = await client.next(() => true);
+      seen.push(message);
+      if (message.type === "delta" && message.event.kind === "turn_finish" && seen.length > 3) {
+        if (seen.some((m) => m.type === "delta" && m.event.kind === "text_delta")) break;
+      }
+    }
+    expect(seen.some((m) => (queuedRequests(m) ?? []).length > 0)).toBe(false);
   });
 });
 

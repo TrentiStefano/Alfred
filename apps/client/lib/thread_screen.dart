@@ -458,7 +458,7 @@ class _ThreadScreenState extends State<ThreadScreen>
                             message:
                                 'Your answer was not accepted: ${_client.approvalErrorMessage!}',
                           ),
-                        _buildApprovals(),
+                        _buildWaiting(),
                         _buildComposer(agentName),
                       ],
                     ),
@@ -601,14 +601,16 @@ class _ThreadScreenState extends State<ThreadScreen>
   }
 
   /// Waiting Approvals sit above the composer, so the Thread shows what it is
-  /// blocked on. Their area scrolls when several wait on a small screen. An
-  /// Approval routed here from another Profile's Agent blocks that Profile's
-  /// Thread, not this one, so it waits in the inbox only.
-  Widget _buildApprovals() {
+  /// blocked on. Owner messages sent meanwhile queue under them until the
+  /// Agent picks them up. The area scrolls when several wait on a small
+  /// screen. An Approval routed here from another Profile's Agent blocks that
+  /// Profile's Thread, not this one, so it waits in the inbox only.
+  Widget _buildWaiting() {
     final List<Approval> approvals = _client.pendingApprovals
         .where((Approval approval) => approval.requestedBy == null)
         .toList();
-    if (approvals.isEmpty) return const SizedBox.shrink();
+    final List<QueuedMessage> queued = _client.queuedMessages;
+    if (approvals.isEmpty && queued.isEmpty) return const SizedBox.shrink();
     return ConstrainedBox(
       constraints: BoxConstraints(
         maxHeight: MediaQuery.sizeOf(context).height * 0.5,
@@ -634,6 +636,19 @@ class _ThreadScreenState extends State<ThreadScreen>
                         note: note,
                         password: password,
                       ),
+                ),
+              ),
+            for (final QueuedMessage message in queued)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: _QueuedBubble(
+                  key: ValueKey<String>('queued-${message.requestId}'),
+                  message: message,
+                  waitingFor: approvals.isEmpty
+                      ? 'Queued'
+                      : approvals.length == 1
+                      ? 'Waiting for the Approval above'
+                      : 'Waiting for the Approvals above',
                 ),
               ),
           ],
@@ -1115,6 +1130,79 @@ class _MessageBubble extends StatelessWidget {
                       ),
                     ),
                   ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A muted Owner bubble for a message the daemon accepted but the Agent has
+/// not picked up yet. It turns into a normal bubble once the Agent does.
+class _QueuedBubble extends StatelessWidget {
+  const _QueuedBubble({
+    required this.message,
+    required this.waitingFor,
+    super.key,
+  });
+
+  final QueuedMessage message;
+  final String waitingFor;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    final Color muted = colors.onSurfaceVariant;
+    return Semantics(
+      container: true,
+      label: 'Owner (queued): ${message.text}. $waitingFor',
+      excludeSemantics: true,
+      child: Align(
+        alignment: Alignment.centerRight,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 560),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: colors.surfaceContainerLow,
+              border: Border.all(color: colors.outlineVariant),
+              borderRadius: BorderRadius.circular(5),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    'Owner',
+                    style: TextStyle(
+                      color: muted.withValues(alpha: 0.75),
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(message.text, style: TextStyle(color: muted)),
+                  const SizedBox(height: 4),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Icon(PhosphorIconsLight.clock, size: 12, color: muted),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: Text(
+                          waitingFor,
+                          style: TextStyle(
+                            color: muted,
+                            fontSize: 11,
+                            fontStyle: FontStyle.italic,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ],
               ),
             ),
