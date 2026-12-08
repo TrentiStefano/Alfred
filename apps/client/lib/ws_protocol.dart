@@ -498,6 +498,54 @@ class ThreadMessage {
   }
 }
 
+/// An Owner message the daemon admitted but the Agent has not picked up yet,
+/// for example while its turn waits for an Approval. It becomes a normal
+/// Owner message with the same [requestId] once the Agent picks it up.
+class QueuedMessage {
+  const QueuedMessage({
+    required this.id,
+    required this.requestId,
+    required this.text,
+  });
+
+  final String id;
+  final String requestId;
+  final String text;
+
+  static QueuedMessage fromJsonObject(Object? decoded) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{'id', 'requestId', 'text'},
+      context: 'QueuedMessage',
+    );
+    final Object? rawText = map['text'];
+    if (rawText is! String) {
+      throw const FormatException('QueuedMessage.text must be a string.');
+    }
+    return QueuedMessage(
+      id: _expectNonEmptyString(map['id'], 'QueuedMessage.id'),
+      requestId: _expectNonEmptyString(
+        map['requestId'],
+        'QueuedMessage.requestId',
+      ),
+      text: rawText,
+    );
+  }
+
+  Map<String, Object?> toJson() {
+    return <String, Object?>{'id': id, 'requestId': requestId, 'text': text};
+  }
+}
+
+List<QueuedMessage> _expectQueuedMessages(Object? value, String field) {
+  if (value is! List<Object?>) {
+    throw FormatException('$field must be a list.');
+  }
+  return List<QueuedMessage>.unmodifiable(
+    value.map(QueuedMessage.fromJsonObject),
+  );
+}
+
 class ThreadSnapshot {
   const ThreadSnapshot({
     required this.id,
@@ -505,6 +553,7 @@ class ThreadSnapshot {
     required this.status,
     required this.messages,
     this.approvals,
+    this.queued,
   });
 
   final String id;
@@ -515,6 +564,9 @@ class ThreadSnapshot {
   /// Approvals this Thread is waiting for; null when the daemon sent none.
   final List<Approval>? approvals;
 
+  /// Owner messages waiting for the Agent, oldest first; null when none.
+  final List<QueuedMessage>? queued;
+
   static ThreadSnapshot fromJsonObject(Object? decoded) {
     final Map<String, Object?> map = _expectStrictObject(
       decoded,
@@ -524,6 +576,7 @@ class ThreadSnapshot {
         'status',
         'messages',
         'approvals',
+        'queued',
       },
       context: 'ThreadSnapshot',
     );
@@ -535,7 +588,11 @@ class ThreadSnapshot {
     if (rawApprovals != null && rawApprovals is! List<Object?>) {
       throw const FormatException('ThreadSnapshot.approvals must be a list.');
     }
+    final Object? rawQueued = map['queued'];
     return ThreadSnapshot(
+      queued: rawQueued == null
+          ? null
+          : _expectQueuedMessages(rawQueued, 'ThreadSnapshot.queued'),
       approvals: (rawApprovals as List<Object?>?)
           ?.map(Approval.fromJsonObject)
           .toList(growable: false),
@@ -563,6 +620,10 @@ class ThreadSnapshot {
         'approvals': approvals!
             .map((Approval approval) => approval.toJson())
             .toList(growable: false),
+      if (queued != null)
+        'queued': queued!
+            .map((QueuedMessage message) => message.toJson())
+            .toList(growable: false),
     };
   }
 }
@@ -581,6 +642,7 @@ sealed class DeltaEvent {
       'turn_finish' => DeltaTurnFinishEvent.fromJsonObject(map),
       'turn_error' => DeltaTurnErrorEvent.fromJsonObject(map),
       'approval' => DeltaApprovalEvent.fromJsonObject(map),
+      'queued' => DeltaQueuedEvent.fromJsonObject(map),
       _ => throw FormatException('Unknown delta event kind: $kind'),
     };
   }
@@ -790,6 +852,35 @@ final class DeltaApprovalEvent extends DeltaEvent {
   @override
   Map<String, Object?> toJson() {
     return <String, Object?>{'kind': 'approval', 'approval': approval.toJson()};
+  }
+}
+
+/// The Thread's queued Owner messages changed; [messages] replaces the list.
+final class DeltaQueuedEvent extends DeltaEvent {
+  const DeltaQueuedEvent({required this.messages});
+
+  final List<QueuedMessage> messages;
+
+  static DeltaQueuedEvent fromJsonObject(Object? decoded) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{'kind', 'messages'},
+      context: 'delta.queued',
+    );
+    _expectLiteral(map['kind'], 'queued', 'delta.queued.kind');
+    return DeltaQueuedEvent(
+      messages: _expectQueuedMessages(map['messages'], 'delta.queued.messages'),
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() {
+    return <String, Object?>{
+      'kind': 'queued',
+      'messages': messages
+          .map((QueuedMessage message) => message.toJson())
+          .toList(growable: false),
+    };
   }
 }
 

@@ -76,6 +76,18 @@ export const ThreadMessageSchema = z.strictObject({
 });
 export type ThreadMessage = z.infer<typeof ThreadMessageSchema>;
 
+/**
+ * An Owner message the daemon admitted but the Agent has not picked up yet, for example while its
+ * turn waits for an Approval. It becomes a normal Owner message, with the same `requestId`, once the
+ * Agent picks it up.
+ */
+export const QueuedMessageSchema = z.strictObject({
+  id: z.string().min(1),
+  requestId: z.string().min(1),
+  text: z.string(),
+});
+export type QueuedMessage = z.infer<typeof QueuedMessageSchema>;
+
 export const ThreadSnapshotSchema = z.strictObject({
   id: z.string().min(1),
   agentName: z.string().min(1),
@@ -83,6 +95,8 @@ export const ThreadSnapshotSchema = z.strictObject({
   messages: z.array(ThreadMessageSchema),
   /** Approvals this Thread is waiting for. */
   approvals: z.array(ApprovalSchema).exactOptional(),
+  /** Owner messages waiting for the Agent, oldest first. */
+  queued: z.array(QueuedMessageSchema).exactOptional(),
 });
 export type ThreadSnapshot = z.infer<typeof ThreadSnapshotSchema>;
 
@@ -135,12 +149,20 @@ export const DeltaTurnErrorEventSchema = z.strictObject({
 });
 export type DeltaTurnErrorEvent = z.infer<typeof DeltaTurnErrorEventSchema>;
 
+/** The Thread's queued Owner messages changed; `messages` replaces the whole list, oldest first. */
+export const DeltaQueuedEventSchema = z.strictObject({
+  kind: z.literal("queued"),
+  messages: z.array(QueuedMessageSchema),
+});
+export type DeltaQueuedEvent = z.infer<typeof DeltaQueuedEventSchema>;
+
 export const DeltaEventSchema = z.discriminatedUnion("kind", [
   DeltaTurnStartEventSchema,
   DeltaTextDeltaEventSchema,
   DeltaTurnFinishEventSchema,
   DeltaTurnErrorEventSchema,
   DeltaApprovalEventSchema,
+  DeltaQueuedEventSchema,
 ]);
 export type DeltaEvent = z.infer<typeof DeltaEventSchema>;
 

@@ -6,9 +6,11 @@ import {
   AssistantEntry,
   UserEntry,
   type EntryRecord,
+  type InboxState,
   type LiveState,
   type RunFailure,
 } from "@earendil-works/pi-durable";
+import type { QueuedMessage } from "@alfred/protocol";
 import { sanitizeErrorMessage } from "./sanitize-error.ts";
 
 /** Entry kind Alfred uses when it admits an Owner message into a Pi Durable conversation. */
@@ -56,13 +58,13 @@ export interface PendingRunFailure {
   message: string;
 }
 
-function extractOwnerText(message: UserMessage): string {
-  if (typeof message.content === "string") {
-    return message.content;
+function extractOwnerText(content: UserMessage["content"]): string {
+  if (typeof content === "string") {
+    return content;
   }
-  return message.content
+  return content
     .filter(
-      (block): block is Extract<(typeof message.content)[number], { type: "text" }> =>
+      (block): block is Extract<(typeof content)[number], { type: "text" }> =>
         block.type === "text",
     )
     .map((block) => block.text)
@@ -103,7 +105,7 @@ export function projectEntry(entry: EntryRecord): ProjectedEntry | undefined {
       kind: "owner",
       entryId: entry.id,
       messageId: entryMessageId(entry),
-      text: extractOwnerText(ownerMsg),
+      text: extractOwnerText(ownerMsg.content),
       ...(requestId !== undefined ? { requestId } : {}),
       createdAt: new Date(ownerMsg.timestamp).toISOString(),
     };
@@ -211,4 +213,27 @@ export function projectRunFailure(
       failure.reason === "aborted" || failure.reason === "interrupted" ? "interrupted" : "error",
     message: formatRunFailureMessage(failure, modelsInitError),
   };
+}
+
+/**
+ * Owner messages admitted into the inbox that the Agent has not picked up yet, oldest first. A
+ * message leaves this list when a run places it as an Owner entry, or when it is withdrawn.
+ */
+export function projectQueued(inbox: InboxState | undefined): QueuedMessage[] {
+  const queued: QueuedMessage[] = [];
+  for (const item of inbox?.items ?? []) {
+    if (item.mode === "write" || item.entry?.kind !== ALFRED_OWNER_ENTRY_KIND) {
+      continue;
+    }
+    const requestId = extractRequestId(item.entry.data);
+    if (requestId === undefined) {
+      continue;
+    }
+    queued.push({
+      id: `queued-${String(item.id)}`,
+      requestId,
+      text: extractOwnerText(item.content),
+    });
+  }
+  return queued;
 }

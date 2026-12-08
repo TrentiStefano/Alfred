@@ -318,6 +318,58 @@
           }
         }
       }
+    },
+    {
+      "name": "queued_message_without_request_id",
+      "payload": {
+        "type": "delta",
+        "protocolVersion": 1,
+        "threadId": "main",
+        "seq": 12,
+        "event": {
+          "kind": "queued",
+          "messages": [
+            {
+              "id": "queued-7",
+              "text": "Hello"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "queued_delta_without_messages",
+      "payload": {
+        "type": "delta",
+        "protocolVersion": 1,
+        "threadId": "main",
+        "seq": 12,
+        "event": {
+          "kind": "queued"
+        }
+      }
+    },
+    {
+      "name": "snapshot_queued_message_with_extra_key",
+      "payload": {
+        "type": "snapshot",
+        "protocolVersion": 1,
+        "seq": 3,
+        "thread": {
+          "id": "main",
+          "agentName": "Alfred",
+          "status": "idle",
+          "messages": [],
+          "queued": [
+            {
+              "id": "queued-7",
+              "requestId": "req-007",
+              "text": "Hello",
+              "status": "queued"
+            }
+          ]
+        }
+      }
     }
   ]
 }
