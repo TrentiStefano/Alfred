@@ -19,6 +19,13 @@ const localEnvPath = resolve(dirname(fileURLToPath(import.meta.url)), "..", ".."
 if (existsSync(localEnvPath)) {
   process.loadEnvFile(localEnvPath);
 }
+const localAgentModelId = process.env.ALFRED_LOCAL_AGENT_MODEL?.trim();
+const localAgentModel = localAgentModelId
+  ? {
+      modelId: localAgentModelId,
+      baseUrl: process.env.ALFRED_LOCAL_AGENT_URL ?? "http://127.0.0.1:9931/v1",
+    }
+  : undefined;
 const host = process.env.ALFRED_DAEMON_HOST ?? "127.0.0.1";
 const port = Number(process.env.ALFRED_DAEMON_PORT ?? "4040");
 const defaultDataDir = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "data");
@@ -75,6 +82,7 @@ if (process.argv[2] === "rotate-push-keys") {
 function createOwnerRuntime(sqlitePath: string, store: ReturnType<typeof openProfiles>) {
   return createPiDurableAgentRuntime({
     sqlitePath,
+    ...(localAgentModel === undefined ? {} : { localModel: localAgentModel }),
     shoppingLists: { store, profileId: "owner" },
     approvals: { store: store.approvals, notes: store.demoNotes, profileId: "owner" },
     searxng: {
@@ -103,6 +111,7 @@ function createProfileRuntime(
   const { model } = loadMainAgentDefinition();
   return createPiDurableAgentRuntime({
     sqlitePath,
+    ...(localAgentModel === undefined ? {} : { localModel: localAgentModel }),
     shoppingLists: { store, profileId },
     approvals: { store: store.approvals, notes: store.demoNotes, profileId },
     agentDefinitionPath: fileURLToPath(new URL("./agents/profile.example.md", import.meta.url)),
@@ -133,7 +142,12 @@ async function serve() {
       );
     },
   });
+  const recognitionUrl = process.env.ALFRED_SPEECH_RECOGNITION_URL?.trim();
+  const synthesisUrl = process.env.ALFRED_SPEECH_SYNTHESIS_URL?.trim();
   const server = await startDaemonServer({
+    ...(localAgentModel === undefined || !recognitionUrl
+      ? {}
+      : { voice: { recognitionUrl, ...(synthesisUrl ? { synthesisUrl } : {}) } }),
     host,
     port,
     profiles,

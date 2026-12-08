@@ -23,6 +23,7 @@ class HealthCheckScreen extends StatefulWidget {
     this.toggleTheme,
     this.installState,
     this.notifications,
+    this.dictationSettings,
     this.onPermissions,
   });
 
@@ -30,6 +31,7 @@ class HealthCheckScreen extends StatefulWidget {
   final http.Client? httpClient;
   final String title;
   final VoidCallback? toggleTheme;
+  final Widget? dictationSettings;
 
   /// How the client runs. Detected from the platform when omitted.
   final WebInstallState? installState;
@@ -144,6 +146,11 @@ class _HealthCheckScreenState extends State<HealthCheckScreen> {
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
                 _buildBody(),
+                if (widget.dictationSettings
+                    case final Widget settings) ...<Widget>[
+                  const SizedBox(height: 32),
+                  settings,
+                ],
                 if (widget.onPermissions != null) ...<Widget>[
                   const SizedBox(height: 32),
                   Card(

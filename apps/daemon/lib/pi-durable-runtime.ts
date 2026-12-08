@@ -26,6 +26,8 @@ import {
   type ThreadStatus,
 } from "@alfred/protocol";
 import { loadMainAgentDefinition } from "./agent-config.ts";
+import { createLocalAgentModel, type LocalAgentModel } from "./local-agent-model.ts";
+import { pinLocalThread } from "./local-thread.ts";
 import {
   AgentRuntimeError,
   type AgentRuntime,
@@ -80,6 +82,7 @@ export interface PiDurableAgentRuntimeOptions {
   agentsDir?: string;
   models?: Models | (() => Models | Promise<Models>);
   model?: AgentModelRef;
+  localModel?: LocalAgentModel;
   retry?: AgentRetryOptions;
   progress?: AgentProgressOptions;
   sqlitePrefix?: string;
@@ -259,11 +262,24 @@ export async function createPiDurableAgentRuntime(
     ...(options.agentsDir !== undefined ? { agentsDir: options.agentsDir } : {}),
   });
 
+  if (options.sqlitePath !== ":memory:") {
+    mkdirSync(dirname(options.sqlitePath), { recursive: true });
+  }
+  const localModel =
+    options.localModel === undefined ? undefined : createLocalAgentModel(options.localModel);
+  const localOnly = pinLocalThread(
+    options.sqlitePath,
+    options.sqlitePrefix,
+    mainThreadId,
+    localModel !== undefined,
+  );
+  const localConfigMissing = localOnly && localModel === undefined;
   let currentModels: Models = createModels();
-  let modelsInitialized = false;
-  let modelsInitError: string | undefined;
-
-  const modelsSource = options.models ?? (() => ModelRuntime.create());
+  let modelsInitialized = localConfigMissing;
+  let modelsInitError = localConfigMissing
+    ? "Configure the local model to continue this Thread."
+    : undefined;
+  const modelsSource = localModel?.models ?? options.models ?? (() => ModelRuntime.create());
   async function ensureModelsLoaded(): Promise<void> {
     if (modelsInitialized) {
       return;
@@ -287,10 +303,6 @@ export async function createPiDurableAgentRuntime(
   }
 
   await ensureModelsLoaded();
-
-  if (options.sqlitePath !== ":memory:") {
-    mkdirSync(dirname(options.sqlitePath), { recursive: true });
-  }
 
   const storage = await openNodeSqliteStorage(
     options.sqlitePath,
@@ -338,9 +350,10 @@ export async function createPiDurableAgentRuntime(
   const conversation = await harness.root(BACKGROUND_CONTEXT);
 
   const configuredModel =
-    options.model !== undefined
-      ? { provider: options.model.provider, modelId: options.model.modelId }
-      : resolveModelRef(options.modelSpec ?? agentDef.model, currentModels);
+    localModel?.ref ??
+    (localOnly
+      ? undefined
+      : (options.model ?? resolveModelRef(options.modelSpec ?? agentDef.model, currentModels)));
 
   const agentChange: AgentChange = {
     instructions: agentDef.instructions.length > 0 ? agentDef.instructions : null,
