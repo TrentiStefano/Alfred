@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import type { RiskLevel } from "@alfred/plugin-sdk";
 import type {
   Approval,
   ApprovalDecision,
@@ -8,6 +7,16 @@ import type {
   ApprovalStatus,
   ProtocolErrorCode,
 } from "@alfred/protocol";
+import { SHOPPING_BATCH_TOOL } from "./tool-catalog.ts";
+import {
+  OWNER_ID,
+  RISK_ORDER,
+  RuleChangeRefusal,
+  createApprovalRules,
+  type ApprovalRoute,
+} from "./approval-rules.ts";
+
+export type { ApprovalRoute };
 
 /** An unanswered Approval expires this long after it was created, and counts as rejected. */
 export const APPROVAL_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
@@ -67,12 +76,6 @@ export interface ParkedCall extends ShownCall {
   threadId: string;
 }
 
-/**
- * What a Tool call needs before it runs, decided when the call reaches its gate: nothing, or an
- * Approval at the effective Risk level from `deciderId`.
- */
-export type ApprovalRoute = { ask: false } | { ask: true; risk: ApprovalRisk; deciderId: string };
-
 /** An Approval a Profile just answered, and the parked task to wake. */
 export interface ClaimedAnswer {
   approval: Approval;
@@ -91,6 +94,8 @@ const REFUSAL_MESSAGES: Record<RefusalCode, string> = {
   approval_mismatch: "This Approval no longer matches the call that is waiting.",
   approval_password_required: "Enter your password to approve a destructive call.",
   approval_password_rejected: "That password is not right, so the call is still waiting.",
+  approval_standing_unavailable:
+    "Standing Approval can't be granted for this call, so it is still waiting.",
 };
 
 /** Why an answer was not accepted, mapped onto the protocol's error codes. */
@@ -167,28 +172,14 @@ function statusFor(decision: ApprovalDecision): "approved" | "rejected" {
 export interface ShoppingBatchApproval {
   profileId: string;
   deciderId: string;
+  /** The batch Tool's effective Risk level for the calling Profile, from the shared rules. */
+  risk: ApprovalRisk;
   operationId: string;
   agentName: string;
   threadId: string;
   listName: string;
   items: string[];
 }
-
-/** The fixed shape of a Shopping List batch on an Approval card. */
-export const SHOPPING_BATCH_TOOL = {
-  name: "shopping_list_add_batch",
-  label: "Add to a Shopping List",
-  risk: "write",
-} as const;
-
-const RISK_ORDER: Record<RiskLevel, number> = { read: 0, write: 1, destructive: 2 };
-
-function stricter(a: RiskLevel, b: RiskLevel): RiskLevel {
-  return RISK_ORDER[a] >= RISK_ORDER[b] ? a : b;
-}
-
-/** Where the Owner's baseline for a Tool is kept, beside each Profile's own raises. */
-const OWNER_BASELINE = "";
 
 type Listener = (approval: Approval) => void;
 
@@ -199,7 +190,11 @@ type Listener = (approval: Approval) => void;
  * it. Every change is announced to the answering Profile's listeners, so each of its devices sees it
  * live.
  */
-export function createApprovalStore(db: DatabaseSync, now: () => number = Date.now) {
+export function createApprovalStore(
+  db: DatabaseSync,
+  now: () => number = Date.now,
+  enabledConnectors: readonly string[] = [],
+) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS approvals (
       id TEXT PRIMARY KEY,
@@ -220,19 +215,12 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
       decided_at TEXT
     );
     CREATE INDEX IF NOT EXISTS approvals_waiting ON approvals (profile_id, thread_id, status);
-    CREATE TABLE IF NOT EXISTS tool_risk_levels (
-      tool TEXT NOT NULL,
-      profile_id TEXT NOT NULL,
-      risk TEXT NOT NULL CHECK (risk IN ('read', 'write', 'destructive')),
-      PRIMARY KEY (tool, profile_id)
-    );
-    CREATE TABLE IF NOT EXISTS tool_owner_explicit (tool TEXT PRIMARY KEY);
-    CREATE TABLE IF NOT EXISTS tool_standing_approvals (
-      profile_id TEXT NOT NULL,
-      tool TEXT NOT NULL,
-      PRIMARY KEY (profile_id, tool)
-    );
   `);
+  const { grantStandingWithin, announceRecorded, ...rules } = createApprovalRules(
+    db,
+    now,
+    enabledConnectors,
+  );
   const columns = new Set(
     (db.prepare("PRAGMA table_info(approvals)").all() as unknown as { name: string }[]).map(
       (column) => column.name,
@@ -343,6 +331,24 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
     }
   }
 
+  /**
+   * Grants the decider's Standing Approval for the Tool behind `row`, inside `claim`'s transaction.
+   * Only an approval of a `write` call from the decider's own Agent can carry it.
+   */
+  function grantStanding(row: Row, deciderId: string, decision: ApprovalDecision) {
+    if (decision !== "approve" || row.profile_id !== deciderId || row.risk !== "write") {
+      throw new ApprovalRefusal("approval_standing_unavailable");
+    }
+    try {
+      return grantStandingWithin(deciderId, row.tool);
+    } catch (error) {
+      if (error instanceof RuleChangeRefusal) {
+        throw new ApprovalRefusal("approval_standing_unavailable");
+      }
+      throw error;
+    }
+  }
+
   const isDue = (row: Row) => row.status === "pending" && Date.parse(row.expires_at) <= now();
 
   /**
@@ -370,19 +376,9 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
     return expired;
   }
 
-  function effectiveRisk(profileId: string, tool: string, declared: RiskLevel): RiskLevel {
-    const levels = db
-      .prepare(
-        "SELECT profile_id, risk FROM tool_risk_levels WHERE tool = ? AND profile_id IN (?, ?)",
-      )
-      .all(tool, OWNER_BASELINE, profileId) as unknown as { profile_id: string; risk: RiskLevel }[];
-    const baseline = levels.find((level) => level.profile_id === OWNER_BASELINE)?.risk ?? declared;
-    const raised = levels.find((level) => level.profile_id === profileId);
-    return raised === undefined ? baseline : stricter(baseline, raised.risk);
-  }
-
   return {
     now,
+    ...rules,
 
     /** Listen to every Profile's Approval changes, such as to notify devices. Returns `stop`. */
     subscribeAll(listener: (approval: Approval, deciderId: string) => void): () => void {
@@ -407,63 +403,18 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
     },
 
     /**
-     * The Owner's baseline Risk level for a Tool, or a Profile's own level for its calls. A Profile
-     * can only make its calls stricter: the stricter of the two applies (ADR 0006).
-     */
-    setToolRiskLevel(tool: string, risk: RiskLevel, profileId?: string): void {
-      db.prepare(
-        "INSERT INTO tool_risk_levels VALUES (?, ?, ?) ON CONFLICT(tool, profile_id) DO UPDATE SET risk = excluded.risk",
-      ).run(tool, profileId ?? OWNER_BASELINE, risk);
-    },
-
-    /** The Owner's rule that every call to `tool` needs the Owner's own Approval. */
-    setOwnerExplicit(tool: string, required: boolean): void {
-      if (required) db.prepare("INSERT OR IGNORE INTO tool_owner_explicit VALUES (?)").run(tool);
-      else db.prepare("DELETE FROM tool_owner_explicit WHERE tool = ?").run(tool);
-    },
-
-    /** A Profile's Standing Approval for its Agent's `write` calls to `tool`. */
-    setStandingApproval(profileId: string, tool: string, granted: boolean): void {
-      if (granted) {
-        db.prepare("INSERT OR IGNORE INTO tool_standing_approvals VALUES (?, ?)").run(
-          profileId,
-          tool,
-        );
-      } else {
-        db.prepare("DELETE FROM tool_standing_approvals WHERE profile_id = ? AND tool = ?").run(
-          profileId,
-          tool,
-        );
-      }
-    },
-
-    /**
-     * Decides, when the call runs, whether `profileId`'s call to `tool` needs an Approval and from
-     * whom. The Owner's explicit rule always asks the Owner. A `destructive` call always asks, and no
-     * Standing Approval covers it.
-     */
-    route(profileId: string, tool: string, declared: RiskLevel): ApprovalRoute {
-      const risk = effectiveRisk(profileId, tool, declared);
-      if (risk === "read") return { ask: false };
-      const ownerExplicit =
-        db.prepare("SELECT 1 FROM tool_owner_explicit WHERE tool = ?").get(tool) !== undefined;
-      if (ownerExplicit) return { ask: true, risk, deciderId: "owner" };
-      const standing =
-        db
-          .prepare("SELECT 1 FROM tool_standing_approvals WHERE profile_id = ? AND tool = ?")
-          .get(profileId, tool) !== undefined;
-      if (risk === "write" && standing) return { ask: false };
-      return { ask: true, risk, deciderId: profileId };
-    },
-
-    /**
      * Whether the rules now in force ask more of a call than its Approval did: a stricter Risk level,
-     * or someone else to answer. Such an answer no longer covers the call (ADR 0006).
+     * or the Owner where someone else answered. Such an answer no longer covers the call (ADR 0006).
+     * A loosening never blocks, even when it means someone else would now be asked: the Owner's
+     * answer still covers a call the rules no longer route to the Owner.
      */
     outdatedBy(approvalId: string, route: ApprovalRoute): boolean {
       const row = byId(approvalId);
       if (row === undefined || !route.ask) return false;
-      return RISK_ORDER[route.risk] > RISK_ORDER[row.risk] || route.deciderId !== row.decider_id;
+      return (
+        RISK_ORDER[route.risk] > RISK_ORDER[row.risk] ||
+        (route.deciderId === OWNER_ID && row.decider_id !== OWNER_ID)
+      );
     },
 
     /** The Approval already recorded for a call, if its gate asked for one. */
@@ -496,11 +447,22 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
         threadId: batch.threadId,
         tool: SHOPPING_BATCH_TOOL.name,
         toolLabel: SHOPPING_BATCH_TOOL.label,
-        risk: SHOPPING_BATCH_TOOL.risk,
+        risk: batch.risk,
         arguments: { list: batch.listName, items: batch.items },
         source: "shopping_list_batch",
         sourceRef: batch.operationId,
       }).approval;
+    },
+
+    /** Who answers the Approval for `ref` of `source`, and at which Risk level. */
+    awaiting(
+      source: ApprovalSource,
+      ref: string,
+    ): { deciderId: string; risk: ApprovalRisk } | undefined {
+      const row = db
+        .prepare("SELECT decider_id, risk FROM approvals WHERE source = ? AND source_ref = ?")
+        .get(source, ref) as { decider_id: string; risk: ApprovalRisk } | undefined;
+      return row === undefined ? undefined : { deciderId: row.decider_id, risk: row.risk };
     },
 
     announce(approval: Approval, deciderId: string): void {
@@ -627,14 +589,26 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
      * answers, with the digest it was shown, is accepted; the first answer wins atomically and later
      * ones are refused. Approving a `destructive` call also needs the decider's password, checked by
      * the caller. The thing behind it is settled in the same transaction.
+     *
+     * With `allowFromNowOn`, approving also grants the decider's Standing Approval for the Tool, in
+     * the same transaction, so neither is recorded without the other. It is accepted only when the
+     * decider is the Profile whose Agent made the call, the call is `write` and the rules allow the
+     * grant; otherwise the answer is refused and the Approval keeps waiting.
      */
     claim(
       deciderId: string,
-      answer: { approvalId: string; digest: string; decision: ApprovalDecision; note?: string },
+      answer: {
+        approvalId: string;
+        digest: string;
+        decision: ApprovalDecision;
+        note?: string;
+        allowFromNowOn?: boolean;
+      },
       checks: { passwordVerified: boolean },
     ): ClaimedAnswer & { source: ApprovalSource } {
       db.exec("BEGIN IMMEDIATE");
       let claimed: ClaimedAnswer & { source: ApprovalSource };
+      let granted: number | undefined;
       try {
         const row = byId(answer.approvalId);
         if (row?.decider_id !== deciderId || row.status !== "pending" || isDue(row)) {
@@ -647,6 +621,9 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
           !checks.passwordVerified
         ) {
           throw new ApprovalRefusal("approval_password_required");
+        }
+        if (answer.allowFromNowOn === true) {
+          granted = grantStanding(row, deciderId, answer.decision);
         }
         const settler = row.source_ref === null ? undefined : settlers.get(row.source);
         const outcome =
@@ -671,6 +648,7 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
         throw error;
       }
       announce(claimed.approval, deciderId);
+      announceRecorded(granted);
       return claimed;
     },
   };

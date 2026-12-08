@@ -6,6 +6,7 @@ import {
   ApprovalSchema,
   DeltaApprovalEventSchema,
 } from "./approval.ts";
+import { RuleChangeSchema, type RuleChange } from "./permissions.ts";
 
 export const DEFAULT_MAIN_THREAD_ID = "main";
 export const DEFAULT_MAIN_AGENT_NAME = "Alfred";
@@ -30,6 +31,7 @@ export const ProtocolErrorCodeSchema = z.enum([
   "approval_mismatch",
   "approval_password_required",
   "approval_password_rejected",
+  "approval_standing_unavailable",
 ]);
 export type ProtocolErrorCode = z.infer<typeof ProtocolErrorCodeSchema>;
 
@@ -186,11 +188,23 @@ export const ErrorMessageSchema = z.strictObject({
 });
 export type ErrorMessage = z.infer<typeof ErrorMessageSchema>;
 
+/**
+ * An Approval rule changed. Sent to every open client the change affects, outside any Thread; the
+ * client reads the rules again.
+ */
+export const RulesChangedMessageSchema = z.strictObject({
+  type: z.literal("rules_changed"),
+  protocolVersion: z.number().int().positive(),
+  change: RuleChangeSchema,
+});
+export type RulesChangedMessage = z.infer<typeof RulesChangedMessageSchema>;
+
 export const DaemonMessageSchema = z.discriminatedUnion("type", [
   SnapshotMessageSchema,
   DeltaMessageSchema,
   AckMessageSchema,
   ErrorMessageSchema,
+  RulesChangedMessageSchema,
 ]);
 export type DaemonMessage = z.infer<typeof DaemonMessageSchema>;
 
@@ -284,6 +298,18 @@ export function createErrorMessage(input: {
       : {}),
     ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
     ...(input.requestId !== undefined ? { requestId: input.requestId } : {}),
+  });
+}
+
+/** Create and validate a `rules_changed` frame. */
+export function createRulesChangedMessage(input: {
+  protocolVersion?: number;
+  change: RuleChange;
+}): RulesChangedMessage {
+  return RulesChangedMessageSchema.parse({
+    type: "rules_changed",
+    protocolVersion: input.protocolVersion ?? PROTOCOL_VERSION,
+    change: input.change,
   });
 }
 

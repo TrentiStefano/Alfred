@@ -354,7 +354,18 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
     );
     await shoppingProfiles.store.bootstrap("owner", "example-shopping-owner-password");
     shoppingProfiles.store.setShoppingListEnabled(true);
-    shoppingProfiles.store.setShoppingListAgentPolicy("automatic", false);
+    // Batches run unasked under the Owner's own Standing Approval.
+    const ownerActor = { id: "owner", owner: true };
+    shoppingProfiles.store.approvals.change(ownerActor, {
+      kind: "standing_allowed",
+      tool: "shopping_list_add_batch",
+      allowed: true,
+    });
+    shoppingProfiles.store.approvals.change(ownerActor, {
+      kind: "standing_approval",
+      tool: "shopping_list_add_batch",
+      granted: true,
+    });
     server = await startDaemonServer({ host: "127.0.0.1", port: 0, profiles: shoppingProfiles });
     const signIn = await fetch(`http://127.0.0.1:${String(server.port)}/auth/sign-in`, {
       method: "POST",

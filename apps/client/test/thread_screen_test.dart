@@ -355,7 +355,277 @@ Future<void> _approvedAndPickedUp(
   await tester.pumpAndSettle();
 }
 
+/// The daemon's Approval rules for one Tool, as the signed-in Profile sees them.
+Map<String, Object?> _toolRules(
+  String tool, {
+  required String effectiveRisk,
+  bool standingAllowed = false,
+  bool ownerExplicit = false,
+}) => <String, Object?>{
+  'tool': tool,
+  'label': tool,
+  'available': true,
+  'governed': true,
+  'builtInRisk': effectiveRisk,
+  'source': <String, Object?>{'kind': 'module', 'name': 'Notes demo'},
+  'baseline': null,
+  'ownerExplicit': ownerExplicit,
+  'effectiveRisk': effectiveRisk,
+  'ownRisk': null,
+  'profileRisks': <Object?>[],
+  'standingAllowed': standingAllowed,
+  'standingApproval': false,
+};
+
+/// Pumps Alfred signed in as [username] against a fake daemon whose Thread
+/// waits for [approvals] and whose Approval rules come from [rules], read
+/// again on each request.
+Future<_FakeWebSocketChannel> _pumpSignedInWaitingThread(
+  WidgetTester tester, {
+  required List<Approval> approvals,
+  required List<Map<String, Object?>> Function() rules,
+  String username = 'example-member',
+}) async {
+  final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+  int requests = 0;
+  await tester.pumpWidget(
+    AlfredApp(
+      daemonBaseUri: Uri.parse('https://alfred.example.invalid'),
+      profileStorage: _MemorySessionStorage()..token = 'session-token',
+      requestIdGenerator: () => 'req-apv-${++requests}',
+      httpClient: MockClient((http.Request request) async {
+        return switch (request.url.path) {
+          '/auth/session' => http.Response(
+            jsonEncode(<String, Object?>{
+              'username': username,
+              'owner': username == 'owner',
+              'passwordChangeRequired': false,
+            }),
+            200,
+          ),
+          '/auth/agents/main/appearance' => http.Response('null', 200),
+          '/auth/shopping-list/drafts' => http.Response(
+            jsonEncode(<String, Object?>{'surfaces': <Object?>[]}),
+            200,
+          ),
+          '/auth/permissions' => http.Response(
+            jsonEncode(<String, Object?>{'tools': rules()}),
+            200,
+          ),
+          _ => http.Response('{}', 200),
+        };
+      }),
+      webSocketChannelFactory: (Uri _) => channel,
+    ),
+  );
+  await tester.pump();
+  expect(await channel.nextClientMessage(), isA<ClientHelloMessage>());
+  channel.sendFromServer(
+    DaemonSnapshotMessage(
+      protocolVersion: 1,
+      seq: 0,
+      thread: ThreadSnapshot(
+        id: kDefaultMainThreadId,
+        agentName: kDefaultMainAgentName,
+        status: ThreadStatus.streaming,
+        messages: const <ThreadMessage>[],
+        approvals: approvals,
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return channel;
+}
+
+/// Opens the Approvals inbox the way each layout offers it.
+Future<void> _openInbox(WidgetTester tester, int waiting) async {
+  final Finder sidebar = find.text('Approvals ($waiting)');
+  await tester.tap(
+    sidebar.evaluate().isNotEmpty
+        ? sidebar
+        : find.byTooltip('Approvals: $waiting waiting'),
+  );
+  await tester.pumpAndSettle();
+  expect(find.text('Approvals inbox'), findsOneWidget);
+}
+
+final Finder _allowFromNowOn = find.widgetWithText(
+  OutlinedButton,
+  'Approve and allow from now on',
+);
+
+Finder _inInbox(Finder finder) => find.descendant(
+  of: find.byKey(const ValueKey<String>('approvals-inbox')),
+  matching: finder,
+);
+
 void main() {
+  for (final (String layout, Size size) in <(String, Size)>[
+    ('desktop', const Size(1280, 800)),
+    ('iPhone', const Size(390, 844)),
+  ]) {
+    testWidgets(
+      'on $layout a Profile approves and allows from now on, on the Thread '
+      'card and in the inbox',
+      (WidgetTester tester) async {
+        _setViewport(tester, size);
+        final _FakeWebSocketChannel channel = await _pumpSignedInWaitingThread(
+          tester,
+          approvals: const <Approval>[_pendingNote],
+          rules: () => <Map<String, Object?>>[
+            _toolRules(
+              'alfred_save_note',
+              effectiveRisk: 'write',
+              standingAllowed: true,
+            ),
+          ],
+        );
+
+        expect(_allowFromNowOn, findsOneWidget);
+        await tester.tap(_allowFromNowOn);
+        await tester.pump();
+        final ClientApprovalDecisionMessage answer =
+            await channel.nextClientMessage() as ClientApprovalDecisionMessage;
+        expect(answer.approvalId, _pendingNote.id);
+        expect(answer.decision, ApprovalDecision.approve);
+        expect(answer.allowFromNowOn, isTrue);
+        expect(answer.password, isNull);
+
+        // The daemon refused it (the Owner had just switched Standing off on
+        // another device): the call keeps waiting, answerable from the inbox.
+        channel.sendFromServer(
+          const DaemonErrorMessage(
+            code: ProtocolErrorCode.approvalStandingUnavailable,
+            message:
+                "Standing Approval can't be granted for this call, so it is "
+                'still waiting.',
+            requestId: 'req-apv-1',
+          ),
+        );
+        await tester.pumpAndSettle();
+        await _openInbox(tester, 1);
+        expect(_inInbox(_allowFromNowOn), findsOneWidget);
+        await tester.tap(_inInbox(_allowFromNowOn));
+        await tester.pump();
+        final ClientApprovalDecisionMessage again =
+            await channel.nextClientMessage() as ClientApprovalDecisionMessage;
+        expect(again.allowFromNowOn, isTrue);
+      },
+    );
+
+    testWidgets(
+      "on $layout the Owner's own call never offers the choice while Owner "
+      'explicit Approval is on',
+      (WidgetTester tester) async {
+        _setViewport(tester, size);
+        await _pumpSignedInWaitingThread(
+          tester,
+          username: 'owner',
+          approvals: const <Approval>[_pendingNote],
+          rules: () => <Map<String, Object?>>[
+            _toolRules(
+              'alfred_save_note',
+              effectiveRisk: 'write',
+              standingAllowed: true,
+              ownerExplicit: true,
+            ),
+          ],
+        );
+        expect(find.text('Waiting for your Approval'), findsOneWidget);
+        expect(_allowFromNowOn, findsNothing);
+      },
+    );
+
+    testWidgets(
+      'on $layout the choice is hidden where the rules would refuse it',
+      (WidgetTester tester) async {
+        _setViewport(tester, size);
+        await _pumpSignedInWaitingThread(
+          tester,
+          approvals: const <Approval>[
+            _pendingNote,
+            _pendingDelete,
+            _routedNote,
+          ],
+          rules: () => <Map<String, Object?>>[
+            // The Owner hasn't allowed Standing Approval for saving.
+            _toolRules('alfred_save_note', effectiveRisk: 'write'),
+            _toolRules(
+              'alfred_delete_note',
+              effectiveRisk: 'destructive',
+              standingAllowed: true,
+            ),
+          ],
+        );
+        expect(find.text('Waiting for your Approval'), findsNWidgets(2));
+        expect(_allowFromNowOn, findsNothing);
+        await _openInbox(tester, 3);
+        expect(
+          _inInbox(find.text('Waiting for your Approval')),
+          findsNWidgets(3),
+        );
+        expect(_inInbox(_allowFromNowOn), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'on $layout an Approval routed to the Owner never offers the choice, '
+      "and a live rule change offers it on the Owner's own call",
+      (WidgetTester tester) async {
+        _setViewport(tester, size);
+        bool standingAllowed = false;
+        final _FakeWebSocketChannel channel = await _pumpSignedInWaitingThread(
+          tester,
+          username: 'owner',
+          approvals: const <Approval>[_routedNote, _pendingNote],
+          rules: () => <Map<String, Object?>>[
+            _toolRules(
+              'alfred_save_note',
+              effectiveRisk: 'write',
+              standingAllowed: standingAllowed,
+            ),
+          ],
+        );
+        expect(_allowFromNowOn, findsNothing);
+
+        standingAllowed = true;
+        channel.sendFromServer(
+          const DaemonRulesChangedMessage(
+            protocolVersion: 1,
+            change: RuleChange(
+              id: 1,
+              at: '2026-12-06T12:01:00.000Z',
+              actor: 'owner',
+              tool: 'alfred_save_note',
+              kind: 'standing_allowed',
+              profile: null,
+              from: false,
+              to: true,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(_allowFromNowOn, findsOneWidget);
+        await _openInbox(tester, 2);
+        // Only on the Owner's own call; the routed one stays with its Profile.
+        expect(
+          find.descendant(
+            of: find.byKey(ValueKey<String>('approval-${_pendingNote.id}')),
+            matching: _allowFromNowOn,
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(ValueKey<String>('approval-${_routedNote.id}')),
+            matching: _allowFromNowOn,
+          ),
+          findsNothing,
+        );
+      },
+    );
+  }
+
   for (final (String layout, Size size) in <(String, Size)>[
     ('desktop', const Size(1280, 800)),
     ('iPhone', const Size(390, 844)),

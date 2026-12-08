@@ -69,8 +69,9 @@ class _AlfredAppState extends State<AlfredApp> {
     Widget thread(
       ProfileSession? session,
       VoidCallback? profile,
-      VoidCallback? expired,
-    ) => ThreadScreen(
+      VoidCallback? expired, [
+      Listenable? permissionsRequests,
+    ]) => ThreadScreen(
       key: ObjectKey(session),
       daemonBaseUri: widget.daemonBaseUri,
       httpClient: widget.httpClient,
@@ -93,10 +94,12 @@ class _AlfredAppState extends State<AlfredApp> {
         ),
         _ => null,
       },
+      owner: session?.profile.owner ?? false,
       onProfile: profile,
       onSessionExpired: expired,
       initialApprovalId: _approvalLinkFor(session),
       pushBridge: widget.pushBridge,
+      permissionsRequests: permissionsRequests,
     );
     return MaterialApp(
       title: 'Alfred',

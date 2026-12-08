@@ -49,12 +49,8 @@ import { createShoppingListTools } from "./shopping-list-tools.ts";
 import type { ProfileStore } from "./profiles.ts";
 import type { ApprovalStore } from "./approvals.ts";
 import { ApprovalAnswered, createApprovalGate } from "./approval-gate.ts";
-import {
-  DELETE_NOTE_TOOL,
-  SAVE_NOTE_TOOL,
-  createSaveNoteTool,
-  type DemoNoteStore,
-} from "./demo-note-tool.ts";
+import { createSaveNoteTool, type DemoNoteStore } from "./demo-note-tool.ts";
+import { GATED_TOOLS } from "./tool-catalog.ts";
 
 const ENTRY_SCAN_PAGE_SIZE = 256;
 const WATCH_WINDOW_MIN = 200;
@@ -334,12 +330,7 @@ export async function createPiDurableAgentRuntime(
         profileId,
         threadId: mainThreadId,
         agentName: agentDef.name,
-        tools: new Map(
-          [SAVE_NOTE_TOOL, DELETE_NOTE_TOOL].map((tool) => [
-            tool.name,
-            { label: tool.label, risk: tool.risk },
-          ]),
-        ),
+        tools: GATED_TOOLS,
       }),
     );
   }

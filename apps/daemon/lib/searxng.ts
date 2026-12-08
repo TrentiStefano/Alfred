@@ -7,9 +7,10 @@ import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { obj, str, type Schema } from "@earendil-works/pi-schema";
 import type { RiskLevel } from "@alfred/plugin-sdk";
 import { sanitizeErrorMessage } from "./sanitize-error.ts";
+import { SEARXNG_SEARCH_TOOL } from "./tool-catalog.ts";
 
 const execFileAsync = promisify(execFile);
-const SEARCH_TOOL_NAME = "searxng_web_search";
+const SEARCH_TOOL_NAME = SEARXNG_SEARCH_TOOL.name;
 const MCP_TOOL_NAME = "searxng_web_search";
 const NODE_COMMAND = "/usr/local/bin/node";
 const MCP_COMMAND = "/opt/alfred/node_modules/mcp-searxng/dist/cli.js";

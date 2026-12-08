@@ -39,7 +39,9 @@ export type ApprovalDecision = z.infer<typeof ApprovalDecisionSchema>;
 
 /**
  * Client → daemon: answer an Approval exactly as it was shown, identified by its digest. Approving a
- * `destructive` call also carries the answering Profile's password.
+ * `destructive` call also carries the answering Profile's password. Approving a `write` call from the
+ * answering Profile's own Agent may also grant its Standing Approval for the Tool (`allowFromNowOn`),
+ * in the same step, where the Owner allows Standing Approval for the Tool.
  */
 export const ApprovalDecisionMessageSchema = z.strictObject({
   type: z.literal("approval_decision"),
@@ -49,6 +51,7 @@ export const ApprovalDecisionMessageSchema = z.strictObject({
   digest: ApprovalDigestSchema,
   note: ApprovalNoteSchema.exactOptional(),
   password: z.string().min(1).max(256).exactOptional(),
+  allowFromNowOn: z.boolean().exactOptional(),
 });
 export type ApprovalDecisionMessage = z.infer<typeof ApprovalDecisionMessageSchema>;
 

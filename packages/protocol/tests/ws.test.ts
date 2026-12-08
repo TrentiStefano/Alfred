@@ -6,6 +6,7 @@ import {
   createDeltaMessage,
   createErrorMessage,
   createHelloMessage,
+  createRulesChangedMessage,
   createSnapshotMessage,
   createSubmitMessage,
   parseClientMessage,
@@ -171,6 +172,12 @@ describe("WebSocket wire protocol contract", () => {
     expect(parseClientMessage(validFixture.client.approvalDecisionDestructive)).toEqual(
       validFixture.client.approvalDecisionDestructive,
     );
+    expect(parseClientMessage(validFixture.client.approvalDecisionAllowFromNowOn)).toEqual(
+      validFixture.client.approvalDecisionAllowFromNowOn,
+    );
+    expect(parseDaemonMessage(validFixture.daemon.errorStandingUnavailable)).toEqual(
+      validFixture.daemon.errorStandingUnavailable,
+    );
     expect(parseDaemonMessage(validFixture.daemon.deltaApprovalRejected)).toEqual(
       validFixture.daemon.deltaApprovalRejected,
     );
@@ -209,6 +216,35 @@ describe("WebSocket wire protocol contract", () => {
         seq: 13,
         event: { kind: "queued", messages: [] },
       }),
+    );
+  });
+
+  it("parses live Approval rule changes", () => {
+    expect(parseDaemonMessage(validFixture.daemon.rulesChangedEveryProfile)).toEqual(
+      createRulesChangedMessage({
+        change: {
+          id: 7,
+          at: "2026-12-01T09:30:00.000Z",
+          actor: "fixture-owner",
+          tool: "alfred_save_note",
+          kind: "risk_level",
+          profile: null,
+          from: null,
+          to: "read",
+        },
+      }),
+    );
+    expect(parseDaemonMessage(validFixture.daemon.rulesChangedBySystem)).toEqual(
+      validFixture.daemon.rulesChangedBySystem,
+    );
+    expect(parseDaemonMessage(validFixture.daemon.rulesChangedProfileLevel)).toEqual(
+      validFixture.daemon.rulesChangedProfileLevel,
+    );
+    expect(parseDaemonMessage(validFixture.daemon.rulesChangedStandingAllowed)).toEqual(
+      validFixture.daemon.rulesChangedStandingAllowed,
+    );
+    expect(parseDaemonMessage(validFixture.daemon.rulesChangedStandingApproval)).toEqual(
+      validFixture.daemon.rulesChangedStandingApproval,
     );
   });
 

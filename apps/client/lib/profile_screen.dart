@@ -24,7 +24,11 @@ class ProfileScreen extends StatefulWidget {
 
   /// The device's push API; a departing Profile's subscription is removed.
   final PushBridge? pushBridge;
-  final Widget Function(ProfileSession, VoidCallback, VoidCallback)
+
+  /// Builds the Thread for a session, given callbacks to open the Profile
+  /// panel and to sign out an expired session, and a [Listenable] that asks
+  /// the Thread to open the Permissions page.
+  final Widget Function(ProfileSession, VoidCallback, VoidCallback, Listenable)
   threadBuilder;
 
   @override
@@ -45,9 +49,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
   String? _resetUsername;
   bool _createProfile = false;
   bool _shoppingEnabled = false;
-  String _shoppingAgentMode = 'explicit';
-  bool _ownerExplicit = false;
   Map<String, String> _shoppingAccess = <String, String>{};
+
+  /// Asks the Thread to open the Permissions page.
+  final ValueNotifier<int> _permissionsRequests = ValueNotifier<int>(0);
 
   @override
   void initState() {
@@ -55,8 +60,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
     if (_secureDaemon) unawaited(_restore());
   }
 
+  /// Leaves the Profile panel for the Permissions page.
+  void _openPermissions() {
+    setState(() => _showProfile = false);
+    _permissionsRequests.value += 1;
+  }
+
   @override
   void dispose() {
+    _permissionsRequests.dispose();
     _restoreRetry?.cancel();
     if (widget.httpClient == null) _http.close();
     super.dispose();
@@ -170,10 +182,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
             _profiles = profiles;
             _shoppingEnabled = settings['enabled']! as bool;
             _shoppingAccess = access;
-            final Map<String, Object?> policy =
-                settings['agentPolicy']! as Map<String, Object?>;
-            _shoppingAgentMode = policy['mode']! as String;
-            _ownerExplicit = policy['ownerExplicit']! as bool;
           });
         }
       }, 'Could not load Profiles.');
@@ -302,6 +310,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               session,
               () => unawaited(_openProfile(session)),
               () => unawaited(_leave(switching: false, expired: true)),
+              _permissionsRequests,
             ),
           ),
         ),
@@ -353,80 +362,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
             ),
             ListTile(
               contentPadding: EdgeInsets.zero,
-              title: const Text('Agent Shopping List Approval'),
-              subtitle: const Text('Routine writes follow this Module policy.'),
-              trailing: DropdownButton<String>(
-                value: _shoppingAgentMode,
-                items: const <DropdownMenuItem<String>>[
-                  DropdownMenuItem(
-                    value: 'explicit',
-                    child: Text('Require Approval'),
-                  ),
-                  DropdownMenuItem(
-                    value: 'automatic',
-                    child: Text('Automatic edits'),
-                  ),
-                  DropdownMenuItem(
-                    value: 'standing',
-                    child: Text('Standing Approval'),
-                  ),
-                ],
-                onChanged: _busy
-                    ? null
-                    : (String? mode) {
-                        if (mode == null) return;
-                        unawaited(
-                          _run(() async {
-                            final Map<String, Object?> settings = await _client
-                                .updateShoppingListSettings(
-                                  session.token,
-                                  enabled: _shoppingEnabled,
-                                  agentPolicy: ShoppingListAgentPolicy(
-                                    mode: mode,
-                                    ownerExplicit: _ownerExplicit,
-                                  ),
-                                );
-                            final Map<String, Object?> policy =
-                                settings['agentPolicy']!
-                                    as Map<String, Object?>;
-                            if (mounted && identical(session, _session)) {
-                              setState(
-                                () => _shoppingAgentMode =
-                                    policy['mode']! as String,
-                              );
-                            }
-                          }, 'Could not update Shopping List Approval policy.'),
-                        );
-                      },
+              title: const Text('Shopping List Approvals'),
+              subtitle: const Text(
+                'Which Agent batches ask, and whom, is set on the Permissions page.',
               ),
-            ),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Require Owner Approval for other Profiles'),
-              value: _ownerExplicit,
-              onChanged: _busy
-                  ? null
-                  : (bool required) => unawaited(
-                      _run(() async {
-                        final Map<String, Object?> settings = await _client
-                            .updateShoppingListSettings(
-                              session.token,
-                              enabled: _shoppingEnabled,
-                              agentPolicy: ShoppingListAgentPolicy(
-                                mode: _shoppingAgentMode,
-                                ownerExplicit: required,
-                              ),
-                            );
-                        final Map<String, Object?> policy =
-                            settings['agentPolicy']! as Map<String, Object?>;
-                        if (mounted && identical(session, _session)) {
-                          setState(
-                            () => _ownerExplicit =
-                                policy['ownerExplicit']! as bool,
-                          );
-                        }
-                      }, 'Could not update Shopping List Approval policy.'),
-                    ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: _openPermissions,
             ),
             for (final AlfredProfile profile in _profiles.where(
               (AlfredProfile value) => !value.owner,
