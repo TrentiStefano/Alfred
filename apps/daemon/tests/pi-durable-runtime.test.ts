@@ -1,3 +1,4 @@
+import { createServer } from "node:http";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { execFile, spawn } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -162,6 +163,92 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
     for (const dir of tempDirs.splice(0)) {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("uses the local model for the existing Main Agent Thread", async () => {
+    const requests: unknown[] = [];
+    const modelServer = createServer((request, response) => {
+      const chunks: Buffer[] = [];
+      request.on("data", (chunk: Buffer) => {
+        chunks.push(chunk);
+      });
+      request.once("end", () => {
+        requests.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.end(
+          'data: {"id":"completion","object":"chat.completion.chunk","created":0,"model":"voice-test","choices":[{"index":0,"delta":{"content":"Local reply"},"finish_reason":null}]}\n\n' +
+            'data: {"id":"completion","object":"chat.completion.chunk","created":0,"model":"voice-test","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n' +
+            "data: [DONE]\n\n",
+        );
+      });
+    });
+    await new Promise<void>((resolve) => modelServer.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = modelServer.address();
+      if (address === null || typeof address === "string") throw new Error("Missing model port");
+      runtime = await createPiDurableAgentRuntime({
+        sqlitePath: join(makeTempDir(), "main.sqlite"),
+        localModel: {
+          modelId: "voice-test",
+          baseUrl: `http://127.0.0.1:${String(address.port)}/v1`,
+        },
+        modelSpec: "hosted/model",
+        retry: { enabled: false },
+      });
+      const thread = runtime;
+      for (const [requestId, text] of [
+        ["req-local-1", "First instruction"],
+        ["req-local-2", "Second instruction"],
+      ] as const) {
+        await thread.submit({ threadId: DEFAULT_MAIN_THREAD_ID, requestId, text });
+        await expect
+          .poll(async () => (await thread.getSnapshot()).messages.at(-1))
+          .toMatchObject({ role: "agent", text: "Local reply", status: "complete" });
+      }
+      expect(requests).toHaveLength(2);
+      const request = requests[1];
+      expect(request).toHaveProperty("model", "voice-test");
+      if (request === null || typeof request !== "object" || !("messages" in request)) {
+        throw new Error("Missing model messages");
+      }
+      expect(request.messages).toContainEqual({ role: "user", content: "First instruction" });
+      expect(request.messages).toContainEqual({ role: "user", content: "Second instruction" });
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        modelServer.close((error) => {
+          if (error === undefined) resolve();
+          else reject(error);
+        }),
+      );
+    }
+  });
+
+  it("keeps a local Main Agent Thread off hosted models after restart without local settings", async () => {
+    const sqlitePath = join(makeTempDir(), "main.sqlite");
+    runtime = await createPiDurableAgentRuntime({
+      sqlitePath,
+      localModel: { modelId: "voice-test", baseUrl: "http://127.0.0.1:9931/v1" },
+    });
+    await runtime.close?.();
+    const faux = fauxProvider({ tokensPerSecond: 10000 });
+    faux.setResponses([fauxAssistantMessage("Cloud fallback")]);
+    const models = createModels();
+    models.setProvider(faux.provider);
+    runtime = await createPiDurableAgentRuntime({
+      sqlitePath,
+      models,
+      model: { provider: faux.provider.id, modelId: faux.getModel().id },
+      retry: { enabled: false },
+    });
+    const thread = runtime;
+    await thread.submit({
+      threadId: DEFAULT_MAIN_THREAD_ID,
+      requestId: "req-local-restart",
+      text: "Still private",
+    });
+    await expect
+      .poll(async () => (await thread.getSnapshot()).messages.at(-1))
+      .toMatchObject({ role: "agent", status: "error" });
   });
 
   it("registers SearXNG web search as a read-risk Tool", async () => {

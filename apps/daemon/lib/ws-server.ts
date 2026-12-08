@@ -18,6 +18,8 @@ import { AgentRuntimeError, type AgentRuntime, type ThreadDeltaEvent } from "./a
 import { answerApproval as answerProfileApproval } from "./approval-answers.ts";
 import { ApprovalRefusal } from "./approvals.ts";
 import type { ProfileAccess } from "./profiles.ts";
+import type { createVoiceEndpoint } from "./voice.ts";
+import { rawDataToUtf8 } from "./ws-data.ts";
 
 interface ConnectionState {
   socket: WebSocket;
@@ -30,19 +32,6 @@ interface ConnectionState {
   sessionToken: string;
   /** The signed-in Profile, once the handshake authenticated it. */
   profileId: string | undefined;
-}
-
-function rawDataToUtf8(data: RawData): string {
-  if (typeof data === "string") {
-    return data;
-  }
-  if (Buffer.isBuffer(data)) {
-    return data.toString("utf8");
-  }
-  if (Array.isArray(data)) {
-    return Buffer.concat(data).toString("utf8");
-  }
-  return Buffer.from(data).toString("utf8");
 }
 
 function sendMessage(socket: WebSocket, message: DaemonMessage): void {
@@ -61,6 +50,7 @@ export function attachWebSocketServer(
   server: Server,
   runtime: AgentRuntime,
   profiles?: ProfileAccess,
+  voice?: ReturnType<typeof createVoiceEndpoint>,
 ): { close(): Promise<void> } {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
   const connections = new Set<ConnectionState>();
@@ -324,6 +314,10 @@ export function attachWebSocketServer(
 
   server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     const path = (req.url ?? "/").split("?")[0] ?? "/";
+    if (path === "/voice" && voice !== undefined) {
+      voice.upgrade(req, socket, head);
+      return;
+    }
     if (path !== "/ws") {
       socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
       socket.destroy();

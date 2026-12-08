@@ -17,6 +17,7 @@ import 'profile_client.dart';
 import 'shopping_list_screen.dart';
 import 'ws_client.dart';
 import 'web_install.dart';
+import 'voice_input.dart';
 import 'ws_protocol.dart';
 
 /// Main Agent Thread screen backed by the daemon `/ws` protocol.
@@ -60,7 +61,8 @@ class ThreadScreen extends StatefulWidget {
   State<ThreadScreen> createState() => _ThreadScreenState();
 }
 
-class _ThreadScreenState extends State<ThreadScreen> {
+class _ThreadScreenState extends State<ThreadScreen>
+    with WidgetsBindingObserver {
   late final AlfredWsClient _client;
   http.Client? _ownedHttpClient;
   NotificationsController? _notifications;
@@ -71,6 +73,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
   ProfileClient? _profiles;
   final TextEditingController _composerController = TextEditingController();
   bool _hasDraft = false;
+  VoiceInput? _voice;
   bool _showDetails = false;
   bool _showShoppingList = false;
   bool _shoppingListPinned = false;
@@ -87,10 +90,21 @@ class _ThreadScreenState extends State<ThreadScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     if (widget.sessionToken != null) {
       final http.Client client =
           widget.httpClient ?? (_ownedHttpClient = http.Client());
       _profiles = ProfileClient(widget.daemonBaseUri, client);
+      _voice = VoiceInput.available(
+        daemon: widget.daemonBaseUri,
+        token: widget.sessionToken!,
+        httpClient: client,
+        onFinal: _insertDictation,
+        onVoiceTurn: (String text) => _client.pendingRequestId == null
+            ? _client.submitPrompt(text)
+            : null,
+      );
+      _voice?.addListener(_voiceChanged);
       if (detectWebInstallState() == WebInstallState.installed) {
         _notifications = NotificationsController(
           bridge: _pushBridge,
@@ -112,10 +126,15 @@ class _ThreadScreenState extends State<ThreadScreen> {
       onSessionExpired: widget.onSessionExpired,
       onSnapshot: () {
         _syncBadge(afterSnapshot: true);
+        final VoiceInput? voice = _voice;
+        if (voice != null && !voice.enabled) {
+          unawaited(voice.checkAvailability());
+        }
         unawaited(_loadAgentAppearance());
       },
     );
     _client.addListener(_syncBadge);
+    _client.addListener(_checkVoiceConnection);
     _composerController.addListener(_onDraftChanged);
     _client.connect();
     if (_profiles != null) {
@@ -129,8 +148,11 @@ class _ThreadScreenState extends State<ThreadScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _client.removeListener(_syncBadge);
+    _client.removeListener(_checkVoiceConnection);
     _composerController.removeListener(_onDraftChanged);
+    _voice?.dispose();
     _composerController.dispose();
     _draftRefreshTimer?.cancel();
     _notifications?.dispose();
@@ -233,7 +255,9 @@ class _ThreadScreenState extends State<ThreadScreen> {
 
   void _handleSubmit() {
     final String text = _composerController.text;
-    if (text.trim().isEmpty || !_client.canSubmit) {
+    if (text.trim().isEmpty ||
+        !_client.canSubmit ||
+        (_voice?.active ?? false)) {
       return;
     }
     _client.submitPrompt(text);
@@ -597,27 +621,132 @@ class _ThreadScreenState extends State<ThreadScreen> {
     );
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) _voice?.cancel();
+  }
+
+  void _checkVoiceConnection() {
+    final VoiceInput? voice = _voice;
+    if (voice == null || !voice.active) return;
+    if (_client.status == ThreadConnectionStatus.disconnected ||
+        _client.status == ThreadConnectionStatus.reconnecting ||
+        _client.status == ThreadConnectionStatus.connecting ||
+        (_client.pendingApprovals.isNotEmpty && voice.microphoneOpen)) {
+      voice.cancel();
+    }
+  }
+
+  void _voiceChanged() {
+    if (mounted) setState(() {});
+  }
+
+  List<Widget> _voiceControls(VoiceInput voice, bool canSubmit) => <Widget>[
+    if (voice.active)
+      IconButton(
+        tooltip: voice.handsFree ? 'Stop voice mode' : 'Cancel dictation',
+        onPressed: voice.cancel,
+        icon: const Icon(Icons.close),
+      )
+    else
+      PopupMenuButton<VoiceLanguage>(
+        tooltip: 'Speech language',
+        icon: const Icon(Icons.language),
+        initialValue: voice.language,
+        onSelected: (VoiceLanguage language) => voice.language = language,
+        itemBuilder: (BuildContext context) => VoiceLanguage.values
+            .map(
+              (VoiceLanguage language) => PopupMenuItem<VoiceLanguage>(
+                value: language,
+                child: Text(language.label),
+              ),
+            )
+            .toList(),
+      ),
+    if (voice.handsFree)
+      IconButton(
+        tooltip: voice.speaking ? 'Interrupt reply' : 'Finish speaking',
+        onPressed: voice.speaking
+            ? voice.interrupt
+            : (voice.listening ? voice.stop : null),
+        icon: Icon(voice.speaking ? Icons.hearing : Icons.stop_circle_outlined),
+      )
+    else
+      IconButton(
+        tooltip: voice.active ? 'Finish dictation' : 'Dictate',
+        onPressed: voice.active
+            ? (voice.listening ? voice.stop : null)
+            : (canSubmit ? () => unawaited(voice.start()) : null),
+        icon: Icon(voice.active ? Icons.stop_circle_outlined : Icons.mic_none),
+      ),
+    if (voice.conversationEnabled && !voice.active)
+      IconButton(
+        tooltip: 'Start voice mode',
+        onPressed: canSubmit && _client.pendingApprovals.isEmpty
+            ? () => unawaited(voice.start(handsFree: true))
+            : null,
+        icon: const Icon(Icons.headset_mic_outlined),
+      ),
+  ];
+
+  void _insertDictation(String transcript) {
+    final TextEditingValue draft = _composerController.value;
+    final int start = draft.selection.isValid
+        ? draft.selection.start
+        : draft.text.length;
+    final int end = draft.selection.isValid
+        ? draft.selection.end
+        : draft.text.length;
+    _composerController.value = TextEditingValue(
+      text: draft.text.replaceRange(start, end, transcript),
+      selection: TextSelection.collapsed(offset: start + transcript.length),
+    );
+  }
+
   Widget _buildComposer(String agentName) {
     final bool canSubmit = _client.canSubmit;
     return SafeArea(
       top: false,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-        child: Row(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            Expanded(
-              child: TextField(
-                controller: _composerController,
-                enabled: canSubmit,
-                textInputAction: TextInputAction.send,
-                onSubmitted: (String _) => _handleSubmit(),
-                decoration: InputDecoration(hintText: 'Message $agentName...'),
+            if (_voice?.statusText case final String status)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(_voice!.preview.isEmpty ? status : _voice!.preview),
               ),
-            ),
-            const SizedBox(width: 12),
-            FilledButton(
-              onPressed: canSubmit && _hasDraft ? _handleSubmit : null,
-              child: const Text('Send'),
+            if (_voice?.error case final String error)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: _ErrorBanner(message: error),
+              ),
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: TextField(
+                    controller: _composerController,
+                    enabled: canSubmit,
+                    textInputAction: TextInputAction.send,
+                    onSubmitted: (String _) => _handleSubmit(),
+                    decoration: InputDecoration(
+                      hintText: 'Message $agentName...',
+                    ),
+                  ),
+                ),
+                if (_voice case final VoiceInput voice when voice.enabled)
+                  ..._voiceControls(voice, canSubmit),
+                const SizedBox(width: 8),
+                FilledButton(
+                  onPressed:
+                      canSubmit && _hasDraft && !(_voice?.active ?? false)
+                      ? _handleSubmit
+                      : null,
+                  child: const Text('Send'),
+                ),
+              ],
             ),
           ],
         ),

@@ -1,0 +1,322 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+import 'package:web_socket_channel/web_socket_channel.dart';
+
+import 'voice_audio.dart';
+import 'ws_client.dart' show deriveWebSocketUri;
+
+enum VoiceLanguage {
+  automatic('auto', 'Automatic'),
+  italian('it', 'Italiano'),
+  english('en', 'English');
+
+  const VoiceLanguage(this.code, this.label);
+  final String code;
+  final String label;
+}
+
+enum _Stage { idle, opening, listening, finalizing, waiting, speaking }
+
+class VoiceInput extends ChangeNotifier {
+  VoiceInput._({
+    required this.daemon,
+    required this.token,
+    required this.httpClient,
+    required this.onFinal,
+    required this.onVoiceTurn,
+    required this._audio,
+  });
+
+  static VoiceInput? available({
+    required Uri daemon,
+    required String token,
+    required http.Client httpClient,
+    required void Function(String) onFinal,
+    required String? Function(String) onVoiceTurn,
+  }) {
+    final VoiceAudio? audio = createVoiceAudio();
+    return audio == null
+        ? null
+        : VoiceInput._(
+            daemon: daemon,
+            token: token,
+            httpClient: httpClient,
+            onFinal: onFinal,
+            onVoiceTurn: onVoiceTurn,
+            audio: audio,
+          );
+  }
+
+  final Uri daemon;
+  final String token;
+  final http.Client httpClient;
+  final void Function(String) onFinal;
+  final String? Function(String) onVoiceTurn;
+  final VoiceAudio _audio;
+
+  bool enabled = false;
+  bool conversationEnabled = false;
+  bool handsFree = false;
+  VoiceLanguage language = VoiceLanguage.automatic;
+  String preview = '';
+  String? error;
+
+  _Stage _stage = _Stage.idle;
+  WebSocketChannel? _socket;
+  StreamSubscription<Object?>? _subscription;
+  Completer<void>? _replyAbort;
+  int _run = 0;
+  bool _disposed = false;
+
+  bool get active => _stage != _Stage.idle;
+  bool get listening => _stage == _Stage.listening;
+  bool get microphoneOpen => _stage == _Stage.opening || listening;
+  bool get speaking => _stage == _Stage.speaking;
+  String? get statusText => switch (_stage) {
+    _Stage.idle => null,
+    _Stage.opening => 'Opening microphone…',
+    _Stage.listening => 'Listening…',
+    _Stage.finalizing => 'Finishing transcription…',
+    _Stage.waiting => 'Waiting for Alfred…',
+    _Stage.speaking => 'Alfred is speaking',
+  };
+
+  Future<void> checkAvailability() async {
+    try {
+      final http.Response response = await httpClient.get(
+        daemon.resolve('/voice/status'),
+      );
+      if (_disposed || response.statusCode != 200) return;
+      final Object? body = jsonDecode(response.body);
+      if (body case {'dictation': true}) {
+        enabled = true;
+        conversationEnabled = switch (body) {
+          {'conversation': true} => true,
+          _ => false,
+        };
+        notifyListeners();
+      }
+    } on Exception {
+      // The Thread reports its own connection state.
+    }
+  }
+
+  Future<void> start({bool handsFree = false}) async {
+    if (!enabled ||
+        _disposed ||
+        active ||
+        (handsFree && !conversationEnabled)) {
+      return;
+    }
+    this.handsFree = handsFree;
+    await _openRecording();
+  }
+
+  Future<void> _openRecording() async {
+    final int run = ++_run;
+    _stage = _Stage.opening;
+    error = null;
+    preview = '';
+    notifyListeners();
+    try {
+      await _audio.start(
+        (Uint8List chunk) {
+          if (_run == run && listening) _socket?.sink.add(chunk);
+        },
+        () {
+          if (_run == run) _fail('Microphone capture stopped.');
+        },
+      );
+      if (_run != run) return;
+      final WebSocketChannel socket = WebSocketChannel.connect(
+        deriveWebSocketUri(daemon).replace(path: '/voice'),
+      );
+      _socket = socket;
+      _subscription = socket.stream.listen(
+        (Object? event) {
+          if (_run == run) _read(event);
+        },
+        onError: (Object _) {
+          if (_run == run) {
+            _fail('Could not connect to local speech recognition.');
+          }
+        },
+        onDone: () {
+          if (_run == run) _fail('The recording connection closed.');
+        },
+      );
+      await socket.ready;
+      if (_run != run) return;
+      socket.sink.add(
+        jsonEncode(<String, Object>{
+          'type': 'start',
+          'token': token,
+          'language': language.code,
+          'mode': handsFree ? 'voice' : 'dictation',
+        }),
+      );
+    } on Object {
+      if (_run == run) {
+        _fail(
+          'Could not open voice. Check microphone permissions and connectivity.',
+        );
+      }
+    }
+  }
+
+  void _read(Object? raw) {
+    try {
+      if (raw is! String) throw const FormatException('Expected a voice event');
+      final Object? event = jsonDecode(raw);
+      switch (event) {
+        case {'type': 'ready'}:
+          _stage = _Stage.listening;
+          notifyListeners();
+        case {'type': 'partial', 'text': final String text}:
+          preview = text;
+          notifyListeners();
+        case {'type': 'final', 'text': final String text}:
+          final String? detected = switch (event) {
+            {'language': final String code} => code,
+            _ => null,
+          };
+          _acceptTranscript(text.trim(), detected);
+        case {'type': 'error', 'message': final String message}:
+          _fail(message);
+        default:
+          throw const FormatException('Unknown voice event');
+      }
+    } on FormatException {
+      _fail('Could not read the voice response.');
+    }
+  }
+
+  void _acceptTranscript(String text, String? detectedLanguage) {
+    if (!handsFree || text.isEmpty) {
+      _end();
+      if (text.isNotEmpty) onFinal(text);
+      notifyListeners();
+      return;
+    }
+    _closeRecording();
+    _stage = _Stage.waiting;
+    final String? requestId = onVoiceTurn(text);
+    if (requestId == null) {
+      _fail('The Thread cannot receive this turn yet.');
+      onFinal(text);
+      return;
+    }
+    final String fallbackLanguage =
+        detectedLanguage ??
+        (PlatformDispatcher.instance.locale.languageCode == 'it' ? 'it' : 'en');
+    notifyListeners();
+    unawaited(_playReply(requestId, language.code, fallbackLanguage));
+  }
+
+  Future<void> _playReply(
+    String requestId,
+    String language,
+    String fallbackLanguage,
+  ) async {
+    final int run = _run;
+    final Completer<void> abort = Completer<void>();
+    _replyAbort = abort;
+    try {
+      while (_run == run) {
+        final http.AbortableRequest request =
+            http.AbortableRequest(
+                'POST',
+                daemon.resolve('/voice/reply'),
+                abortTrigger: abort.future,
+              )
+              ..headers['authorization'] = 'Bearer $token'
+              ..headers['content-type'] = 'application/json'
+              ..body = jsonEncode(<String, String>{
+                'requestId': requestId,
+                'language': language,
+                'fallbackLanguage': fallbackLanguage,
+              });
+        final http.Response response = await http.Response.fromStream(
+          await httpClient.send(request),
+        );
+        if (_run != run) return;
+        if (response.statusCode == 202) {
+          await Future<void>.delayed(const Duration(milliseconds: 700));
+          continue;
+        }
+        if (response.statusCode == 200) {
+          _stage = _Stage.speaking;
+          notifyListeners();
+          await _audio.play(response.bodyBytes);
+        } else if (response.statusCode != 204) {
+          _fail(
+            'Alfred could not play the reply. Check the Thread for details.',
+          );
+          return;
+        }
+        if (_run == run) await _openRecording();
+        return;
+      }
+    } on Object {
+      if (_run == run) _fail('Alfred could not play the reply.');
+    } finally {
+      if (identical(_replyAbort, abort)) _replyAbort = null;
+    }
+  }
+
+  void stop() {
+    if (!listening) return;
+    _stage = _Stage.finalizing;
+    _audio.stop();
+    _socket?.sink.add('{"type":"stop"}');
+    notifyListeners();
+  }
+
+  void interrupt() {
+    if (!speaking) return;
+    _audio.interrupt();
+    unawaited(_openRecording());
+  }
+
+  void cancel() {
+    if (!active) return;
+    _end();
+    notifyListeners();
+  }
+
+  void _fail(String message) {
+    _end();
+    error = message;
+    notifyListeners();
+  }
+
+  void _closeRecording() {
+    preview = '';
+    _audio.stop();
+    unawaited(_subscription?.cancel());
+    unawaited(_socket?.sink.close());
+    _subscription = null;
+    _socket = null;
+  }
+
+  void _end() {
+    _run++;
+    _stage = _Stage.idle;
+    handsFree = false;
+    _closeRecording();
+    _audio.interrupt();
+    _replyAbort?.complete();
+    _replyAbort = null;
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _end();
+    _audio.dispose();
+    super.dispose();
+  }
+}
