@@ -131,8 +131,8 @@ export function approvalNotification(
       navigate: `${appOrigin}/approvals/${encodeURIComponent(approval.id)}`,
       lang: "en",
       dir: "ltr",
-      app_badge: String(badge),
     },
+    app_badge: String(badge),
   });
 }
 
