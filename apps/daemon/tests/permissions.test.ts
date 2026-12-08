@@ -16,6 +16,7 @@ import {
   PermissionsSchema,
   ProfileSessionSchema,
   RuleHistorySchema,
+  StandingCallsSchema,
   createHelloMessage,
   createSubmitMessage,
   parseDaemonMessage,
@@ -257,6 +258,9 @@ describe("Approval rules on the Permissions page", () => {
       effectiveRisk: "write",
       ownRisk: null,
       profileRisks: [],
+      standingAllowed: false,
+      standingApproval: false,
+      standingApprovals: [],
     });
     expect(tools.find((tool) => tool.tool === "searxng_web_search")).toMatchObject({
       builtInRisk: "read",
@@ -488,6 +492,9 @@ describe("Approval rules on the Permissions page", () => {
       effectiveRisk: "destructive",
       ownRisk: null,
       profileRisks: [],
+      standingAllowed: false,
+      standingApproval: false,
+      standingApprovals: [],
     });
     const reset = await daemon.request("/auth/permissions/rules", daemon.ownerToken, {
       kind: "owner_explicit",
@@ -720,6 +727,273 @@ describe("Approval rules on the Permissions page", () => {
     expect(approvalOf(await owner.next(approvalWithStatus("pending")))).toMatchObject({
       tool: "alfred_save_note",
       risk: "write",
+    });
+  });
+
+  describe("Standing Approvals", () => {
+    const rules = "/auth/permissions/rules";
+    const saveNoteRules = (body: unknown) =>
+      PermissionsSchema.parse(body).tools.find((tool) => tool.tool === "alfred_save_note");
+
+    it("lets a Profile grant its own where the Owner allows it, and the Owner revoke it", async () => {
+      const daemon = await startDaemon({ calls: 3 });
+      const member = await daemon.addMember();
+      const phone = await daemon.device(member.token);
+
+      expect(
+        await daemon.request(rules, daemon.ownerToken, {
+          kind: "standing_allowed",
+          tool: "alfred_save_note",
+          allowed: true,
+        }),
+      ).toMatchObject({ status: 200, body: { tool: { standingAllowed: true } } });
+      expect(
+        await daemon.request(rules, member.token, {
+          kind: "standing_approval",
+          tool: "alfred_save_note",
+          granted: true,
+        }),
+      ).toMatchObject({
+        status: 200,
+        body: { tool: { standingAllowed: true, standingApproval: true } },
+      });
+      expect(
+        saveNoteRules((await daemon.request("/auth/permissions", daemon.ownerToken)).body),
+      ).toMatchObject({ standingApproval: false, standingApprovals: [member.username] });
+
+      saveNote(phone, "req-runs-unasked");
+      expect(await daemon.nextToolResult()).toBe("Saved the note: Note 0");
+
+      expect(
+        await daemon.request(rules, daemon.ownerToken, {
+          kind: "standing_approval",
+          tool: "alfred_save_note",
+          profile: member.username,
+          granted: false,
+        }),
+      ).toMatchObject({ status: 200, body: { tool: { standingApprovals: [] } } });
+      saveNote(phone, "req-asks-after-revoking");
+      const asked = approvalOf(await phone.next(approvalWithStatus("pending")));
+      expect(asked).toMatchObject({ tool: "alfred_save_note" });
+      phone.send({
+        type: "approval_decision",
+        requestId: "req-member-approves",
+        approvalId: asked.id,
+        decision: "approve",
+        digest: asked.digest,
+      });
+      expect(await daemon.nextToolResult()).toBe("Saved the note: Note 1");
+
+      await daemon.request(rules, member.token, {
+        kind: "standing_approval",
+        tool: "alfred_save_note",
+        granted: true,
+      });
+      await daemon.request(rules, daemon.ownerToken, {
+        kind: "standing_allowed",
+        tool: "alfred_save_note",
+        allowed: false,
+      });
+      saveNote(phone, "req-asks-after-switching-off");
+      expect(approvalOf(await phone.next(approvalWithStatus("pending")))).toMatchObject({
+        tool: "alfred_save_note",
+      });
+      expect(daemon.toolResults).toHaveLength(2);
+    });
+
+    it("keeps a call attributable to the Standing Approval that let it through after revocation", async () => {
+      const daemon = await startDaemon();
+      const owner = await daemon.device(daemon.ownerToken);
+      await daemon.request(rules, daemon.ownerToken, {
+        kind: "standing_allowed",
+        tool: "alfred_save_note",
+        allowed: true,
+      });
+      await daemon.request(rules, daemon.ownerToken, {
+        kind: "standing_approval",
+        tool: "alfred_save_note",
+        granted: true,
+      });
+      saveNote(owner, "req-standing");
+      expect(await daemon.nextToolResult()).toBe("Saved the note: Note 0");
+      await daemon.request(rules, daemon.ownerToken, {
+        kind: "standing_approval",
+        tool: "alfred_save_note",
+        granted: false,
+      });
+
+      const history = RuleHistorySchema.parse(
+        (await daemon.request("/auth/permissions/history", daemon.ownerToken)).body,
+      );
+      const grant = history.changes.find(
+        (entry) => entry.kind === "standing_approval" && entry.to === true,
+      );
+      const calls = await daemon.request("/auth/permissions/standing-calls", daemon.ownerToken);
+      expect(calls.status).toBe(200);
+      expect(StandingCallsSchema.parse(calls.body).calls).toEqual([
+        expect.objectContaining({
+          tool: "alfred_save_note",
+          profile: "owner",
+          threadId: DEFAULT_MAIN_THREAD_ID,
+          grant: grant?.id,
+        }),
+      ]);
+    });
+
+    it("shows a Profile only the calls its own Standing Approvals let through", async () => {
+      const daemon = await startDaemon();
+      const owner = await daemon.device(daemon.ownerToken);
+      const member = await daemon.addMember();
+      await daemon.request(rules, daemon.ownerToken, {
+        kind: "standing_allowed",
+        tool: "alfred_save_note",
+        allowed: true,
+      });
+      await daemon.request(rules, daemon.ownerToken, {
+        kind: "standing_approval",
+        tool: "alfred_save_note",
+        granted: true,
+      });
+      saveNote(owner, "req-owner-standing");
+      await daemon.nextToolResult();
+
+      const calls = await daemon.request("/auth/permissions/standing-calls", member.token);
+      expect(calls).toEqual({ status: 200, body: { calls: [] } });
+    });
+
+    it("refuses Standing Approval changes the rules don't allow, with a clear code", async () => {
+      const daemon = await startDaemon();
+      const member = await daemon.addMember();
+      const grant = (token: string, body: Record<string, unknown>) =>
+        daemon.request(rules, token, { kind: "standing_approval", granted: true, ...body });
+
+      expect(await grant(member.token, { tool: "alfred_save_note" })).toEqual({
+        status: 403,
+        body: { error: "rule_not_allowed" },
+      });
+      expect(
+        await daemon.request(rules, member.token, {
+          kind: "standing_allowed",
+          tool: "alfred_save_note",
+          allowed: true,
+        }),
+      ).toEqual({ status: 403, body: { error: "rule_owner_only" } });
+
+      await daemon.request(rules, daemon.ownerToken, {
+        kind: "standing_allowed",
+        tool: "alfred_save_note",
+        allowed: true,
+      });
+      await daemon.request(rules, daemon.ownerToken, {
+        kind: "standing_allowed",
+        tool: "alfred_delete_note",
+        allowed: true,
+      });
+      expect(
+        await grant(daemon.ownerToken, { tool: "alfred_save_note", profile: member.username }),
+      ).toEqual({ status: 403, body: { error: "rule_not_allowed" } });
+      expect(await grant(member.token, { tool: "alfred_delete_note" })).toEqual({
+        status: 409,
+        body: { error: "rule_destructive_standing" },
+      });
+      expect(
+        await daemon.request(rules, member.token, {
+          kind: "standing_approval",
+          tool: "alfred_save_note",
+          profile: "owner",
+          granted: false,
+        }),
+      ).toEqual({ status: 403, body: { error: "rule_owner_only" } });
+      expect(
+        await grant(daemon.ownerToken, { tool: "alfred_save_note", profile: "example-nobody" }),
+      ).toEqual({ status: 400, body: { error: "invalid_rule_change" } });
+
+      await daemon.request(rules, daemon.ownerToken, {
+        kind: "risk_level",
+        tool: "alfred_save_note",
+        risk: "destructive",
+      });
+      expect(await grant(member.token, { tool: "alfred_save_note" })).toEqual({
+        status: 409,
+        body: { error: "rule_destructive_standing" },
+      });
+      await daemon.request(rules, daemon.ownerToken, {
+        kind: "risk_level",
+        tool: "alfred_save_note",
+        risk: "read",
+      });
+      expect(await grant(member.token, { tool: "alfred_save_note" })).toEqual({
+        status: 403,
+        body: { error: "rule_not_allowed" },
+      });
+    });
+
+    it("records each Standing Approval change in the history and sends it live", async () => {
+      const daemon = await startDaemon();
+      const member = await daemon.addMember();
+      const ownerLaptop = await daemon.device(daemon.ownerToken);
+      const memberPhone = await daemon.device(member.token);
+      await daemon.request(rules, daemon.ownerToken, {
+        kind: "standing_allowed",
+        tool: "alfred_save_note",
+        allowed: true,
+      });
+      await daemon.request(rules, member.token, {
+        kind: "standing_approval",
+        tool: "alfred_save_note",
+        granted: true,
+      });
+      await daemon.request(rules, daemon.ownerToken, {
+        kind: "standing_approval",
+        tool: "alfred_save_note",
+        profile: member.username,
+        granted: false,
+      });
+
+      const history = RuleHistorySchema.parse(
+        (await daemon.request("/auth/permissions/history", daemon.ownerToken)).body,
+      );
+      expect(
+        history.changes.map(({ actor, kind, profile, from, to }) => ({
+          actor,
+          kind,
+          profile,
+          from,
+          to,
+        })),
+      ).toEqual([
+        { actor: "owner", kind: "standing_allowed", profile: null, from: false, to: true },
+        {
+          actor: member.username,
+          kind: "standing_approval",
+          profile: member.username,
+          from: false,
+          to: true,
+        },
+        {
+          actor: "owner",
+          kind: "standing_approval",
+          profile: member.username,
+          from: true,
+          to: false,
+        },
+      ]);
+      const memberHistory = RuleHistorySchema.parse(
+        (await daemon.request("/auth/permissions/history", member.token)).body,
+      );
+      expect(memberHistory.changes.map(({ actor, kind, to }) => ({ actor, kind, to }))).toEqual([
+        { actor: "owner", kind: "standing_allowed", to: true },
+        { actor: member.username, kind: "standing_approval", to: true },
+        { actor: "owner", kind: "standing_approval", to: false },
+      ]);
+      const granted = {
+        type: "rules_changed",
+        change: { kind: "standing_approval", profile: member.username, to: true },
+      };
+      const standingChange = (m: DaemonMessage) =>
+        m.type === "rules_changed" && m.change.kind === "standing_approval";
+      expect(await memberPhone.next(standingChange)).toMatchObject(granted);
+      expect(await ownerLaptop.next(standingChange)).toMatchObject(granted);
     });
   });
 });

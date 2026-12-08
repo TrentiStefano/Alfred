@@ -405,6 +405,34 @@
         "from": null,
         "to": "destructive"
       }
+    },
+    "rulesChangedStandingAllowed": {
+      "type": "rules_changed",
+      "protocolVersion": 1,
+      "change": {
+        "id": 11,
+        "at": "2026-12-01T09:34:00.000Z",
+        "actor": "fixture-owner",
+        "tool": "alfred_save_note",
+        "kind": "standing_allowed",
+        "profile": null,
+        "from": false,
+        "to": true
+      }
+    },
+    "rulesChangedStandingApproval": {
+      "type": "rules_changed",
+      "protocolVersion": 1,
+      "change": {
+        "id": 12,
+        "at": "2026-12-01T09:35:00.000Z",
+        "actor": "fixture-owner",
+        "tool": "alfred_save_note",
+        "kind": "standing_approval",
+        "profile": "example-member",
+        "from": true,
+        "to": false
+      }
     }
   }
 }

@@ -86,6 +86,9 @@ class ToolRules {
     required this.baseline,
     required this.ownerExplicit,
     required this.effectiveRisk,
+    required this.standingAllowed,
+    required this.standingApproval,
+    this.standingApprovals = const <String>[],
     this.ownRisk,
     this.profileRisks = const <ProfileRisk>[],
   });
@@ -105,6 +108,11 @@ class ToolRules {
       baseline: data['baseline'] as String?,
       ownerExplicit: data['ownerExplicit'] as bool,
       effectiveRisk: data['effectiveRisk'] as String,
+      standingAllowed: data['standingAllowed'] as bool,
+      standingApproval: data['standingApproval'] as bool,
+      standingApprovals:
+          (data['standingApprovals'] as List<Object?>?)?.cast<String>() ??
+          const <String>[],
       ownRisk: data['ownRisk'] as String?,
       profileRisks: <ProfileRisk>[
         for (final Object? entry
@@ -126,6 +134,15 @@ class ToolRules {
   final String? baseline;
   final bool ownerExplicit;
   final String effectiveRisk;
+
+  /// Whether the Owner allows Profiles to grant Standing Approval for the Tool.
+  final bool standingAllowed;
+
+  /// Whether the signed-in Profile granted its own Standing Approval.
+  final bool standingApproval;
+
+  /// For the Owner: the other Profiles with a Standing Approval for the Tool.
+  final List<String> standingApprovals;
 
   /// The stricter Risk level the signed-in Profile set for its own calls.
   final String? ownRisk;

@@ -44,6 +44,8 @@ export {
   RuleHistorySchema,
   RuleKindSchema,
   RuleValueSchema,
+  StandingCallSchema,
+  StandingCallsSchema,
   ToolNameSchema,
   ToolRulesSchema,
   ToolSourceSchema,
@@ -54,6 +56,8 @@ export {
   type RuleHistory,
   type RuleKind,
   type RuleValue,
+  type StandingCall,
+  type StandingCalls,
   type ToolRules,
   type ToolSource,
 } from "./lib/permissions.ts";

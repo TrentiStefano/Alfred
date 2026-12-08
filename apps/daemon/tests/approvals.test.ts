@@ -659,7 +659,10 @@ describe("Approval loop for a parked Tool call", () => {
       },
     });
     await daemon.client.next(isSnapshot);
-    daemon.store.approvals.setStandingApproval("owner", "alfred_save_note", true);
+    const owner = { id: "owner", owner: true };
+    const tool = "alfred_save_note";
+    daemon.store.approvals.change(owner, { kind: "standing_allowed", tool, allowed: true });
+    daemon.store.approvals.change(owner, { kind: "standing_approval", tool, granted: true });
 
     daemon.client.send(
       createSubmitMessage({
@@ -1031,13 +1034,28 @@ describe("Approval rules in force when a call runs", () => {
 
   it("lets a Standing Approval cover write calls but never destructive ones", () => {
     const { approvals, close } = rules();
-    approvals.setStandingApproval("member", "notes", true);
-    expect(approvals.route("member", "notes", "write")).toEqual({ ask: false });
-    expect(approvals.route("member", "notes", "destructive")).toMatchObject({ ask: true });
-    expect(approvals.route("other", "notes", "write")).toMatchObject({ ask: true });
+    const tool = "alfred_save_note";
+    approvals.change(OWNER, { kind: "standing_allowed", tool, allowed: true });
+    approvals.change(MEMBER, { kind: "standing_approval", tool, granted: true });
+    expect(approvals.route("member", tool, "write")).toMatchObject({ ask: false });
+    expect(approvals.route("member", tool, "destructive")).toMatchObject({ ask: true });
+    expect(approvals.route("other", tool, "write")).toMatchObject({ ask: true });
 
-    approvals.setStandingApproval("member", "notes", false);
-    expect(approvals.route("member", "notes", "write")).toMatchObject({ ask: true });
+    approvals.change(MEMBER, { kind: "standing_approval", tool, granted: false });
+    expect(approvals.route("member", tool, "write")).toMatchObject({ ask: true });
+    close();
+  });
+
+  it("applies a Standing Approval only while the Owner allows them for the Tool", () => {
+    const { approvals, close } = rules();
+    const tool = "alfred_save_note";
+    approvals.change(OWNER, { kind: "standing_allowed", tool, allowed: true });
+    approvals.change(MEMBER, { kind: "standing_approval", tool, granted: true });
+    approvals.change(OWNER, { kind: "standing_allowed", tool, allowed: false });
+    expect(approvals.route("member", tool, "write")).toMatchObject({ ask: true });
+
+    approvals.change(OWNER, { kind: "standing_allowed", tool, allowed: true });
+    expect(approvals.route("member", tool, "write")).toMatchObject({ ask: false });
     close();
   });
 
@@ -1060,7 +1078,8 @@ describe("Approval rules in force when a call runs", () => {
   it("asks the Owner whenever the Owner's explicit rule covers the Tool", () => {
     const { approvals, close } = rules();
     const tool = "alfred_save_note";
-    approvals.setStandingApproval("member", tool, true);
+    approvals.change(OWNER, { kind: "standing_allowed", tool, allowed: true });
+    approvals.change(MEMBER, { kind: "standing_approval", tool, granted: true });
     approvals.change(OWNER, { kind: "owner_explicit", tool, required: true });
     expect(approvals.route("member", tool, "write")).toEqual({
       ask: true,
@@ -1069,7 +1088,7 @@ describe("Approval rules in force when a call runs", () => {
     });
 
     approvals.change(OWNER, { kind: "owner_explicit", tool, required: false });
-    expect(approvals.route("member", tool, "write")).toEqual({ ask: false });
+    expect(approvals.route("member", tool, "write")).toMatchObject({ ask: false });
     close();
   });
 });

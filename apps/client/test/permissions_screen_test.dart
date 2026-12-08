@@ -87,9 +87,31 @@ class _FakeRules {
   final List<Map<String, Object?>> changes = <Map<String, Object?>>[];
   String? saveNoteBaseline;
   bool saveNoteOwnerExplicit = false;
+  bool saveNoteStandingAllowed = false;
+  bool saveNoteStanding = false;
+
+  /// Other Profiles with a Standing Approval for saving notes, as the Owner
+  /// sees them.
+  final List<String> saveNoteStandingProfiles = <String>[];
 
   /// The rule-change history this viewer may read, oldest first.
   final List<Map<String, Object?>> history = <Map<String, Object?>>[];
+
+  Map<String, Object?> get _deleteNote => <String, Object?>{
+    'tool': 'alfred_delete_note',
+    'label': 'Delete a note',
+    'available': true,
+    'builtInRisk': 'destructive',
+    'source': <String, Object?>{'kind': 'module', 'name': 'Notes demo'},
+    'baseline': null,
+    'ownerExplicit': false,
+    'effectiveRisk': 'destructive',
+    'ownRisk': null,
+    'profileRisks': <Object?>[],
+    'standingAllowed': true,
+    'standingApproval': false,
+    if (owner) 'standingApprovals': <String>[],
+  };
 
   /// The signed-in Profile's own stricter level for "Save a note".
   String? saveNoteOwnRisk;
@@ -121,6 +143,9 @@ class _FakeRules {
             'risk': memberSaveNoteRisk,
           },
       ],
+      'standingAllowed': saveNoteStandingAllowed,
+      'standingApproval': saveNoteStanding,
+      if (owner) 'standingApprovals': saveNoteStandingProfiles,
     };
   }
 
@@ -133,17 +158,23 @@ class _FakeRules {
     'baseline': null,
     'ownerExplicit': false,
     'effectiveRisk': 'read',
+    'standingAllowed': false,
+    'standingApproval': false,
+    if (owner) 'standingApprovals': <String>[],
     'ownRisk': null,
     'profileRisks': <Object?>[],
   };
 
-  static const Map<String, Object?> _retired = <String, Object?>{
+  Map<String, Object?> get _retired => <String, Object?>{
     'tool': 'example_retired_tool',
     'label': 'example_retired_tool',
     'available': false,
     'baseline': null,
     'ownerExplicit': true,
     'effectiveRisk': 'destructive',
+    'standingAllowed': false,
+    'standingApproval': false,
+    if (owner) 'standingApprovals': <String>[],
     'ownRisk': null,
     'profileRisks': <Object?>[],
   };
@@ -162,7 +193,7 @@ class _FakeRules {
       case '/auth/permissions':
         return http.Response(
           jsonEncode(<String, Object?>{
-            'tools': <Object?>[_saveNote, _search, _retired],
+            'tools': <Object?>[_saveNote, _deleteNote, _search, _retired],
           }),
           200,
         );
@@ -170,6 +201,26 @@ class _FakeRules {
         final Map<String, Object?> change =
             jsonDecode(request.body) as Map<String, Object?>;
         changes.add(change);
+        if (change['kind'] == 'standing_approval') {
+          final bool granted = change['granted']! as bool;
+          if (change['profile'] != null) {
+            if (!owner) {
+              return http.Response('{"error":"rule_owner_only"}', 403);
+            }
+            if (granted) {
+              return http.Response('{"error":"rule_not_allowed"}', 403);
+            }
+            saveNoteStandingProfiles.remove(change['profile']);
+          } else if (granted && !saveNoteStandingAllowed) {
+            return http.Response('{"error":"rule_not_allowed"}', 403);
+          } else {
+            saveNoteStanding = granted;
+          }
+          return http.Response(
+            jsonEncode(<String, Object?>{'tool': _saveNote}),
+            200,
+          );
+        }
         if (change['kind'] == 'profile_risk_level') {
           final String? risk = change['risk'] as String?;
           final String floor = saveNoteBaseline ?? 'write';
@@ -179,6 +230,8 @@ class _FakeRules {
           saveNoteOwnRisk = risk;
         } else if (!owner) {
           return http.Response('{"error":"rule_owner_only"}', 403);
+        } else if (change['kind'] == 'standing_allowed') {
+          saveNoteStandingAllowed = change['allowed']! as bool;
         } else if (change['kind'] == 'risk_level') {
           saveNoteBaseline = change['risk'] as String?;
         } else {
@@ -289,7 +342,6 @@ void main() {
           findsOneWidget,
         );
         expect(find.byKey(const ValueKey<String>('own-risk')), findsNothing);
-        expect(find.text('SearXNG'), findsOneWidget);
         expect(
           find.descendant(
             of: _toolCard('Save a note'),
@@ -322,7 +374,9 @@ void main() {
         await tester.tap(
           find.descendant(
             of: _toolCard('Save a note'),
-            matching: find.byType(Switch),
+            matching: find.byKey(
+              const ValueKey<String>('owner-explicit-alfred_save_note'),
+            ),
           ),
         );
         await tester.pumpAndSettle();
@@ -340,6 +394,8 @@ void main() {
           'risk': null,
         });
 
+        await _scrollTo(tester, 'SearXNG');
+        expect(find.text('SearXNG'), findsOneWidget);
         await _scrollTo(tester, 'example_retired_tool');
         expect(
           find.descendant(
@@ -359,9 +415,7 @@ void main() {
       await _openPermissions(tester, viewport.key);
 
       expect(
-        find.text(
-          'Only the Owner can change the household rules. You can make a Tool stricter for your own calls.',
-        ),
+        find.textContaining('Only the Owner can change the household rules.'),
         findsOne,
       );
       expect(
@@ -374,7 +428,9 @@ void main() {
       final Switch ownerExplicit = tester.widget<Switch>(
         find.descendant(
           of: _toolCard('Save a note'),
-          matching: find.byType(Switch),
+          matching: find.byKey(
+            const ValueKey<String>('owner-explicit-alfred_save_note'),
+          ),
         ),
       );
       expect(ownerExplicit.onChanged, isNull);
@@ -603,6 +659,119 @@ void main() {
     );
   }
 
+  for (final MapEntry<String, Size> viewport in _viewports.entries) {
+    testWidgets(
+      "the Owner allows Standing Approval and revokes a Profile's on ${viewport.key}",
+      (WidgetTester tester) async {
+        final _FakeRules rules = _FakeRules(owner: true);
+        rules.saveNoteStandingProfiles.add('example-member');
+        await _pumpSignedIn(tester, rules, viewport.value);
+        await _openPermissions(tester, viewport.key);
+
+        await _tapVisible(tester, _standingAllowedSwitch);
+        expect(rules.changes.last, <String, Object?>{
+          'kind': 'standing_allowed',
+          'tool': 'alfred_save_note',
+          'allowed': true,
+        });
+        expect(tester.widget<Switch>(_standingAllowedSwitch).value, isTrue);
+
+        expect(
+          find.descendant(
+            of: _toolCard('Save a note'),
+            matching: find.text('example-member'),
+          ),
+          findsOneWidget,
+        );
+        await _tapVisible(
+          tester,
+          find.byKey(
+            const ValueKey<String>(
+              'revoke-standing-alfred_save_note-example-member',
+            ),
+          ),
+        );
+        expect(rules.changes.last, <String, Object?>{
+          'kind': 'standing_approval',
+          'tool': 'alfred_save_note',
+          'profile': 'example-member',
+          'granted': false,
+        });
+        expect(
+          find.descendant(
+            of: _toolCard('Save a note'),
+            matching: find.text('example-member'),
+          ),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'a Profile grants and revokes its own Standing Approval on ${viewport.key}',
+      (WidgetTester tester) async {
+        final _FakeRules rules = _FakeRules(owner: false);
+        rules.saveNoteStandingAllowed = true;
+        await _pumpSignedIn(tester, rules, viewport.value);
+        await _openPermissions(tester, viewport.key);
+        expect(_standingAllowedSwitch, findsNothing);
+
+        await _tapVisible(tester, _ownStandingSwitch);
+        expect(rules.changes.last, <String, Object?>{
+          'kind': 'standing_approval',
+          'tool': 'alfred_save_note',
+          'granted': true,
+        });
+        expect(tester.widget<Switch>(_ownStandingSwitch).value, isTrue);
+
+        await _tapVisible(tester, _ownStandingSwitch);
+        expect(rules.changes.last, <String, Object?>{
+          'kind': 'standing_approval',
+          'tool': 'alfred_save_note',
+          'granted': false,
+        });
+        expect(tester.widget<Switch>(_ownStandingSwitch).value, isFalse);
+      },
+    );
+
+    testWidgets(
+      'the page explains why Standing Approval is unavailable on ${viewport.key}',
+      (WidgetTester tester) async {
+        final _FakeRules rules = _FakeRules(owner: false);
+        await _pumpSignedIn(tester, rules, viewport.value);
+        await _openPermissions(tester, viewport.key);
+
+        await tester.ensureVisible(_ownStandingSwitch);
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: _toolCard('Save a note'),
+            matching: find.text(
+              "The Owner hasn't allowed Standing Approval for this Tool.",
+            ),
+          ),
+          findsOneWidget,
+        );
+        expect(tester.widget<Switch>(_ownStandingSwitch).onChanged, isNull);
+
+        final Finder deleteSwitch = find.byKey(
+          const ValueKey<String>('standing-approval-alfred_delete_note'),
+        );
+        await _scrollTo(tester, 'Delete a note');
+        await tester.ensureVisible(deleteSwitch);
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: _toolCard('Delete a note'),
+            matching: find.text('Destructive calls always ask.'),
+          ),
+          findsOneWidget,
+        );
+        expect(tester.widget<Switch>(deleteSwitch).onChanged, isNull);
+      },
+    );
+  }
+
   testWidgets('a change to a Tool Alfred no longer registers shows its name', (
     WidgetTester tester,
   ) async {
@@ -679,6 +848,21 @@ Map<String, Object?> _historyEntry(
   'from': from,
   'to': to,
 };
+
+final Finder _standingAllowedSwitch = find.byKey(
+  const ValueKey<String>('standing-allowed-alfred_save_note'),
+);
+
+final Finder _ownStandingSwitch = find.byKey(
+  const ValueKey<String>('standing-approval-alfred_save_note'),
+);
+
+Future<void> _tapVisible(WidgetTester tester, Finder finder) async {
+  await tester.ensureVisible(finder);
+  await tester.pumpAndSettle();
+  await tester.tap(finder);
+  await tester.pumpAndSettle();
+}
 
 Finder _historyEntryFinder(int id) =>
     find.byKey(ValueKey<String>('rule-change-$id'));

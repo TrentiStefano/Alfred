@@ -185,7 +185,7 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
         Text(
           widget.owner
               ? "Choose which Tool calls run unasked, ask the calling Profile, or ask you. Changes apply to each Agent's next call."
-              : 'Only the Owner can change the household rules. You can make a Tool stricter for your own calls.',
+              : 'Only the Owner can change the household rules. You can make a Tool stricter for your own calls, and grant your own Standing Approval where the Owner allows it.',
         ),
         const SizedBox(height: 8),
         for (final _ToolGroup group in _groups(tools)) ...<Widget>[
@@ -224,6 +224,8 @@ const Map<String, String> _ruleKindLabels = <String, String>{
   'risk_level': 'Risk level',
   'owner_explicit': 'Owner explicit Approval',
   'profile_risk_level': 'Own Risk level',
+  'standing_allowed': 'Profiles may grant Standing Approval',
+  'standing_approval': 'Standing Approval',
 };
 
 String _ruleKindLabel(String kind) {
@@ -431,6 +433,7 @@ class _ToolRulesCard extends StatelessWidget {
               label: 'Owner explicit Approval',
               detail: 'Every call to this Tool asks the Owner.',
               control: Switch(
+                key: ValueKey<String>('owner-explicit-${rules.tool}'),
                 value: rules.ownerExplicit,
                 onChanged: editable
                     ? (bool required) => onChange(<String, Object?>{
@@ -448,6 +451,46 @@ class _ToolRulesCard extends StatelessWidget {
                 ),
             if (!owner && rules.available)
               _OwnRiskRow(rules: rules, saving: saving, onChange: onChange),
+            if (owner)
+              _RuleRow(
+                label: 'Profiles may grant Standing Approval',
+                detail: "Where on, a Profile can let its Agents' write calls to this Tool run without asking it.",
+                control: Semantics(
+                  label:
+                      'Profiles may grant Standing Approval for ${rules.label}',
+                  child: Switch(
+                    key: ValueKey<String>('standing-allowed-${rules.tool}'),
+                    value: rules.standingAllowed,
+                    onChanged: editable
+                        ? (bool allowed) => onChange(<String, Object?>{
+                            'kind': 'standing_allowed',
+                            'allowed': allowed,
+                          })
+                        : null,
+                  ),
+                ),
+              ),
+            if (owner)
+              for (final String profile in rules.standingApprovals)
+                _RuleRow(
+                  label: profile,
+                  detail: 'Has a Standing Approval for this Tool.',
+                  control: TextButton(
+                    key: ValueKey<String>(
+                      'revoke-standing-${rules.tool}-$profile',
+                    ),
+                    onPressed: saving
+                        ? null
+                        : () => onChange(<String, Object?>{
+                            'kind': 'standing_approval',
+                            'profile': profile,
+                            'granted': false,
+                          }),
+                    child: const Text('Revoke'),
+                  ),
+                ),
+            if (rules.available)
+              _OwnStandingRow(rules: rules, saving: saving, onChange: onChange),
             const SizedBox(height: 4),
             Text(
               owner
@@ -527,6 +570,59 @@ class _OwnRiskRow extends StatelessWidget {
               child: const Text('Use the household level'),
             ),
         ],
+      ),
+    );
+  }
+}
+
+/// Why the signed-in Profile can't grant its own Standing Approval for a Tool,
+/// or null when it can.
+String? _standingUnavailable(ToolRules rules) {
+  if (rules.effectiveRisk == 'destructive') {
+    return 'Destructive calls always ask.';
+  }
+  if (rules.effectiveRisk == 'read') return 'Calls to this Tool never ask.';
+  if (!rules.standingAllowed) {
+    return "The Owner hasn't allowed Standing Approval for this Tool.";
+  }
+  return null;
+}
+
+/// The signed-in Profile's own Standing Approval for a Tool. Where it can't be
+/// granted, the row says why; one already granted can always be revoked.
+class _OwnStandingRow extends StatelessWidget {
+  const _OwnStandingRow({
+    required this.rules,
+    required this.saving,
+    required this.onChange,
+  });
+
+  final ToolRules rules;
+  final bool saving;
+  final ValueChanged<Map<String, Object?>> onChange;
+
+  @override
+  Widget build(BuildContext context) {
+    final String? unavailable = _standingUnavailable(rules);
+    final bool changeable =
+        !saving && (unavailable == null || rules.standingApproval);
+    return _RuleRow(
+      label: 'Your Standing Approval',
+      detail:
+          unavailable ??
+          "Your Agents' write calls to this Tool run without asking you.",
+      control: Semantics(
+        label: 'Your Standing Approval for ${rules.label}',
+        child: Switch(
+          key: ValueKey<String>('standing-approval-${rules.tool}'),
+          value: rules.standingApproval,
+          onChanged: changeable
+              ? (bool granted) => onChange(<String, Object?>{
+                  'kind': 'standing_approval',
+                  'granted': granted,
+                })
+              : null,
+        ),
       ),
     );
   }

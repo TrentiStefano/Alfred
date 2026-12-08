@@ -7,15 +7,30 @@ import type {
   RuleChangeRequest,
   RuleKind,
   RuleValue,
+  StandingCall,
   ToolRules,
 } from "@alfred/protocol";
 import { TOOL_CATALOG, catalogTool } from "./tool-catalog.ts";
 
 /**
  * What a Tool call needs before it runs, decided when the call reaches its gate: nothing, or an
- * Approval at the effective Risk level from `deciderId`.
+ * Approval at the effective Risk level from `deciderId`. A call a Standing Approval lets through
+ * carries `standing`, the history entry that granted it.
  */
-export type ApprovalRoute = { ask: false } | { ask: true; risk: ApprovalRisk; deciderId: string };
+export type ApprovalRoute =
+  { ask: false; standing?: number } | { ask: true; risk: ApprovalRisk; deciderId: string };
+
+/**
+ * A Tool call a Standing Approval let run, recorded against the history entry that granted it.
+ */
+export interface StandingCallRecord {
+  callKey: string;
+  profileId: string;
+  tool: string;
+  agentName: string;
+  threadId: string;
+  grant: number;
+}
 
 export const RISK_ORDER: Record<RiskLevel, number> = { read: 0, write: 1, destructive: 2 };
 
@@ -89,6 +104,16 @@ export function createApprovalRules(db: DatabaseSync, now: () => number) {
       tool TEXT NOT NULL,
       PRIMARY KEY (profile_id, tool)
     );
+    CREATE TABLE IF NOT EXISTS tool_standing_allowed (tool TEXT PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS standing_calls (
+      call_key TEXT PRIMARY KEY,
+      at TEXT NOT NULL,
+      profile_id TEXT NOT NULL,
+      tool TEXT NOT NULL,
+      agent_name TEXT NOT NULL,
+      thread_id TEXT NOT NULL,
+      grant_change_id INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS rule_changes (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       at TEXT NOT NULL,
@@ -114,6 +139,52 @@ export function createApprovalRules(db: DatabaseSync, now: () => number) {
     return db.prepare("SELECT 1 FROM tool_owner_explicit WHERE tool = ?").get(tool) !== undefined;
   }
 
+  function standingAllowed(tool: string): boolean {
+    return db.prepare("SELECT 1 FROM tool_standing_allowed WHERE tool = ?").get(tool) !== undefined;
+  }
+
+  function hasStanding(profileId: string, tool: string): boolean {
+    return (
+      db
+        .prepare("SELECT 1 FROM tool_standing_approvals WHERE profile_id = ? AND tool = ?")
+        .get(profileId, tool) !== undefined
+    );
+  }
+
+  /** The usernames of every Profile but `viewerId` with a Standing Approval for `tool`. */
+  function standingProfiles(tool: string, viewerId: string): string[] {
+    const rows = db
+      .prepare(
+        `SELECT COALESCE(p.username, s.profile_id) AS username FROM tool_standing_approvals s
+         LEFT JOIN profiles p ON p.id = s.profile_id WHERE s.tool = ? AND s.profile_id != ?
+         ORDER BY username`,
+      )
+      .all(tool, viewerId) as unknown as { username: string }[];
+    return rows.map((row) => row.username);
+  }
+
+  /** The history entry that granted `profileId`'s Standing Approval for `tool` now in force. */
+  function standingGrant(profileId: string, tool: string): number | undefined {
+    const row = db
+      .prepare(
+        `SELECT id FROM rule_changes WHERE kind = 'standing_approval' AND profile_id = ? AND tool = ?
+         AND to_value = 'true' ORDER BY id DESC LIMIT 1`,
+      )
+      .get(profileId, tool) as { id: number } | undefined;
+    return row?.id;
+  }
+
+  function profileIdOf(username: string): string | undefined {
+    const row = db.prepare("SELECT id FROM profiles WHERE username = ?").get(username) as
+      { id: string } | undefined;
+    return row?.id;
+  }
+
+  function declaredRisk(tool: string): RiskLevel {
+    // A Tool nobody classified is `destructive` (glossary: Risk level).
+    return catalogTool(tool)?.risk ?? "destructive";
+  }
+
   function effectiveRisk(profileId: string, tool: string, declared: RiskLevel): RiskLevel {
     const levels = db
       .prepare(
@@ -130,7 +201,8 @@ export function createApprovalRules(db: DatabaseSync, now: () => number) {
     const rows = db
       .prepare(
         `SELECT tool FROM tool_risk_levels UNION SELECT tool FROM tool_owner_explicit
-         UNION SELECT tool FROM tool_standing_approvals ORDER BY tool`,
+         UNION SELECT tool FROM tool_standing_approvals UNION SELECT tool FROM tool_standing_allowed
+         ORDER BY tool`,
       )
       .all() as unknown as { tool: string }[];
     return rows.map((row) => row.tool);
@@ -169,10 +241,12 @@ export function createApprovalRules(db: DatabaseSync, now: () => number) {
       ...(entry === undefined ? {} : { builtInRisk: entry.risk, source: entry.source }),
       baseline: baseline(tool),
       ownerExplicit: ownerExplicit(tool),
-      // A Tool nobody classified is `destructive` (glossary: Risk level).
-      effectiveRisk: effectiveRisk(viewerId, tool, entry?.risk ?? "destructive"),
+      effectiveRisk: effectiveRisk(viewerId, tool, declaredRisk(tool)),
       ownRisk: ownRisk(tool, viewerId),
       profileRisks: viewerId === OWNER_ID ? profileRisks(tool, viewerId) : [],
+      standingAllowed: standingAllowed(tool),
+      standingApproval: hasStanding(viewerId, tool),
+      ...(viewerId === OWNER_ID ? { standingApprovals: standingProfiles(tool, viewerId) } : {}),
     };
   }
 
@@ -227,6 +301,7 @@ export function createApprovalRules(db: DatabaseSync, now: () => number) {
   function apply(actor: RuleActor, request: RuleChangeRequest): number | undefined {
     switch (request.kind) {
       case "risk_level": {
+        ownerOnly(actor);
         const from = baseline(request.tool);
         if (from === request.risk) return undefined;
         if (request.risk === null) {
@@ -240,6 +315,7 @@ export function createApprovalRules(db: DatabaseSync, now: () => number) {
         return record(actor, request.tool, "risk_level", null, from, request.risk);
       }
       case "owner_explicit": {
+        ownerOnly(actor);
         const from = ownerExplicit(request.tool);
         if (from === request.required) return undefined;
         writeOwnerExplicit(request.tool, request.required);
@@ -264,7 +340,65 @@ export function createApprovalRules(db: DatabaseSync, now: () => number) {
         }
         return record(actor, request.tool, "profile_risk_level", actor.id, from, request.risk);
       }
+      case "standing_allowed": {
+        ownerOnly(actor);
+        const from = standingAllowed(request.tool);
+        if (from === request.allowed) return undefined;
+        if (request.allowed) {
+          db.prepare("INSERT INTO tool_standing_allowed VALUES (?)").run(request.tool);
+        } else {
+          db.prepare("DELETE FROM tool_standing_allowed WHERE tool = ?").run(request.tool);
+        }
+        return record(actor, request.tool, "standing_allowed", null, from, request.allowed);
+      }
+      case "standing_approval": {
+        const profileId = standingTarget(actor, request.profile, request.granted);
+        if (request.granted) {
+          if (!standingAllowed(request.tool)) throw new RuleChangeRefusal("rule_not_allowed");
+          const risk = effectiveRisk(profileId, request.tool, declaredRisk(request.tool));
+          if (risk === "destructive") throw new RuleChangeRefusal("rule_destructive_standing");
+          // A `read` call never asks, so there is nothing to consent to in advance.
+          if (risk === "read") throw new RuleChangeRefusal("rule_not_allowed");
+        }
+        const from = hasStanding(profileId, request.tool);
+        if (from === request.granted) return undefined;
+        if (request.granted) {
+          db.prepare("INSERT INTO tool_standing_approvals VALUES (?, ?)").run(
+            profileId,
+            request.tool,
+          );
+        } else {
+          db.prepare("DELETE FROM tool_standing_approvals WHERE profile_id = ? AND tool = ?").run(
+            profileId,
+            request.tool,
+          );
+        }
+        return record(actor, request.tool, "standing_approval", profileId, from, request.granted);
+      }
     }
+  }
+
+  function ownerOnly(actor: RuleActor): void {
+    if (actor !== "alfred" && !actor.owner) throw new RuleChangeRefusal("rule_owner_only");
+  }
+
+  /**
+   * Whose Standing Approval a change touches: the actor's own, or, named by username, another
+   * Profile's. Only the Owner (or Alfred) may touch another Profile's, and only to revoke it:
+   * consent stays with the Profile whose Agent acts.
+   */
+  function standingTarget(
+    actor: RuleActor,
+    username: string | undefined,
+    granted: boolean,
+  ): string {
+    const actorId = actor === "alfred" ? undefined : actor.id;
+    const profileId = username === undefined ? actorId : profileIdOf(username);
+    if (profileId === undefined) throw new RuleChangeRefusal("invalid_rule_change");
+    if (profileId === actorId) return profileId;
+    ownerOnly(actor);
+    if (granted) throw new RuleChangeRefusal("rule_not_allowed");
+    return profileId;
   }
 
   function writeRiskLevel(tool: string, risk: RiskLevel, profileId: string): void {
@@ -303,11 +437,6 @@ export function createApprovalRules(db: DatabaseSync, now: () => number) {
      * force when each call runs. Returns the Tool's rules as `actor` now sees them.
      */
     change(actor: RuleActor, request: RuleChangeRequest): ToolRules {
-      // A Profile may change only the rules for its own calls.
-      const ownRule = request.kind === "profile_risk_level";
-      if (actor !== "alfred" && !actor.owner && !ownRule) {
-        throw new RuleChangeRefusal("rule_owner_only");
-      }
       db.exec("BEGIN IMMEDIATE");
       let recorded: number | undefined;
       try {
@@ -348,37 +477,48 @@ export function createApprovalRules(db: DatabaseSync, now: () => number) {
     },
 
     /**
-     * Writes a Profile's Standing Approval without recording it. Only routing tests call this until
-     * a Profile can grant one through `change`.
+     * Records a call a Standing Approval let through, once per call however often its gate reruns.
+     * The record outlives the Standing Approval.
      */
-    setStandingApproval(profileId: string, tool: string, granted: boolean): void {
-      if (granted) {
-        db.prepare("INSERT OR IGNORE INTO tool_standing_approvals VALUES (?, ?)").run(
-          profileId,
-          tool,
-        );
-      } else {
-        db.prepare("DELETE FROM tool_standing_approvals WHERE profile_id = ? AND tool = ?").run(
-          profileId,
-          tool,
-        );
-      }
+    recordStandingCall(call: StandingCallRecord): void {
+      db.prepare("INSERT OR IGNORE INTO standing_calls VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+        call.callKey,
+        new Date(now()).toISOString(),
+        call.profileId,
+        call.tool,
+        call.agentName,
+        call.threadId,
+        call.grant,
+      );
+    },
+
+    /** Calls Standing Approvals let through, oldest first: all for the Owner, else the viewer's. */
+    standingCalls(viewer: { id: string; owner: boolean }): StandingCall[] {
+      const rows = db
+        .prepare(
+          `SELECT s.at, s.tool, COALESCE(p.username, s.profile_id) AS profile,
+             s.agent_name AS agentName, s.thread_id AS threadId, s.grant_change_id AS "grant"
+           FROM standing_calls s LEFT JOIN profiles p ON p.id = s.profile_id
+           WHERE ? OR s.profile_id = ? ORDER BY s.rowid`,
+        )
+        .all(viewer.owner ? 1 : 0, viewer.id) as unknown as StandingCall[];
+      return rows.map((row) => ({ ...row }));
     },
 
     /**
      * Decides, when the call runs, whether `profileId`'s call to `tool` needs an Approval and from
-     * whom. The Owner's explicit rule always asks the Owner. A `destructive` call always asks, and no
-     * Standing Approval covers it.
+     * whom. The Owner's explicit rule always asks the Owner. A Standing Approval covers a `write`
+     * call only while the Owner allows Standing Approval for the Tool. A `destructive` call always
+     * asks, and no Standing Approval covers it.
      */
     route(profileId: string, tool: string, declared: RiskLevel): ApprovalRoute {
       const risk = effectiveRisk(profileId, tool, declared);
       if (risk === "read") return { ask: false };
       if (ownerExplicit(tool)) return { ask: true, risk, deciderId: OWNER_ID };
-      const standing =
-        db
-          .prepare("SELECT 1 FROM tool_standing_approvals WHERE profile_id = ? AND tool = ?")
-          .get(profileId, tool) !== undefined;
-      if (risk === "write" && standing) return { ask: false };
+      if (risk === "write" && standingAllowed(tool) && hasStanding(profileId, tool)) {
+        const grant = standingGrant(profileId, tool);
+        return grant === undefined ? { ask: false } : { ask: false, standing: grant };
+      }
       return { ask: true, risk, deciderId: profileId };
     },
   };

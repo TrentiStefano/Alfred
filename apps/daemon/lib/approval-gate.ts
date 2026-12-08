@@ -59,7 +59,19 @@ export function createApprovalGate(options: ApprovalGateOptions) {
           let approval = options.store.forCall(callKey);
           if (approval === undefined) {
             const route = options.store.route(options.profileId, call.name, tool.risk);
-            if (!route.ask) return undefined;
+            if (!route.ask) {
+              if (route.standing !== undefined) {
+                options.store.recordStandingCall({
+                  callKey,
+                  profileId: options.profileId,
+                  tool: call.name,
+                  agentName: options.agentName,
+                  threadId: options.threadId,
+                  grant: route.standing,
+                });
+              }
+              return undefined;
+            }
             approval = options.store.park({
               callKey,
               taskId: Number(api.taskId),

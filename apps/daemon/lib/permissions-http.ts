@@ -22,6 +22,8 @@ const REFUSAL_STATUS = {
  * - `POST /auth/permissions/rules`: change one rule; answers with that Tool's rules.
  * - `GET /auth/permissions/history`: the rule-change history: all of it for the Owner, and for a
  *   Profile the entries that affect its calls.
+ * - `GET /auth/permissions/standing-calls`: calls Standing Approvals let through; the Owner reads
+ *   all, a Profile its own.
  */
 export function permissionsHttp(store: ProfileStore) {
   return async (req: IncomingMessage, path: string, reply: Reply): Promise<void> => {
@@ -37,6 +39,10 @@ export function permissionsHttp(store: ProfileStore) {
     }
     if (path === "/auth/permissions/history" && req.method === "GET") {
       reply(200, { changes: store.approvals.history(identity) });
+      return;
+    }
+    if (path === "/auth/permissions/standing-calls" && req.method === "GET") {
+      reply(200, { calls: store.approvals.standingCalls(identity) });
       return;
     }
     if (path === "/auth/permissions/rules" && req.method === "POST") {

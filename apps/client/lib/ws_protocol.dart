@@ -1120,6 +1120,8 @@ const Set<String> kRiskLevels = <String>{'read', 'write', 'destructive'};
 const Set<String> kRuleKinds = <String>{
   'risk_level',
   'owner_explicit',
+  'standing_allowed',
+  'standing_approval',
   'profile_risk_level',
 };
 

@@ -34,6 +34,15 @@ export const ToolRulesSchema = z.strictObject({
   ownRisk: RiskLevelSchema.nullable(),
   /** Each other Profile's stricter Risk level for the Tool. Only the Owner sees these. */
   profileRisks: z.array(z.strictObject({ profile: z.string().min(1), risk: RiskLevelSchema })),
+  /** Whether the Owner allows Profiles to grant Standing Approval for the Tool. Off by default. */
+  standingAllowed: z.boolean(),
+  /** Whether the viewer has granted its own Standing Approval for the Tool. */
+  standingApproval: z.boolean(),
+  /**
+   * For the Owner only: the usernames of every other Profile with a Standing Approval for the Tool,
+   * which the Owner may revoke.
+   */
+  standingApprovals: z.array(z.string().min(1)).exactOptional(),
 });
 export type ToolRules = z.infer<typeof ToolRulesSchema>;
 
@@ -44,7 +53,13 @@ export const PermissionsSchema = z.strictObject({
 export type Permissions = z.infer<typeof PermissionsSchema>;
 
 /** The kinds of rule a change can touch. */
-export const RuleKindSchema = z.enum(["risk_level", "owner_explicit", "profile_risk_level"]);
+export const RuleKindSchema = z.enum([
+  "risk_level",
+  "owner_explicit",
+  "profile_risk_level",
+  "standing_allowed",
+  "standing_approval",
+]);
 export type RuleKind = z.infer<typeof RuleKindSchema>;
 
 /**
@@ -53,6 +68,9 @@ export type RuleKind = z.infer<typeof RuleKindSchema>;
  * - `owner_explicit`: whether every call needs the Owner's own Approval.
  * - `profile_risk_level`: a stricter Risk level for the signed-in Profile's own calls, never below
  *   the Owner's baseline; `null` removes it.
+ * - `standing_allowed`: whether Profiles may grant Standing Approval for the Tool (Owner only).
+ * - `standing_approval`: grant or revoke a Profile's Standing Approval. `profile` is a username and
+ *   defaults to the signed-in Profile; only the Owner may name another, and only to revoke.
  */
 export const RuleChangeRequestSchema = z.discriminatedUnion("kind", [
   z.strictObject({
@@ -69,6 +87,17 @@ export const RuleChangeRequestSchema = z.discriminatedUnion("kind", [
     kind: z.literal("profile_risk_level"),
     tool: ToolNameSchema,
     risk: RiskLevelSchema.nullable(),
+  }),
+  z.strictObject({
+    kind: z.literal("standing_allowed"),
+    tool: ToolNameSchema,
+    allowed: z.boolean(),
+  }),
+  z.strictObject({
+    kind: z.literal("standing_approval"),
+    tool: ToolNameSchema,
+    profile: z.string().min(1).exactOptional(),
+    granted: z.boolean(),
   }),
 ]);
 export type RuleChangeRequest = z.infer<typeof RuleChangeRequestSchema>;
@@ -111,3 +140,25 @@ export const RuleHistorySchema = z.strictObject({
   changes: z.array(RuleChangeSchema),
 });
 export type RuleHistory = z.infer<typeof RuleHistorySchema>;
+
+/** A Tool call a Standing Approval let run without asking, kept after the Standing Approval ends. */
+export const StandingCallSchema = z.strictObject({
+  at: z.iso.datetime(),
+  tool: ToolNameSchema,
+  /** The username of the Profile whose Agent made the call. */
+  profile: z.string().min(1),
+  agentName: z.string().min(1),
+  threadId: z.string().min(1),
+  /** The history entry that granted the Standing Approval which let the call through. */
+  grant: z.number().int().positive(),
+});
+export type StandingCall = z.infer<typeof StandingCallSchema>;
+
+/**
+ * `GET /auth/permissions/standing-calls`: calls Standing Approvals let through, oldest first. The
+ * Owner reads every Profile's; a Profile reads its own.
+ */
+export const StandingCallsSchema = z.strictObject({
+  calls: z.array(StandingCallSchema),
+});
+export type StandingCalls = z.infer<typeof StandingCallsSchema>;
