@@ -333,6 +333,121 @@ async function runViewportScenario(
   }
 }
 
+/** The Owner's pending Approvals, read from a fresh snapshot. */
+async function pendingApprovalIds(port: number): Promise<string[]> {
+  const signIn = await fetch(`http://127.0.0.1:${String(port)}/auth/sign-in`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ username: "fixture-owner", password: "synthetic-password" }),
+  });
+  const session = ProfileSessionSchema.parse(await signIn.json());
+  const ws = new WebSocket(`ws://127.0.0.1:${String(port)}/ws`);
+  try {
+    const snapshot = await new Promise<SnapshotMessage>((resolve, reject) => {
+      ws.once("error", reject);
+      ws.once("open", () => {
+        ws.send(JSON.stringify({ ...createHelloMessage(), sessionToken: session.token }));
+      });
+      ws.on("message", (data) => {
+        const text = Array.isArray(data)
+          ? Buffer.concat(data).toString("utf8")
+          : Buffer.from(data as ArrayBuffer).toString("utf8");
+        const message = parseDaemonMessage(JSON.parse(text));
+        if (message.type === "snapshot") resolve(message);
+      });
+    });
+    return (snapshot.thread.approvals ?? [])
+      .filter((approval) => approval.status === "pending")
+      .map((approval) => approval.id);
+  } finally {
+    ws.close();
+  }
+}
+
+/**
+ * The installed app opens with the daemon out of reach (issue #73): it loaded once from the
+ * daemon's own origin, the daemon goes away, and a notification's `/approvals/<id>` link still
+ * opens Alfred on "Not connected", then the Approval once the daemon is back.
+ */
+async function runOfflineLaunchScenario(browser: Browser): Promise<void> {
+  process.stdout.write("\n▶ Running Playwright E2E (offline launch from a notification link)\n");
+  const tempDir = makeTempDir("alfred-e2e-offline-");
+  const daemonEnv = {
+    ALFRED_E2E_SIGN_IN: "true",
+    ALFRED_E2E_SQLITE_PATH: join(tempDir, "main.sqlite"),
+    ALFRED_E2E_MODE: "auto",
+    ALFRED_E2E_AUTO_REPLY: "Saved.",
+    ALFRED_E2E_WEB_ROOT: WEB_BUILD_DIR,
+  };
+  let daemon: SpawnedDaemon | undefined;
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+  });
+  const page = await context.newPage();
+
+  try {
+    daemon = await spawnE2eDaemon(daemonEnv);
+    const port = daemon.port;
+    const origin = `http://127.0.0.1:${String(port)}`;
+
+    await page.goto(`${origin}/`, { waitUntil: "domcontentloaded" });
+    const username = page.getByRole("textbox").filter({ visible: true }).first();
+    await username.waitFor({ state: "visible", timeout: 25_000 });
+    await username.click();
+    await enterFlutterText(page.locator("input:focus"), "fixture-owner");
+    await page.keyboard.press("Tab");
+    await enterFlutterText(page.locator('input[type="password"]:focus'), "synthetic-password");
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await statusLocator(page, "Connected").waitFor({ state: "visible", timeout: 25_000 });
+
+    await submitPromptInUi(page, "[save-note] Buy stamps");
+    await page
+      .getByRole("button", { name: "Approvals: 1 waiting" })
+      .waitFor({ state: "visible", timeout: 15_000 });
+    const [approvalId] = await pendingApprovalIds(port);
+    assert.ok(approvalId !== undefined, "Expected a pending Approval");
+
+    // The app shell worker has taken over and kept the app's files.
+    // Runs in the page (this package has no DOM types); evaluate awaits the result.
+    const shellKept = `(async () => {
+      const registration = await navigator.serviceWorker.getRegistration();
+      if (!registration?.active?.scriptURL.endsWith("/alfred_service_worker.js")) return false;
+      const kept = await Promise.all(
+        ["index.html", "main.dart.js", "flutter_bootstrap.js"].map((file) =>
+          caches.match(new URL(file, location.origin).href, { ignoreSearch: true }),
+        ),
+      );
+      return kept.every((response) => response !== undefined);
+    })()`;
+    const keptBy = Date.now() + 20_000;
+    while ((await page.evaluate(shellKept)) !== true) {
+      assert.ok(Date.now() < keptBy, "Alfred's service worker did not keep the app shell");
+      await page.waitForTimeout(250);
+    }
+    process.stdout.write("  ✔ [offline] app shell kept by Alfred's service worker\n");
+
+    await daemon.stopGracefully();
+    daemon = undefined;
+    await page.goto(`${origin}/approvals/${approvalId}`, { waitUntil: "domcontentloaded" });
+    await page.getByText("Not connected", { exact: true }).waitFor({ timeout: 25_000 });
+    process.stdout.write("  ✔ [offline] notification link opens Alfred on Not connected\n");
+
+    daemon = await spawnE2eDaemon({ ...daemonEnv, ALFRED_DAEMON_PORT: String(port) });
+    // The client retries every few seconds, then opens the linked Approval with its exact arguments.
+    const approval = page.getByText(/wants to: Save a note/);
+    await approval.waitFor({ timeout: 45_000 });
+    assert.match(await approval.innerText(), /"text": "Buy stamps"/);
+    assert.equal(await page.getByText("Not connected", { exact: true }).count(), 0);
+    process.stdout.write("  ✔ [offline] the Approval opens on its own once the daemon is back\n");
+  } finally {
+    await context.close();
+    if (daemon !== undefined) await daemon.stopGracefully();
+    cleanupTempDir(tempDir);
+  }
+}
+
 /** Playwright Web E2E: compiled Flutter Web app against a real spawned daemon, desktop and iPhone viewports. */
 export async function runWebE2e(): Promise<void> {
   if (process.env.ALFRED_E2E_REBUILD === "1" || isWebBuildStale()) {
@@ -350,6 +465,7 @@ export async function runWebE2e(): Promise<void> {
     for (const profile of VIEWPORTS) {
       await runViewportScenario(browser, webServer.port, profile);
     }
+    await runOfflineLaunchScenario(browser);
     process.stdout.write("\n✔ Playwright Web E2E passed for all viewports.\n");
   } finally {
     if (browser !== undefined) {
