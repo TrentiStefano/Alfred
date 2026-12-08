@@ -423,6 +423,19 @@ export function createApprovalRules(db: DatabaseSync, now: () => number) {
     }
   }
 
+  /** Checks, applies and records `request` inside the caller's transaction. */
+  function applyChange(actor: RuleActor, request: RuleChangeRequest): number | undefined {
+    if (!known(request.tool)) throw new RuleChangeRefusal("rule_unknown_tool");
+    return apply(actor, request);
+  }
+
+  function announceRecorded(recorded: number | undefined): void {
+    if (recorded === undefined) return;
+    const row = db.prepare(`${historySelect} WHERE c.id = ?`).get(recorded) as unknown as
+      HistoryRow | undefined;
+    if (row !== undefined) announce(toChange(row), row.target_id);
+  }
+
   return {
     /** Every Tool Alfred knows, then Tools that keep rules but are no longer registered. */
     toolRules(viewerId: string): ToolRules[] {
@@ -440,20 +453,31 @@ export function createApprovalRules(db: DatabaseSync, now: () => number) {
       db.exec("BEGIN IMMEDIATE");
       let recorded: number | undefined;
       try {
-        if (!known(request.tool)) throw new RuleChangeRefusal("rule_unknown_tool");
-        recorded = apply(actor, request);
+        recorded = applyChange(actor, request);
         db.exec("COMMIT");
       } catch (error) {
         db.exec("ROLLBACK");
         throw error;
       }
-      if (recorded !== undefined) {
-        const row = db.prepare(`${historySelect} WHERE c.id = ?`).get(recorded) as unknown as
-          HistoryRow | undefined;
-        if (row !== undefined) announce(toChange(row), row.target_id);
-      }
+      announceRecorded(recorded);
       return rulesOf(request.tool, actor === "alfred" ? OWNER_ID : actor.id);
     },
+
+    /**
+     * Grants `profileId`'s own Standing Approval for `tool` inside the caller's transaction, so it
+     * commits or rolls back with whatever else the caller records (an Approval answered with "allow
+     * from now on"). Refuses, like `change`, where the rules don't allow it. Returns the history
+     * entry to pass to `announceRecorded` once the transaction commits, or `undefined` when the
+     * Profile already had it.
+     */
+    grantStandingWithin: (profileId: string, tool: string): number | undefined =>
+      applyChange(
+        { id: profileId, owner: profileId === OWNER_ID },
+        { kind: "standing_approval", tool, granted: true },
+      ),
+
+    /** Announces a change recorded inside a caller's transaction, once it is committed. */
+    announceRecorded,
 
     /**
      * Recorded rule changes, oldest first: every one for the Owner, or for another `viewer` only

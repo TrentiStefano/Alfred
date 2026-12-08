@@ -619,11 +619,13 @@ class AlfredWsClient extends ChangeNotifier {
   /// Answers [approval] exactly as it was shown. The daemon confirms with an
   /// `approval` delta, or refuses with an error carrying the same requestId.
   /// Approving a destructive call also sends the Profile's [password].
+  /// [allowFromNowOn] also grants the Profile's Standing Approval for the Tool.
   void answerApproval(
     Approval approval,
     ApprovalDecision decision, {
     String? note,
     String? password,
+    bool allowFromNowOn = false,
   }) {
     final WebSocketChannel? channel = _channel;
     if (_disposed || channel == null || !_handshaked) return;
@@ -637,6 +639,7 @@ class AlfredWsClient extends ChangeNotifier {
       digest: approval.digest,
       note: trimmedNote == null || trimmedNote.isEmpty ? null : trimmedNote,
       password: password == null || password.isEmpty ? null : password,
+      allowFromNowOn: allowFromNowOn ? true : null,
     );
     _answering[requestId] = approval.id;
     _approvalErrorMessage = null;

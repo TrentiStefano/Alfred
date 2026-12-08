@@ -41,6 +41,14 @@
       "decision": "approve",
       "digest": "3f1c9a2be4d07a6655c1d0b8e9f2a7c4d3b1e0f9a8c7b6d5e4f3a2b1c0d9e8f7",
       "password": "example-approval-password"
+    },
+    "approvalDecisionAllowFromNowOn": {
+      "type": "approval_decision",
+      "requestId": "req-apv-4",
+      "approvalId": "apv-003",
+      "decision": "approve",
+      "digest": "3f1c9a2be4d07a6655c1d0b8e9f2a7c4d3b1e0f9a8c7b6d5e4f3a2b1c0d9e8f7",
+      "allowFromNowOn": true
     }
   },
   "daemon": {
@@ -132,6 +140,12 @@
       "message": "Thread not found.",
       "threadId": "missing",
       "requestId": "req-404"
+    },
+    "errorStandingUnavailable": {
+      "type": "error",
+      "code": "approval_standing_unavailable",
+      "message": "Standing Approval can't be granted for this call, so it is still waiting.",
+      "requestId": "req-apv-4"
     },
     "deltaTurnStartOwner": {
       "type": "delta",

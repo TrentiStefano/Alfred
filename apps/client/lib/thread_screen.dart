@@ -90,6 +90,12 @@ class _ThreadScreenState extends State<ThreadScreen> {
   List<Map<String, Object?>> _shoppingDrafts = <Map<String, Object?>>[];
   int _draftRequest = 0;
 
+  /// Tools whose `write` calls the signed-in Profile may approve and allow
+  /// from now on, as of the rules last read. Read again on every rule change.
+  Set<String> _standingOffers = const <String>{};
+  int? _rulesRevision;
+  int _rulesRequest = 0;
+
   @override
   void initState() {
     super.initState();
@@ -122,6 +128,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
       },
     );
     _client.addListener(_syncBadge);
+    _client.addListener(_onRulesChanged);
     _composerController.addListener(_onDraftChanged);
     _client.connect();
     if (_profiles != null) {
@@ -136,6 +143,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
   @override
   void dispose() {
     _client.removeListener(_syncBadge);
+    _client.removeListener(_onRulesChanged);
     _composerController.removeListener(_onDraftChanged);
     _composerController.dispose();
     _draftRefreshTimer?.cancel();
@@ -155,6 +163,43 @@ class _ThreadScreenState extends State<ThreadScreen> {
     _badge = count;
     unawaited(_pushBridge.setBadge(count));
   }
+
+  void _onRulesChanged() {
+    if (_profiles == null || _client.rulesRevision == _rulesRevision) return;
+    unawaited(_loadStandingOffers());
+  }
+
+  /// Reads which Tools offer "Approve and allow from now on": those where the
+  /// Owner allows Standing Approval and the Profile's own calls are `write`.
+  Future<void> _loadStandingOffers() async {
+    final ProfileClient? profiles = _profiles;
+    final String? token = widget.sessionToken;
+    if (profiles == null || token == null) return;
+    final int request = ++_rulesRequest;
+    _rulesRevision = _client.rulesRevision;
+    try {
+      final List<ToolRules> tools = await profiles.loadPermissions(token);
+      if (!mounted || request != _rulesRequest) return;
+      setState(() {
+        _standingOffers = <String>{
+          for (final ToolRules tool in tools)
+            if (tool.standingAllowed && tool.effectiveRisk == 'write')
+              tool.tool,
+        };
+      });
+    } catch (_) {
+      // Without the rules the card offers only Approve and Reject.
+      if (!mounted || request != _rulesRequest) return;
+      setState(() => _standingOffers = const <String>{});
+    }
+  }
+
+  /// Only a `write` call from this Profile's own Agent, where the rules allow a
+  /// Standing Approval; an Approval routed here from another Profile never.
+  bool _canAllowFromNowOn(Approval approval) =>
+      approval.requestedBy == null &&
+      approval.risk == ApprovalRisk.write &&
+      _standingOffers.contains(approval.tool);
 
   Future<void> _refreshShoppingDrafts() async {
     final ProfileClient? profiles = _profiles;
@@ -467,6 +512,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
                   _approvalsFocus = null;
                 }),
                 onShowAll: () => setState(() => _approvalsFocus = null),
+                canAllowFromNowOn: _canAllowFromNowOn,
               )
             : null;
         final ProfileClient? profiles = _profiles;
@@ -613,16 +659,19 @@ class _ThreadScreenState extends State<ThreadScreen> {
                 child: ApprovalCard(
                   approval: approval,
                   answering: _client.isAnswering(approval.id),
+                  canAllowFromNowOn: _canAllowFromNowOn(approval),
                   onAnswer:
                       (
                         ApprovalDecision decision, {
                         String? note,
                         String? password,
+                        bool allowFromNowOn = false,
                       }) => _client.answerApproval(
                         approval,
                         decision,
                         note: note,
                         password: password,
+                        allowFromNowOn: allowFromNowOn,
                       ),
                 ),
               ),

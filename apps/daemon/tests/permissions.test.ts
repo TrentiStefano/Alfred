@@ -996,4 +996,154 @@ describe("Approval rules on the Permissions page", () => {
       expect(await ownerLaptop.next(standingChange)).toMatchObject(granted);
     });
   });
+
+  describe("Approve and allow from now on", () => {
+    const rules = "/auth/permissions/rules";
+    const allowSaving = (daemon: Awaited<ReturnType<typeof startDaemon>>) =>
+      daemon.request(rules, daemon.ownerToken, {
+        kind: "standing_allowed",
+        tool: "alfred_save_note",
+        allowed: true,
+      });
+    const approveAndAllow = (client: Client, requestId: string, approval: Approval) => {
+      client.send({
+        type: "approval_decision",
+        requestId,
+        approvalId: approval.id,
+        decision: "approve",
+        digest: approval.digest,
+        allowFromNowOn: true,
+      });
+    };
+
+    it("runs the call, grants the Standing Approval and lets the next save run unasked", async () => {
+      const daemon = await startDaemon({ calls: 2 });
+      const member = await daemon.addMember();
+      const phone = await daemon.device(member.token);
+      await allowSaving(daemon);
+
+      saveNote(phone, "req-asks");
+      const asked = approvalOf(await phone.next(approvalWithStatus("pending")));
+      approveAndAllow(phone, "req-approve-and-allow", asked);
+      expect(await daemon.nextToolResult()).toBe("Saved the note: Note 0");
+      expect(approvalOf(await phone.next(approvalWithStatus("approved")))).toMatchObject({
+        id: asked.id,
+      });
+
+      saveNote(phone, "req-runs-unasked");
+      expect(await daemon.nextToolResult()).toBe("Saved the note: Note 1");
+
+      const page = PermissionsSchema.parse(
+        (await daemon.request("/auth/permissions", member.token)).body,
+      );
+      expect(page.tools.find((tool) => tool.tool === "alfred_save_note")).toMatchObject({
+        standingApproval: true,
+      });
+      const history = RuleHistorySchema.parse(
+        (await daemon.request("/auth/permissions/history", daemon.ownerToken)).body,
+      );
+      expect(history.changes.at(-1)).toMatchObject({
+        actor: member.username,
+        kind: "standing_approval",
+        profile: member.username,
+        from: false,
+        to: true,
+      });
+    });
+
+    it("refuses without approving when the rules don't allow it, and the call keeps waiting", async () => {
+      const daemon = await startDaemon({ calls: 3 });
+      const owner = await daemon.device(daemon.ownerToken);
+      const member = await daemon.addMember();
+      const phone = await daemon.device(member.token);
+      const refused = (requestId: string) => (m: DaemonMessage) =>
+        m.type === "error" && m.requestId === requestId;
+      const standingUnavailable = {
+        type: "error",
+        code: "approval_standing_unavailable",
+      };
+
+      // The Owner hasn't allowed Standing Approval for the Tool.
+      saveNote(phone, "req-switch-off");
+      const switchedOff = approvalOf(await phone.next(approvalWithStatus("pending")));
+      approveAndAllow(phone, "req-allow-switch-off", switchedOff);
+      expect(await phone.next(refused("req-allow-switch-off"))).toMatchObject(standingUnavailable);
+      phone.send({
+        type: "approval_decision",
+        requestId: "req-reject-allow",
+        approvalId: switchedOff.id,
+        decision: "reject",
+        digest: switchedOff.digest,
+        allowFromNowOn: true,
+      });
+      expect(await phone.next(refused("req-reject-allow"))).toMatchObject(standingUnavailable);
+      phone.send({
+        type: "approval_decision",
+        requestId: "req-plain-approve",
+        approvalId: switchedOff.id,
+        decision: "approve",
+        digest: switchedOff.digest,
+      });
+      expect(await daemon.nextToolResult()).toBe("Saved the note: Note 0");
+
+      // A `destructive` call: no Standing Approval covers it.
+      await allowSaving(daemon);
+      await daemon.request(rules, daemon.ownerToken, {
+        kind: "risk_level",
+        tool: "alfred_save_note",
+        risk: "destructive",
+      });
+      saveNote(phone, "req-destructive");
+      const destructive = approvalOf(await phone.next(approvalWithStatus("pending")));
+      expect(destructive.risk).toBe("destructive");
+      phone.send({
+        type: "approval_decision",
+        requestId: "req-allow-destructive",
+        approvalId: destructive.id,
+        decision: "approve",
+        digest: destructive.digest,
+        password: "example-member-password",
+        allowFromNowOn: true,
+      });
+      expect(await phone.next(refused("req-allow-destructive"))).toMatchObject(standingUnavailable);
+      phone.send({
+        type: "approval_decision",
+        requestId: "req-reject-destructive",
+        approvalId: destructive.id,
+        decision: "reject",
+        digest: destructive.digest,
+      });
+      await daemon.nextToolResult();
+
+      // An Approval routed to the Owner: consent stays with the Profile whose Agent acts.
+      await daemon.request(rules, daemon.ownerToken, {
+        kind: "risk_level",
+        tool: "alfred_save_note",
+        risk: null,
+      });
+      await daemon.request(rules, daemon.ownerToken, {
+        kind: "owner_explicit",
+        tool: "alfred_save_note",
+        required: true,
+      });
+      saveNote(phone, "req-routed");
+      const routed = approvalOf(await owner.next(approvalWithStatus("pending")));
+      expect(routed.requestedBy).toBe(member.username);
+      approveAndAllow(owner, "req-allow-routed", routed);
+      expect(await owner.next(refused("req-allow-routed"))).toMatchObject(standingUnavailable);
+      owner.send({
+        type: "approval_decision",
+        requestId: "req-owner-approves",
+        approvalId: routed.id,
+        decision: "approve",
+        digest: routed.digest,
+      });
+      expect(await daemon.nextToolResult()).toBe("Saved the note: Note 2");
+
+      const history = RuleHistorySchema.parse(
+        (await daemon.request("/auth/permissions/history", daemon.ownerToken)).body,
+      );
+      expect(history.changes.filter((entry) => entry.kind === "standing_approval")).toEqual([]);
+    });
+  });
 });
