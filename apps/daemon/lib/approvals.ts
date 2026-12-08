@@ -12,6 +12,9 @@ import type {
 /** An unanswered Approval expires this long after it was created, and counts as rejected. */
 export const APPROVAL_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
 
+/** One reminder goes out this long before an unanswered Approval expires. */
+export const APPROVAL_REMINDER_LEAD_MS = 24 * 60 * 60 * 1000;
+
 type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 
 function canonical(value: Json): Json {
@@ -239,6 +242,7 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
     db.exec("ALTER TABLE approvals ADD COLUMN source TEXT NOT NULL DEFAULT 'tool_call'");
   }
   if (!columns.has("source_ref")) db.exec("ALTER TABLE approvals ADD COLUMN source_ref TEXT");
+  if (!columns.has("reminded_at")) db.exec("ALTER TABLE approvals ADD COLUMN reminded_at TEXT");
   if (!columns.has("decider_id")) {
     db.exec("ALTER TABLE approvals ADD COLUMN decider_id TEXT");
     db.exec("UPDATE approvals SET decider_id = profile_id WHERE decider_id IS NULL");
@@ -381,7 +385,7 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
     now,
 
     /** Listen to every Profile's Approval changes, such as to notify devices. Returns `stop`. */
-    subscribeAll(listener: (approval: Approval, profileId: string) => void): () => void {
+    subscribeAll(listener: (approval: Approval, deciderId: string) => void): () => void {
       allProfileListeners.add(listener);
       return () => allProfileListeners.delete(listener);
     },
@@ -571,6 +575,43 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
         }
       }
       return { woken, failed };
+    },
+
+    /** How many Approvals wait for `deciderId`: the number on the app's badge. */
+    waitingCount(deciderId: string): number {
+      return this.waiting(deciderId).length;
+    },
+
+    /**
+     * Marks every pending Approval within a day of expiring as reminded, and returns them with who
+     * answers each. Marking happens first and only once, so a reminder is never sent twice, even
+     * across a restart. An Approval answered or expired before then is never reminded.
+     */
+    claimDueReminders(): { approval: Approval; deciderId: string }[] {
+      const nowIso = new Date(now()).toISOString();
+      const dueBy = new Date(now() + APPROVAL_REMINDER_LEAD_MS).toISOString();
+      const due = db
+        .prepare(
+          `${SELECT} WHERE a.status = 'pending' AND a.reminded_at IS NULL
+             AND a.expires_at <= ? AND a.expires_at > ? ORDER BY a.expires_at`,
+        )
+        .all(dueBy, nowIso) as unknown as Row[];
+      const claim = db.prepare(
+        "UPDATE approvals SET reminded_at = ? WHERE id = ? AND status = 'pending' AND reminded_at IS NULL",
+      );
+      return due
+        .filter((row) => claim.run(nowIso, row.id).changes > 0)
+        .map((row) => ({ approval: toApproval(row), deciderId: row.decider_id }));
+    },
+
+    /** When the next reminder is due, in epoch milliseconds. */
+    nextReminder(): number | undefined {
+      const row = db
+        .prepare(
+          "SELECT MIN(expires_at) AS next FROM approvals WHERE status = 'pending' AND reminded_at IS NULL AND expires_at > ?",
+        )
+        .get(new Date(now()).toISOString()) as { next: string | null } | undefined;
+      return row?.next == null ? undefined : Date.parse(row.next) - APPROVAL_REMINDER_LEAD_MS;
     },
 
     /** When the next pending Approval expires, in epoch milliseconds. */

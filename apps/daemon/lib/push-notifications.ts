@@ -6,6 +6,7 @@ import {
   type PushRegistration,
 } from "@alfred/protocol";
 import type { ApprovalStore } from "./approvals.ts";
+import { startDueTimer } from "./due-timer.ts";
 import { sendPush, type PushTarget, type VapidKeys } from "./web-push.ts";
 
 interface Row {
@@ -101,57 +102,150 @@ export function createPushSubscriptionStore(
 
 export type PushSubscriptionStore = ReturnType<typeof createPushSubscriptionStore>;
 
+/** Why a notification is sent: a new Approval, or the one reminder before it expires. */
+export type ApprovalNotice = "new" | "reminder";
+
+const TITLES: Record<ApprovalNotice, string> = {
+  new: "Alfred needs your Approval",
+  reminder: "Alfred still needs your Approval",
+};
+
 /**
- * The Declarative Web Push message for a new Approval (iOS/iPadOS 18.4+). It names the Agent and the
+ * The Declarative Web Push message for an Approval (iOS/iPadOS 18.4+). It names the Agent and the
  * Tool only: no arguments, amounts or names reach Apple or the lock screen. Tapping it opens the
- * Approval in the app.
+ * Approval in the app, and the app icon shows `badge`, how many Approvals wait.
  */
-export function approvalNotification(approval: Approval, appOrigin: string): DeclarativePush {
-  const body = `${approval.agentName} wants to: ${approval.toolLabel}`;
+export function approvalNotification(
+  approval: Approval,
+  appOrigin: string,
+  badge: number,
+  notice: ApprovalNotice = "new",
+): DeclarativePush {
+  const asks = `${approval.agentName} wants to: ${approval.toolLabel}`;
+  const body = notice === "reminder" ? `${asks}. It expires in a day.` : asks;
   return DeclarativePushSchema.parse({
     web_push: 8030,
     notification: {
-      title: "Alfred needs your Approval",
+      title: TITLES[notice],
       body: body.length > 240 ? `${body.slice(0, 239)}…` : body,
       navigate: `${appOrigin}/approvals/${encodeURIComponent(approval.id)}`,
       lang: "en",
       dir: "ltr",
+      app_badge: String(badge),
     },
   });
 }
+
+/** Waits between attempts to deliver one notification; its length bounds the retries. */
+const DEFAULT_RETRY_DELAYS_MS = [5_000, 30_000, 120_000] as const;
 
 export interface ApprovalNotifierOptions {
   approvals: ApprovalStore;
   subscriptions: PushSubscriptionStore;
   keys: () => VapidKeys;
   now?: () => number;
+  /** How long to wait before each retry of a failed send. */
+  retryDelaysMs?: readonly number[];
   onError?: (error: unknown) => void;
-  /** Called once per new Approval with how many devices it is sent to. */
-  onNotified?: (approval: Approval, devices: number) => void;
-  /** Called when a push service answers, after a gone subscription was forgotten. */
+  /** Called once per notice with how many devices it is sent to. */
+  onNotified?: (approval: Approval, devices: number, notice: ApprovalNotice) => void;
+  /** Called with a push service's final answer, after a gone subscription was forgotten. */
   onSent?: (endpoint: string, status: number) => void;
+  /** Called when a device could not be reached after every retry. */
+  onGaveUp?: (endpoint: string) => void;
 }
 
-/** Notify every device of a Profile when one of its Approvals starts waiting. Returns `stop`. */
+/** The push service took it, or will never take it: retrying cannot help. */
+function settled(status: number): boolean {
+  return status < 500 && status !== 429;
+}
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms).unref();
+  });
+}
+
+/**
+ * Notifies every device of the Profile that answers an Approval: when it starts waiting, and once
+ * more a day before it expires. A failed send is retried with backoff a few times; a device Apple
+ * reports as gone (404/410) is forgotten. Notifications are a courtesy: the inbox stays the source
+ * of truth whatever happens to them. Returns `stop`.
+ */
 export function startApprovalNotifications(options: ApprovalNotifierOptions): () => void {
   const now = options.now ?? Date.now;
-  return options.approvals.subscribeAll((approval, profileId) => {
-    if (approval.status !== "pending") return;
-    const ttlSeconds = Math.max(0, (Date.parse(approval.expiresAt) - now()) / 1000);
-    const targets = options.subscriptions.targets(profileId);
-    options.onNotified?.(approval, targets.length);
-    for (const target of targets) {
-      void sendPush(options.keys(), target, {
-        payload: approvalNotification(approval, target.appOrigin),
-        ttlSeconds,
-        urgency: "high",
-        topicKey: approval.id,
-      })
-        .then((status) => {
-          if (status === 404 || status === 410) options.subscriptions.forget(target.endpoint);
-          options.onSent?.(target.endpoint, status);
-        })
-        .catch((error: unknown) => options.onError?.(error));
+  const delays = options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
+  const onError = options.onError ?? (() => undefined);
+  let stopped = false;
+  // Read through a call: a send awaits, and `stop` may run meanwhile.
+  const isStopped = () => stopped;
+
+  async function deliver(
+    target: ReturnType<PushSubscriptionStore["targets"]>[number],
+    approval: Approval,
+    deciderId: string,
+    notice: ApprovalNotice,
+  ): Promise<void> {
+    for (let attempt = 0; ; attempt += 1) {
+      let status: number | undefined;
+      try {
+        // Counted on every attempt: a retry minutes later must not put a stale number on the icon.
+        const badge = options.approvals.waitingCount(deciderId);
+        status = await sendPush(options.keys(), target, {
+          payload: approvalNotification(approval, target.appOrigin, badge, notice),
+          ttlSeconds: Math.max(0, (Date.parse(approval.expiresAt) - now()) / 1000),
+          urgency: "high",
+          topicKey: approval.id,
+        });
+      } catch (error) {
+        onError(error);
+      }
+      if (status !== undefined && settled(status)) {
+        if (status === 404 || status === 410) options.subscriptions.forget(target.endpoint);
+        options.onSent?.(target.endpoint, status);
+        return;
+      }
+      if (isStopped()) return;
+      const delay = delays[attempt];
+      if (delay === undefined) {
+        options.onGaveUp?.(target.endpoint);
+        return;
+      }
+      await wait(delay);
+      // Nobody needs telling once it was answered or expired.
+      if (isStopped() || options.approvals.pendingFor(deciderId, approval.id) === undefined) {
+        return;
+      }
     }
+  }
+
+  function notify(approval: Approval, deciderId: string, notice: ApprovalNotice): void {
+    const targets = options.subscriptions.targets(deciderId);
+    options.onNotified?.(approval, targets.length, notice);
+    for (const target of targets) {
+      void deliver(target, approval, deciderId, notice).catch(onError);
+    }
+  }
+
+  const reminders = startDueTimer({
+    next: () => options.approvals.nextReminder(),
+    now,
+    onError,
+    run: () => {
+      for (const { approval, deciderId } of options.approvals.claimDueReminders()) {
+        notify(approval, deciderId, "reminder");
+      }
+      return false;
+    },
   });
+  const unsubscribe = options.approvals.subscribeAll((approval, deciderId) => {
+    if (approval.status !== "pending") return;
+    notify(approval, deciderId, "new");
+    reminders.arm();
+  });
+  return () => {
+    stopped = true;
+    reminders.stop();
+    unsubscribe();
+  };
 }

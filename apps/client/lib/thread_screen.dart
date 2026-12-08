@@ -35,6 +35,7 @@ class ThreadScreen extends StatefulWidget {
     this.onSessionExpired,
     this.onProfile,
     this.initialApprovalId,
+    this.pushBridge,
   });
 
   final Uri daemonBaseUri;
@@ -52,6 +53,9 @@ class ThreadScreen extends StatefulWidget {
   /// Opens the Approvals inbox on this Approval, from a `/approvals/<id>` link.
   final String? initialApprovalId;
 
+  /// The device's notifications and app badge; the platform's by default.
+  final PushBridge? pushBridge;
+
   @override
   State<ThreadScreen> createState() => _ThreadScreenState();
 }
@@ -60,6 +64,10 @@ class _ThreadScreenState extends State<ThreadScreen> {
   late final AlfredWsClient _client;
   http.Client? _ownedHttpClient;
   NotificationsController? _notifications;
+  late final PushBridge _pushBridge = widget.pushBridge ?? platformPushBridge();
+
+  /// The count last put on the app badge; null until the daemon has told us.
+  int? _badge;
   ProfileClient? _profiles;
   final TextEditingController _composerController = TextEditingController();
   bool _hasDraft = false;
@@ -85,7 +93,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
       _profiles = ProfileClient(widget.daemonBaseUri, client);
       if (detectWebInstallState() == WebInstallState.installed) {
         _notifications = NotificationsController(
-          bridge: platformPushBridge(),
+          bridge: _pushBridge,
           daemonBaseUri: widget.daemonBaseUri,
           token: widget.sessionToken!,
           appOrigin: Uri.base.origin,
@@ -102,8 +110,12 @@ class _ThreadScreenState extends State<ThreadScreen> {
       maxReconnectAttempts: widget.maxReconnectAttempts,
       sessionToken: widget.sessionToken,
       onSessionExpired: widget.onSessionExpired,
-      onSnapshot: () => unawaited(_loadAgentAppearance()),
+      onSnapshot: () {
+        _syncBadge(afterSnapshot: true);
+        unawaited(_loadAgentAppearance());
+      },
     );
+    _client.addListener(_syncBadge);
     _composerController.addListener(_onDraftChanged);
     _client.connect();
     if (_profiles != null) {
@@ -117,6 +129,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
 
   @override
   void dispose() {
+    _client.removeListener(_syncBadge);
     _composerController.removeListener(_onDraftChanged);
     _composerController.dispose();
     _draftRefreshTimer?.cancel();
@@ -124,6 +137,17 @@ class _ThreadScreenState extends State<ThreadScreen> {
     _client.dispose();
     _ownedHttpClient?.close();
     super.dispose();
+  }
+
+  /// Keeps the Home Screen badge equal to the waiting Approvals while the app
+  /// is open. It waits for the daemon's first snapshot, so being offline never
+  /// clears a badge a notification set.
+  void _syncBadge({bool afterSnapshot = false}) {
+    if (_badge == null && !afterSnapshot) return;
+    final int count = _client.pendingApprovals.length;
+    if (count == _badge) return;
+    _badge = count;
+    unawaited(_pushBridge.setBadge(count));
   }
 
   Future<void> _refreshShoppingDrafts() async {

@@ -35,6 +35,11 @@ export const DeclarativePushSchema = z.strictObject({
     navigate: z.url({ protocol: /^https?$/ }),
     lang: z.string().min(2),
     dir: z.enum(["ltr", "rtl", "auto"]),
+    /** The number on the app icon: how many Approvals wait. "0" clears it. */
+    app_badge: z
+      .string()
+      .regex(/^\d{1,6}$/)
+      .exactOptional(),
   }),
 });
 export type DeclarativePush = z.infer<typeof DeclarativePushSchema>;

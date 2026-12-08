@@ -1,6 +1,7 @@
 import type { ApprovalAnswer } from "./agent-runtime.ts";
 import { ApprovalRefusal } from "./approvals.ts";
 import type { ProfileAccess } from "./profiles.ts";
+import { startDueTimer } from "./due-timer.ts";
 
 type Profiles = Pick<ProfileAccess, "store" | "runtimeFor">;
 
@@ -36,12 +37,6 @@ export async function answerApproval(
   await wake(profiles, claimed.profileId, claimed.taskId, claimed.approval.id);
 }
 
-/** setTimeout cannot wait longer than this; a later expiry is checked again after it. */
-const MAX_WAIT_MS = 60 * 60 * 1000;
-
-/** How long to wait before retrying after an Approval could not be expired. */
-const RETRY_AFTER_FAILURE_MS = 60 * 1000;
-
 /**
  * Expires each pending Approval when its 7 days are up, and tells its Agent: on start, for
  * everything that came due while the daemon was down, and then at each next expiry. An Approval
@@ -52,42 +47,23 @@ export function startApprovalExpiry(
   onError: (error: unknown) => void = () => undefined,
 ): () => void {
   const { approvals } = profiles.store;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let stopped = false;
-
-  function sweep(): void {
-    timer = undefined;
-    if (stopped) return;
-    let failed = true;
-    try {
+  const timer = startDueTimer({
+    next: () => approvals.nextExpiry(),
+    now: () => approvals.now(),
+    onError,
+    run: () => {
       const swept = approvals.expireDue(onError);
       for (const call of swept.woken) {
         void wake(profiles, call.profileId, call.taskId, call.approval.id).catch(onError);
       }
-      failed = swept.failed > 0;
-    } catch (error) {
-      onError(error);
-    }
-    // An Approval that could not be expired stays due; try again later rather than at once.
-    arm(failed ? RETRY_AFTER_FAILURE_MS : 0);
-  }
-
-  function arm(minimumWaitMs = 0): void {
-    if (stopped || timer !== undefined) return;
-    const next = approvals.nextExpiry();
-    if (next === undefined) return;
-    const wait = Math.max(next - approvals.now(), minimumWaitMs, 0);
-    timer = setTimeout(sweep, Math.min(wait, MAX_WAIT_MS));
-    timer.unref();
-  }
-
-  const unsubscribe = approvals.subscribeAll((approval) => {
-    if (approval.status === "pending") arm();
+      return swept.failed > 0;
+    },
   });
-  sweep();
+  const unsubscribe = approvals.subscribeAll((approval) => {
+    if (approval.status === "pending") timer.arm();
+  });
   return () => {
-    stopped = true;
+    timer.stop();
     unsubscribe();
-    if (timer !== undefined) clearTimeout(timer);
   };
 }

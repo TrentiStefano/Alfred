@@ -12,6 +12,7 @@ extension type _AlfredPush(JSObject _) implements JSObject {
   external JSPromise<JSString?> current(String publicKey);
   external JSPromise<JSString> subscribe(String publicKey);
   external JSPromise<JSAny?> unsubscribe();
+  external JSPromise<JSAny?> setBadge(int count);
 }
 
 PushBridge createPushBridge() => const _WebPushBridge();
@@ -52,5 +53,10 @@ final class _WebPushBridge implements PushBridge {
   @override
   Future<void> unsubscribe() async {
     await _alfredPush?.unsubscribe().toDart;
+  }
+
+  @override
+  Future<void> setBadge(int count) async {
+    await _alfredPush?.setBadge(count).toDart;
   }
 }

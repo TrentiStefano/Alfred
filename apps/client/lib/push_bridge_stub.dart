@@ -19,4 +19,7 @@ final class _UnsupportedPushBridge implements PushBridge {
 
   @override
   Future<void> unsubscribe() async {}
+
+  @override
+  Future<void> setBadge(int count) async {}
 }

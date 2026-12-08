@@ -82,6 +82,9 @@ final class _FakePushBridge implements PushBridge {
 
   @override
   Future<void> unsubscribe() async => unsubscribed += 1;
+
+  @override
+  Future<void> setBadge(int count) async {}
 }
 
 /// A daemon that answers /health and /auth/push, recording push requests.

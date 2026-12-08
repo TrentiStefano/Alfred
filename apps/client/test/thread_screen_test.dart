@@ -136,6 +136,12 @@ final class _CountingPushBridge implements PushBridge {
 
   @override
   Future<void> unsubscribe() async => unsubscribed += 1;
+
+  /// Every count put on the app badge, in order.
+  final List<int> badges = <int>[];
+
+  @override
+  Future<void> setBadge(int count) async => badges.add(count);
 }
 
 class _MemorySessionStorage implements ProfileSessionStorage {
@@ -219,6 +225,7 @@ Future<_FakeWebSocketChannel> _pumpWaitingThread(
   WidgetTester tester, {
   String? initialApprovalId,
   List<Approval> approvals = const <Approval>[_pendingNote],
+  PushBridge? pushBridge,
 }) async {
   late _FakeWebSocketChannel channel;
   int requests = 0;
@@ -228,6 +235,7 @@ Future<_FakeWebSocketChannel> _pumpWaitingThread(
       webSocketChannelFactory: (Uri _) => channel = _FakeWebSocketChannel(),
       requestIdGenerator: () => 'req-apv-${++requests}',
       initialApprovalId: initialApprovalId,
+      pushBridge: pushBridge,
     ),
   );
   await tester.pump();
@@ -452,6 +460,22 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Waiting for your Approval'), findsOneWidget);
       expect(find.textContaining('password is not right'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'the open app keeps the Home Screen badge equal to the waiting Approvals',
+    (WidgetTester tester) async {
+      _setViewport(tester, const Size(390, 844));
+      final _CountingPushBridge push = _CountingPushBridge();
+      final _FakeWebSocketChannel channel = await _pumpWaitingThread(
+        tester,
+        pushBridge: push,
+      );
+      expect(push.badges, <int>[1]);
+
+      await _answeredElsewhere(tester, channel);
+      expect(push.badges, <int>[1, 0]);
     },
   );
 
