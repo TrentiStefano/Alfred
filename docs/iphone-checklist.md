@@ -57,10 +57,11 @@ For a destructive call, ask Alfred to delete that note:
 
 ## 4. Badge
 
-- [ ] With Alfred closed, create two Approvals from the PC. The Home Screen icon
-      shows **2** once the second notification arrives.
-- [ ] Open Alfred and answer one. The icon shows **1** while the app is open.
-- [ ] Answer the other. The icon's badge clears.
+One Thread waits for one Approval at a time, so this section uses one.
+
+- [ ] With Alfred closed, create one Approval from the PC. The Home Screen icon
+      shows **1** once the notification arrives.
+- [ ] Open Alfred and answer it. The icon's badge clears.
 
 If no badge appears, check **Settings → Notifications → Alfred → Badges** on
 the iPhone. iOS cannot update the badge silently, so after you answer on the PC

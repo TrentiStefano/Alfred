@@ -186,6 +186,32 @@ describe("WebSocket wire protocol contract", () => {
     );
   });
 
+  it("parses queued Owner messages in snapshots and deltas", () => {
+    expect(parseDaemonMessage(validFixture.daemon.snapshotWithQueued)).toEqual(
+      validFixture.daemon.snapshotWithQueued,
+    );
+    expect(parseDaemonMessage(validFixture.daemon.deltaQueued)).toEqual(
+      createDeltaMessage({
+        threadId: "main",
+        seq: 12,
+        event: {
+          kind: "queued",
+          messages: [
+            { id: "queued-7", requestId: "req-007", text: "Also remind me to call the bank" },
+            { id: "queued-8", requestId: "req-008", text: "And water the plants" },
+          ],
+        },
+      }),
+    );
+    expect(parseDaemonMessage(validFixture.daemon.deltaQueuedEmpty)).toEqual(
+      createDeltaMessage({
+        threadId: "main",
+        seq: 13,
+        event: { kind: "queued", messages: [] },
+      }),
+    );
+  });
+
   it("rejects every invalid client fixture", () => {
     for (const testCase of invalidFixture.client) {
       expect(() => parseClientMessage(testCase.payload), testCase.name).toThrow();
