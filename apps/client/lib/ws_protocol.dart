@@ -897,6 +897,7 @@ sealed class DaemonMessage {
       'delta' => DaemonDeltaMessage.fromJsonObject(map),
       'ack' => DaemonAckMessage.fromJsonObject(map),
       'error' => DaemonErrorMessage.fromJsonObject(map),
+      'rules_changed' => DaemonRulesChangedMessage.fromJsonObject(map),
       _ => throw FormatException('Unknown daemon message type: $type'),
     };
   }
@@ -1108,6 +1109,132 @@ final class DaemonErrorMessage extends DaemonMessage {
         'expectedProtocolVersion': expectedProtocolVersion,
       if (threadId != null) 'threadId': threadId,
       if (requestId != null) 'requestId': requestId,
+    };
+  }
+}
+
+/// A Tool call's consequence, as the daemon names it.
+const Set<String> kRiskLevels = <String>{'read', 'write', 'destructive'};
+
+/// The kinds of Approval rule a change can touch.
+const Set<String> kRuleKinds = <String>{'risk_level', 'owner_explicit'};
+
+/// One entry of the daemon's append-only Approval rule-change history.
+class RuleChange {
+  const RuleChange({
+    required this.id,
+    required this.at,
+    required this.actor,
+    required this.tool,
+    required this.kind,
+    required this.profile,
+    required this.from,
+    required this.to,
+  });
+
+  final int id;
+  final String at;
+
+  /// The username of the Profile who made the change, or null when Alfred made it.
+  final String? actor;
+  final String tool;
+  final String kind;
+
+  /// The username of the Profile the rule applies to, or null for the whole household.
+  final String? profile;
+
+  /// A Risk level, a switch, or null for the default.
+  final Object? from;
+  final Object? to;
+
+  static RuleChange fromJsonObject(Object? decoded) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{
+        'id',
+        'at',
+        'actor',
+        'tool',
+        'kind',
+        'profile',
+        'from',
+        'to',
+      },
+      context: 'change',
+    );
+    for (final String key in <String>['actor', 'profile', 'from', 'to']) {
+      if (!map.containsKey(key)) {
+        throw FormatException('change.$key is required.');
+      }
+    }
+    final String kind = _expectNonEmptyString(map['kind'], 'change.kind');
+    if (!kRuleKinds.contains(kind)) {
+      throw FormatException('change.kind is not a rule kind: $kind');
+    }
+    return RuleChange(
+      id: _expectPositiveInt(map['id'], 'change.id'),
+      at: _expectTimestamp(map['at'], 'change.at'),
+      actor: _expectOptionalNonEmptyString(map['actor'], 'change.actor'),
+      tool: _expectNonEmptyString(map['tool'], 'change.tool'),
+      kind: kind,
+      profile: _expectOptionalNonEmptyString(map['profile'], 'change.profile'),
+      from: _expectRuleValue(map['from'], 'change.from'),
+      to: _expectRuleValue(map['to'], 'change.to'),
+    );
+  }
+
+  Map<String, Object?> toJson() {
+    return <String, Object?>{
+      'id': id,
+      'at': at,
+      'actor': actor,
+      'tool': tool,
+      'kind': kind,
+      'profile': profile,
+      'from': from,
+      'to': to,
+    };
+  }
+}
+
+Object? _expectRuleValue(Object? value, String field) {
+  if (value == null || value is bool) return value;
+  if (value is String && kRiskLevels.contains(value)) return value;
+  throw FormatException('$field must be a Risk level, a boolean or null.');
+}
+
+/// An Approval rule changed; the client reads the rules again.
+final class DaemonRulesChangedMessage extends DaemonMessage {
+  const DaemonRulesChangedMessage({
+    required this.protocolVersion,
+    required this.change,
+  });
+
+  final int protocolVersion;
+  final RuleChange change;
+
+  static DaemonRulesChangedMessage fromJsonObject(Object? decoded) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{'type', 'protocolVersion', 'change'},
+      context: 'rules_changed',
+    );
+    _expectLiteral(map['type'], 'rules_changed', 'rules_changed.type');
+    return DaemonRulesChangedMessage(
+      protocolVersion: _expectPositiveInt(
+        map['protocolVersion'],
+        'rules_changed.protocolVersion',
+      ),
+      change: RuleChange.fromJsonObject(map['change']),
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() {
+    return <String, Object?>{
+      'type': 'rules_changed',
+      'protocolVersion': protocolVersion,
+      'change': change.toJson(),
     };
   }
 }

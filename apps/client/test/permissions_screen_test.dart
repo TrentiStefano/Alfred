@@ -1,0 +1,391 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:alfred_client/app.dart';
+import 'package:alfred_client/profile_client.dart';
+import 'package:alfred_client/ws_protocol.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:stream_channel/stream_channel.dart';
+import 'package:web_socket_channel/web_socket_channel.dart';
+
+/// The daemon's end of one WebSocket: it reads what the app sends and pushes
+/// daemon messages.
+class _FakeDaemonSocket extends StreamChannelMixin<Object?>
+    implements WebSocketChannel {
+  _FakeDaemonSocket()
+    : _controller = StreamChannelController<Object?>(sync: true);
+
+  final StreamChannelController<Object?> _controller;
+
+  void send(DaemonMessage message) {
+    _controller.local.sink.add(jsonEncode(message.toJson()));
+  }
+
+  @override
+  Stream<Object?> get stream => _controller.foreign.stream;
+
+  @override
+  WebSocketSink get sink => _Sink(_controller.foreign.sink);
+
+  @override
+  Future<void> get ready => Future<void>.value();
+
+  @override
+  String? get protocol => null;
+
+  @override
+  int? get closeCode => null;
+
+  @override
+  String? get closeReason => null;
+}
+
+class _Sink implements WebSocketSink {
+  _Sink(this._inner);
+
+  final StreamSink<Object?> _inner;
+
+  @override
+  void add(Object? data) => _inner.add(data);
+
+  @override
+  void addError(Object error, [StackTrace? stackTrace]) =>
+      _inner.addError(error, stackTrace);
+
+  @override
+  Future<void> addStream(Stream<Object?> stream) => _inner.addStream(stream);
+
+  @override
+  Future<void> close([int? closeCode, String? closeReason]) => _inner.close();
+
+  @override
+  Future<void> get done => _inner.done;
+}
+
+class _MemorySessionStorage implements ProfileSessionStorage {
+  _MemorySessionStorage(this.token);
+
+  String? token;
+
+  @override
+  Future<String?> read(String key) async => token;
+
+  @override
+  Future<void> write(String key, String? token) async {
+    this.token = token;
+  }
+}
+
+/// A fake daemon's Approval rules, served over `/auth/permissions`.
+class _FakeRules {
+  _FakeRules({required this.owner});
+
+  final bool owner;
+  final List<Map<String, Object?>> changes = <Map<String, Object?>>[];
+  String? saveNoteBaseline;
+  bool saveNoteOwnerExplicit = false;
+
+  Map<String, Object?> get _saveNote => <String, Object?>{
+    'tool': 'alfred_save_note',
+    'label': 'Save a note',
+    'available': true,
+    'builtInRisk': 'write',
+    'source': <String, Object?>{'kind': 'module', 'name': 'Notes demo'},
+    'baseline': saveNoteBaseline,
+    'ownerExplicit': saveNoteOwnerExplicit,
+    'effectiveRisk': saveNoteBaseline ?? 'write',
+  };
+
+  Map<String, Object?> get _search => <String, Object?>{
+    'tool': 'searxng_web_search',
+    'label': 'Search the web',
+    'available': true,
+    'builtInRisk': 'read',
+    'source': <String, Object?>{'kind': 'connector', 'name': 'SearXNG'},
+    'baseline': null,
+    'ownerExplicit': false,
+    'effectiveRisk': 'read',
+  };
+
+  static const Map<String, Object?> _retired = <String, Object?>{
+    'tool': 'example_retired_tool',
+    'label': 'example_retired_tool',
+    'available': false,
+    'baseline': null,
+    'ownerExplicit': true,
+    'effectiveRisk': 'destructive',
+  };
+
+  http.Response handle(http.Request request) {
+    switch (request.url.path) {
+      case '/auth/session':
+        return http.Response(
+          jsonEncode(<String, Object?>{
+            'username': owner ? 'fixture-owner' : 'example-member',
+            'owner': owner,
+            'passwordChangeRequired': false,
+          }),
+          200,
+        );
+      case '/auth/permissions':
+        return http.Response(
+          jsonEncode(<String, Object?>{
+            'tools': <Object?>[_saveNote, _search, _retired],
+          }),
+          200,
+        );
+      case '/auth/permissions/rules':
+        final Map<String, Object?> change =
+            jsonDecode(request.body) as Map<String, Object?>;
+        changes.add(change);
+        if (!owner) {
+          return http.Response('{"error":"rule_owner_only"}', 403);
+        }
+        if (change['kind'] == 'risk_level') {
+          saveNoteBaseline = change['risk'] as String?;
+        } else {
+          saveNoteOwnerExplicit = change['required']! as bool;
+        }
+        return http.Response(
+          jsonEncode(<String, Object?>{'tool': _saveNote}),
+          200,
+        );
+      case '/auth/agents/main/appearance':
+        return http.Response('null', 200);
+      case '/auth/shopping-list/drafts':
+        return http.Response('{"surfaces":[]}', 200);
+      default:
+        return http.Response('{}', 200);
+    }
+  }
+}
+
+const Map<String, Size> _viewports = <String, Size>{
+  'desktop': Size(1280, 800),
+  'iPhone': Size(390, 844),
+};
+
+/// Pumps Alfred signed in to [rules]' daemon, connected, on the Thread.
+Future<_FakeDaemonSocket> _pumpSignedIn(
+  WidgetTester tester,
+  _FakeRules rules,
+  Size viewport,
+) async {
+  tester.view.physicalSize = viewport;
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  final _FakeDaemonSocket socket = _FakeDaemonSocket();
+  await tester.pumpWidget(
+    AlfredApp(
+      daemonBaseUri: Uri.parse('https://alfred.example'),
+      profileStorage: _MemorySessionStorage('session-token'),
+      httpClient: MockClient((http.Request request) async {
+        return rules.handle(request);
+      }),
+      webSocketChannelFactory: (Uri _) => socket,
+    ),
+  );
+  await tester.pump();
+  socket.send(
+    const DaemonSnapshotMessage(
+      protocolVersion: 1,
+      seq: 0,
+      thread: ThreadSnapshot(
+        id: kDefaultMainThreadId,
+        agentName: kDefaultMainAgentName,
+        status: ThreadStatus.idle,
+        messages: <ThreadMessage>[],
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return socket;
+}
+
+/// Opens Settings the way each layout offers it, then the Permissions page.
+Future<void> _openPermissions(WidgetTester tester, String layout) async {
+  if (layout == 'desktop') {
+    await tester.tap(find.text('Settings'));
+  } else {
+    await tester.tap(find.byTooltip('Daemon health'));
+  }
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('Permissions'));
+  await tester.pumpAndSettle();
+}
+
+/// Scrolls the Permissions page until [label] is on screen.
+Future<void> _scrollTo(WidgetTester tester, String label) async {
+  await tester.scrollUntilVisible(
+    find.text(label),
+    200,
+    scrollable: find.byType(Scrollable).last,
+  );
+  await tester.pumpAndSettle();
+}
+
+Finder _toolCard(String label) =>
+    find.ancestor(of: find.text(label), matching: find.byType(Card));
+
+void main() {
+  for (final MapEntry<String, Size> viewport in _viewports.entries) {
+    testWidgets(
+      'the Owner sees every Tool by source and changes its rules on ${viewport.key}',
+      (WidgetTester tester) async {
+        final _FakeRules rules = _FakeRules(owner: true);
+        await _pumpSignedIn(tester, rules, viewport.value);
+        await _openPermissions(tester, viewport.key);
+
+        expect(find.text('Notes demo'), findsOneWidget);
+        expect(find.text('SearXNG'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: _toolCard('Save a note'),
+            matching: find.text('Built-in Risk level: write'),
+          ),
+          findsOneWidget,
+        );
+        await tester.tap(
+          find.descendant(
+            of: _toolCard('Save a note'),
+            matching: find.byType(DropdownButton<String>),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('read').last);
+        await tester.pumpAndSettle();
+        expect(rules.changes.last, <String, Object?>{
+          'kind': 'risk_level',
+          'tool': 'alfred_save_note',
+          'risk': 'read',
+        });
+        expect(
+          find.descendant(
+            of: _toolCard('Save a note'),
+            matching: find.text('Applies now: read'),
+          ),
+          findsOneWidget,
+        );
+
+        await tester.tap(
+          find.descendant(
+            of: _toolCard('Save a note'),
+            matching: find.byType(Switch),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(rules.changes.last, <String, Object?>{
+          'kind': 'owner_explicit',
+          'tool': 'alfred_save_note',
+          'required': true,
+        });
+
+        await tester.tap(find.text('Reset to built-in'));
+        await tester.pumpAndSettle();
+        expect(rules.changes.last, <String, Object?>{
+          'kind': 'risk_level',
+          'tool': 'alfred_save_note',
+          'risk': null,
+        });
+
+        await _scrollTo(tester, 'example_retired_tool');
+        expect(
+          find.descendant(
+            of: _toolCard('example_retired_tool'),
+            matching: find.text('Not available'),
+          ),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets('a Profile sees the rules read-only on ${viewport.key}', (
+      WidgetTester tester,
+    ) async {
+      final _FakeRules rules = _FakeRules(owner: false);
+      await _pumpSignedIn(tester, rules, viewport.value);
+      await _openPermissions(tester, viewport.key);
+
+      expect(find.text('Only the Owner can change these rules.'), findsOne);
+      expect(
+        find.descendant(
+          of: _toolCard('Save a note'),
+          matching: find.text('Applies to your calls: write'),
+        ),
+        findsOneWidget,
+      );
+      final Switch ownerExplicit = tester.widget<Switch>(
+        find.descendant(
+          of: _toolCard('Save a note'),
+          matching: find.byType(Switch),
+        ),
+      );
+      expect(ownerExplicit.onChanged, isNull);
+      final DropdownButton<String> level = tester
+          .widget<DropdownButton<String>>(
+            find.descendant(
+              of: _toolCard('Save a note'),
+              matching: find.byType(DropdownButton<String>),
+            ),
+          );
+      expect(level.onChanged, isNull);
+      expect(find.text('Reset to built-in'), findsNothing);
+      await _scrollTo(tester, 'example_retired_tool');
+      expect(
+        find.descendant(
+          of: _toolCard('example_retired_tool'),
+          matching: find.text('Not available'),
+        ),
+        findsOneWidget,
+      );
+    });
+  }
+
+  testWidgets('the page shows a rule another device changed, live', (
+    WidgetTester tester,
+  ) async {
+    final _FakeRules rules = _FakeRules(owner: false);
+    final _FakeDaemonSocket socket = await _pumpSignedIn(
+      tester,
+      rules,
+      _viewports['iPhone']!,
+    );
+    await _openPermissions(tester, 'iPhone');
+    expect(
+      find.descendant(
+        of: _toolCard('Save a note'),
+        matching: find.text('Applies to your calls: write'),
+      ),
+      findsOneWidget,
+    );
+
+    rules.saveNoteBaseline = 'destructive';
+    socket.send(
+      const DaemonRulesChangedMessage(
+        protocolVersion: 1,
+        change: RuleChange(
+          id: 1,
+          at: '2026-12-08T09:00:00.000Z',
+          actor: 'fixture-owner',
+          tool: 'alfred_save_note',
+          kind: 'risk_level',
+          profile: null,
+          from: null,
+          to: 'destructive',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.descendant(
+        of: _toolCard('Save a note'),
+        matching: find.text('Applies to your calls: destructive'),
+      ),
+      findsOneWidget,
+    );
+  });
+}

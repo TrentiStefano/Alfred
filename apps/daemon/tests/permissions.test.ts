@@ -1,0 +1,533 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { WebSocket } from "ws";
+import {
+  createModels,
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxToolCall,
+  type Context as AiContext,
+} from "@earendil-works/pi-ai";
+import {
+  DEFAULT_MAIN_THREAD_ID,
+  PermissionsSchema,
+  ProfileSessionSchema,
+  RuleHistorySchema,
+  createHelloMessage,
+  createSubmitMessage,
+  parseDaemonMessage,
+  type Approval,
+  type DaemonMessage,
+} from "@alfred/protocol";
+import {
+  createPiDurableAgentRuntime,
+  openProfileRuntimes,
+  startDaemonServer,
+  type DaemonServer,
+  type ProfileStore,
+} from "../index.ts";
+
+const OWNER_PASSWORD = "example-permissions-owner-password";
+
+interface Client {
+  next(match: (message: DaemonMessage) => boolean): Promise<DaemonMessage>;
+  send(payload: unknown): void;
+  close(): void;
+}
+
+async function connect(port: number, token: string): Promise<Client> {
+  const ws = new WebSocket(`ws://127.0.0.1:${String(port)}/ws`);
+  const inbox: DaemonMessage[] = [];
+  const waiters: {
+    match: (message: DaemonMessage) => boolean;
+    resolve: (m: DaemonMessage) => void;
+  }[] = [];
+  ws.on("message", (data: Buffer) => {
+    const message = parseDaemonMessage(JSON.parse(data.toString("utf8")));
+    const index = waiters.findIndex((waiter) => waiter.match(message));
+    if (index >= 0) {
+      const [waiter] = waiters.splice(index, 1);
+      waiter?.resolve(message);
+    } else {
+      inbox.push(message);
+    }
+  });
+  await new Promise<void>((resolve, reject) => {
+    ws.once("open", () => {
+      resolve();
+    });
+    ws.once("error", reject);
+  });
+  ws.send(JSON.stringify({ ...createHelloMessage(), sessionToken: token }));
+  return {
+    next(match) {
+      const index = inbox.findIndex(match);
+      if (index >= 0) return Promise.resolve(inbox.splice(index, 1)[0] as DaemonMessage);
+      return new Promise((resolve) => waiters.push({ match, resolve }));
+    },
+    send(payload) {
+      ws.send(JSON.stringify(payload));
+    },
+    close() {
+      ws.close();
+    },
+  };
+}
+
+const isSnapshot = (m: DaemonMessage) => m.type === "snapshot";
+const approvalWithStatus =
+  (status: Approval["status"]) =>
+  (m: DaemonMessage): boolean =>
+    m.type === "delta" && m.event.kind === "approval" && m.event.approval.status === status;
+
+function approvalOf(message: DaemonMessage): Approval {
+  if (message.type !== "delta" || message.event.kind !== "approval") {
+    throw new Error(`expected an approval delta, got ${message.type}`);
+  }
+  return message.event.approval;
+}
+
+function toolResultText(context: AiContext, callId: string): string {
+  const result = context.messages.find(
+    (message) => message.role === "toolResult" && message.toolCallId === callId,
+  );
+  if (result?.role !== "toolResult") return "";
+  return result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+}
+
+describe("Approval rules on the Permissions page", () => {
+  const dirs: string[] = [];
+  const clients: Client[] = [];
+  let server: DaemonServer | undefined;
+  const serverPort = () => server?.port ?? 0;
+
+  afterEach(async () => {
+    for (const client of clients.splice(0)) client.close();
+    await server?.close();
+    server = undefined;
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  /**
+   * Start a daemon whose model saves a note on every Profile's first turn, then reports what the
+   * Tool did. `toolResults` receives each report.
+   */
+  async function startDaemon(
+    options: { beforeStart?: (store: ProfileStore) => void; calls?: number } = {},
+  ) {
+    const dir = mkdtempSync(join(tmpdir(), "alfred-permissions-"));
+    dirs.push(dir);
+    const toolResults: string[] = [];
+    const told: ((text: string) => void)[] = [];
+    const faux = fauxProvider({ tokensPerSecond: 10_000 });
+    const responses = [];
+    for (let index = 0; index < (options.calls ?? 1); index += 1) {
+      const callId = `note-${String(index)}`;
+      responses.push(
+        fauxAssistantMessage(
+          fauxToolCall(
+            "alfred_save_note",
+            { text: `Note ${String(index)}` },
+            {
+              id: callId,
+            },
+          ),
+          { stopReason: "toolUse" },
+        ),
+        (context: AiContext) => {
+          const text = toolResultText(context, callId);
+          toolResults.push(text);
+          for (const resolve of told.splice(0)) resolve(text);
+          return fauxAssistantMessage(`Result: ${text}`);
+        },
+      );
+    }
+    faux.setResponses(responses);
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const profiles = openProfileRuntimes(dir, (sqlitePath, _owner, profileId, store) =>
+      createPiDurableAgentRuntime({
+        sqlitePath,
+        models,
+        model: { provider: faux.provider.id, modelId: faux.getModel().id },
+        retry: { enabled: false },
+        shoppingLists: { store, profileId },
+        approvals: { store: store.approvals, notes: store.demoNotes, profileId },
+      }),
+    );
+    await profiles.store.bootstrap("owner", OWNER_PASSWORD);
+    options.beforeStart?.(profiles.store);
+    server = await startDaemonServer({ host: "127.0.0.1", port: 0, profiles });
+    const origin = `http://127.0.0.1:${String(server.port)}`;
+    const port = server.port;
+    const ownerSession = ProfileSessionSchema.parse(
+      await (
+        await fetch(`${origin}/auth/sign-in`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ username: "owner", password: OWNER_PASSWORD }),
+        })
+      ).json(),
+    );
+
+    async function request(path: string, token: string, body?: unknown) {
+      const response = await fetch(`${origin}${path}`, {
+        method: body === undefined ? "GET" : "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          ...(body === undefined ? {} : { "content-type": "application/json" }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      return { status: response.status, body: await response.json() };
+    }
+
+    return {
+      store: profiles.store,
+      ownerToken: ownerSession.token,
+      request,
+      toolResults,
+      /** The next thing an Agent is told about its call. */
+      nextToolResult: () =>
+        new Promise<string>((resolve) => {
+          told.push(resolve);
+        }),
+      async device(token: string) {
+        const client = await connect(port, token);
+        clients.push(client);
+        await client.next(isSnapshot);
+        return client;
+      },
+      async addMember() {
+        const username = "example-member";
+        await profiles.store.create(ownerSession.token, username, "a-temporary-member-password");
+        const temporary = ProfileSessionSchema.parse(
+          await (
+            await fetch(`${origin}/auth/sign-in`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ username, password: "a-temporary-member-password" }),
+            })
+          ).json(),
+        );
+        const session = ProfileSessionSchema.parse(
+          await (
+            await fetch(`${origin}/auth/password`, {
+              method: "POST",
+              headers: {
+                authorization: `Bearer ${temporary.token}`,
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({ password: "example-member-password" }),
+            })
+          ).json(),
+        );
+        return { username, token: session.token };
+      },
+    };
+  }
+
+  function saveNote(client: Client, requestId: string): void {
+    client.send(
+      createSubmitMessage({
+        threadId: DEFAULT_MAIN_THREAD_ID,
+        requestId,
+        text: "Save a note",
+      }),
+    );
+  }
+
+  it("lists every Tool Alfred knows with its label, built-in Risk level and source", async () => {
+    const daemon = await startDaemon();
+
+    const response = await daemon.request("/auth/permissions", daemon.ownerToken);
+
+    expect(response.status).toBe(200);
+    const { tools } = PermissionsSchema.parse(response.body);
+    expect(tools.find((tool) => tool.tool === "alfred_save_note")).toEqual({
+      tool: "alfred_save_note",
+      label: "Save a note",
+      available: true,
+      builtInRisk: "write",
+      source: { kind: "module", name: "Notes demo" },
+      baseline: null,
+      ownerExplicit: false,
+      effectiveRisk: "write",
+    });
+    expect(tools.find((tool) => tool.tool === "searxng_web_search")).toMatchObject({
+      builtInRisk: "read",
+      source: { kind: "connector", name: "SearXNG" },
+    });
+    expect(tools.map((tool) => tool.tool)).toEqual(
+      expect.arrayContaining([
+        "alfred_delete_note",
+        "shopping_list_find",
+        "shopping_list_add_batch",
+        "shopping_list_propose_batch",
+        "shopping_list_suggest_pin",
+      ]),
+    );
+  });
+
+  it("refuses a Profile's rule change and shows the page to it read-only", async () => {
+    const daemon = await startDaemon();
+    const member = await daemon.addMember();
+
+    const refused = await daemon.request("/auth/permissions/rules", member.token, {
+      kind: "owner_explicit",
+      tool: "alfred_save_note",
+      required: true,
+    });
+    expect(refused).toEqual({ status: 403, body: { error: "rule_owner_only" } });
+    const lowered = await daemon.request("/auth/permissions/rules", member.token, {
+      kind: "risk_level",
+      tool: "alfred_save_note",
+      risk: "read",
+    });
+    expect(lowered).toEqual({ status: 403, body: { error: "rule_owner_only" } });
+
+    const page = PermissionsSchema.parse(
+      (await daemon.request("/auth/permissions", member.token)).body,
+    );
+    expect(page.tools.find((tool) => tool.tool === "alfred_save_note")).toMatchObject({
+      baseline: null,
+      ownerExplicit: false,
+    });
+    expect(await daemon.request("/auth/permissions", "")).toEqual({
+      status: 401,
+      body: { error: "unauthorized" },
+    });
+  });
+
+  it("refuses a change to a Tool Alfred doesn't know, or one that isn't valid", async () => {
+    const daemon = await startDaemon();
+
+    expect(
+      await daemon.request("/auth/permissions/rules", daemon.ownerToken, {
+        kind: "owner_explicit",
+        tool: "example_unknown_tool",
+        required: true,
+      }),
+    ).toEqual({ status: 404, body: { error: "rule_unknown_tool" } });
+    expect(
+      await daemon.request("/auth/permissions/rules", daemon.ownerToken, {
+        kind: "risk_level",
+        tool: "alfred_save_note",
+        risk: "harmless",
+      }),
+    ).toEqual({ status: 400, body: { error: "invalid_rule_change" } });
+  });
+
+  it("routes a Profile's next save by the Owner's rules", async () => {
+    const daemon = await startDaemon({ calls: 2 });
+    const owner = await daemon.device(daemon.ownerToken);
+    const member = await daemon.addMember();
+    const memberDevice = await daemon.device(member.token);
+
+    const explicit = await daemon.request("/auth/permissions/rules", daemon.ownerToken, {
+      kind: "owner_explicit",
+      tool: "alfred_save_note",
+      required: true,
+    });
+    expect(explicit.status).toBe(200);
+    expect(explicit.body).toMatchObject({
+      tool: { tool: "alfred_save_note", ownerExplicit: true },
+    });
+
+    saveNote(memberDevice, "req-asks-owner");
+    const asked = approvalOf(await owner.next(approvalWithStatus("pending")));
+    expect(asked).toMatchObject({ tool: "alfred_save_note", requestedBy: member.username });
+    owner.send({
+      type: "approval_decision",
+      requestId: "req-owner-approves",
+      approvalId: asked.id,
+      decision: "approve",
+      digest: asked.digest,
+    });
+    expect(await daemon.nextToolResult()).toBe("Saved the note: Note 0");
+
+    await daemon.request("/auth/permissions/rules", daemon.ownerToken, {
+      kind: "owner_explicit",
+      tool: "alfred_save_note",
+      required: false,
+    });
+    const lowered = await daemon.request("/auth/permissions/rules", daemon.ownerToken, {
+      kind: "risk_level",
+      tool: "alfred_save_note",
+      risk: "read",
+    });
+    expect(lowered.body).toMatchObject({ tool: { baseline: "read", effectiveRisk: "read" } });
+
+    saveNote(memberDevice, "req-runs-unasked");
+    expect(await daemon.nextToolResult()).toBe("Saved the note: Note 1");
+  });
+
+  it("records every change in the history with its old and new value", async () => {
+    const daemon = await startDaemon();
+    const change = (body: unknown) =>
+      daemon.request("/auth/permissions/rules", daemon.ownerToken, body);
+
+    await change({ kind: "risk_level", tool: "alfred_save_note", risk: "destructive" });
+    await change({ kind: "risk_level", tool: "alfred_save_note", risk: "read" });
+    await change({ kind: "risk_level", tool: "alfred_save_note", risk: null });
+    await change({ kind: "owner_explicit", tool: "alfred_delete_note", required: true });
+    await change({ kind: "owner_explicit", tool: "alfred_delete_note", required: true });
+
+    const history = RuleHistorySchema.parse(
+      (await daemon.request("/auth/permissions/history", daemon.ownerToken)).body,
+    );
+    expect(
+      history.changes.map(({ actor, tool, kind, profile, from, to }) => ({
+        actor,
+        tool,
+        kind,
+        profile,
+        from,
+        to,
+      })),
+    ).toEqual([
+      {
+        actor: "owner",
+        tool: "alfred_save_note",
+        kind: "risk_level",
+        profile: null,
+        from: null,
+        to: "destructive",
+      },
+      {
+        actor: "owner",
+        tool: "alfred_save_note",
+        kind: "risk_level",
+        profile: null,
+        from: "destructive",
+        to: "read",
+      },
+      {
+        actor: "owner",
+        tool: "alfred_save_note",
+        kind: "risk_level",
+        profile: null,
+        from: "read",
+        to: null,
+      },
+      {
+        actor: "owner",
+        tool: "alfred_delete_note",
+        kind: "owner_explicit",
+        profile: null,
+        from: false,
+        to: true,
+      },
+    ]);
+    expect(history.changes.every((entry) => !Number.isNaN(Date.parse(entry.at)))).toBe(true);
+  });
+  it("keeps the rules of a Tool that is no longer registered and shows it as not available", async () => {
+    const daemon = await startDaemon({
+      beforeStart: (store) => {
+        // A rule saved while Alfred still registered the Tool.
+        store.approvals.setOwnerExplicit("example_retired_tool", true);
+      },
+    });
+
+    const { tools } = PermissionsSchema.parse(
+      (await daemon.request("/auth/permissions", daemon.ownerToken)).body,
+    );
+    expect(tools.find((tool) => tool.tool === "example_retired_tool")).toEqual({
+      tool: "example_retired_tool",
+      label: "example_retired_tool",
+      available: false,
+      baseline: null,
+      ownerExplicit: true,
+      effectiveRisk: "destructive",
+    });
+    const reset = await daemon.request("/auth/permissions/rules", daemon.ownerToken, {
+      kind: "owner_explicit",
+      tool: "example_retired_tool",
+      required: false,
+    });
+    expect(reset).toMatchObject({ status: 200, body: { tool: { ownerExplicit: false } } });
+  });
+
+  it("leaves a waiting Approval waiting when a rule is loosened", async () => {
+    const daemon = await startDaemon();
+    const owner = await daemon.device(daemon.ownerToken);
+    saveNote(owner, "req-waits");
+    const waiting = approvalOf(await owner.next(approvalWithStatus("pending")));
+
+    await daemon.request("/auth/permissions/rules", daemon.ownerToken, {
+      kind: "risk_level",
+      tool: "alfred_save_note",
+      risk: "read",
+    });
+
+    const other = await connect(serverPort(), daemon.ownerToken);
+    clients.push(other);
+    const snapshot = await other.next(isSnapshot);
+    expect(snapshot.type === "snapshot" ? snapshot.thread.approvals : undefined).toEqual([
+      expect.objectContaining({ id: waiting.id, status: "pending" }),
+    ]);
+    expect(daemon.toolResults).toEqual([]);
+
+    owner.send({
+      type: "approval_decision",
+      requestId: "req-approve-after-loosening",
+      approvalId: waiting.id,
+      decision: "approve",
+      digest: waiting.digest,
+    });
+    expect(await daemon.nextToolResult()).toBe("Saved the note: Note 0");
+  });
+
+  it("blocks an approved call whose rules became stricter before it ran", async () => {
+    const daemon = await startDaemon();
+    const owner = await daemon.device(daemon.ownerToken);
+    saveNote(owner, "req-tightened");
+    const waiting = approvalOf(await owner.next(approvalWithStatus("pending")));
+
+    await daemon.request("/auth/permissions/rules", daemon.ownerToken, {
+      kind: "risk_level",
+      tool: "alfred_save_note",
+      risk: "destructive",
+    });
+    owner.send({
+      type: "approval_decision",
+      requestId: "req-approve-after-tightening",
+      approvalId: waiting.id,
+      decision: "approve",
+      digest: waiting.digest,
+    });
+
+    expect(await daemon.nextToolResult()).toContain("rules for this call changed");
+    expect(daemon.store.demoNotes.list("owner")).toEqual([]);
+  });
+
+  it("sends each rule change live to every open client", async () => {
+    const daemon = await startDaemon();
+    const ownerLaptop = await daemon.device(daemon.ownerToken);
+    const member = await daemon.addMember();
+    const memberPhone = await daemon.device(member.token);
+    const rulesChanged = (m: DaemonMessage) => m.type === "rules_changed";
+
+    await daemon.request("/auth/permissions/rules", daemon.ownerToken, {
+      kind: "owner_explicit",
+      tool: "alfred_save_note",
+      required: true,
+    });
+
+    const expected = {
+      type: "rules_changed",
+      change: {
+        actor: "owner",
+        tool: "alfred_save_note",
+        kind: "owner_explicit",
+        profile: null,
+        from: false,
+        to: true,
+      },
+    };
+    expect(await ownerLaptop.next(rulesChanged)).toMatchObject(expected);
+    expect(await memberPhone.next(rulesChanged)).toMatchObject(expected);
+  });
+});

@@ -370,6 +370,58 @@
           ]
         }
       }
+    },
+    {
+      "name": "rules_changed_unknown_kind",
+      "payload": {
+        "type": "rules_changed",
+        "protocolVersion": 1,
+        "change": {
+          "id": 9,
+          "at": "2026-12-01T09:30:00.000Z",
+          "actor": "fixture-owner",
+          "tool": "alfred_save_note",
+          "kind": "agent_limit",
+          "profile": null,
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "name": "rules_changed_invalid_risk",
+      "payload": {
+        "type": "rules_changed",
+        "protocolVersion": 1,
+        "change": {
+          "id": 10,
+          "at": "2026-12-01T09:30:00.000Z",
+          "actor": "fixture-owner",
+          "tool": "alfred_save_note",
+          "kind": "risk_level",
+          "profile": null,
+          "from": null,
+          "to": "harmless"
+        }
+      }
+    },
+    {
+      "name": "rules_changed_extra_key",
+      "payload": {
+        "type": "rules_changed",
+        "protocolVersion": 1,
+        "change": {
+          "id": 11,
+          "at": "2026-12-01T09:30:00.000Z",
+          "actor": "fixture-owner",
+          "tool": "alfred_save_note",
+          "kind": "risk_level",
+          "profile": null,
+          "from": null,
+          "to": "read",
+          "agent": "Alfred"
+        }
+      }
     }
   ]
 }

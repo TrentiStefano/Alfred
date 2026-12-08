@@ -12,6 +12,7 @@ import 'desktop_menu_bar.dart';
 import 'desktop_shell.dart';
 import 'health_screen.dart';
 import 'notifications.dart';
+import 'permissions_screen.dart';
 import 'push_bridge.dart';
 import 'profile_client.dart';
 import 'shopping_list_screen.dart';
@@ -32,6 +33,7 @@ class ThreadScreen extends StatefulWidget {
     this.saveAgentAppearance,
     this.toggleTheme,
     this.sessionToken,
+    this.owner = false,
     this.onSessionExpired,
     this.onProfile,
     this.initialApprovalId,
@@ -47,6 +49,9 @@ class ThreadScreen extends StatefulWidget {
   final SaveAgentAppearance? saveAgentAppearance;
   final VoidCallback? toggleTheme;
   final String? sessionToken;
+
+  /// Whether the signed-in Profile is the Owner, who may change household rules.
+  final bool owner;
   final VoidCallback? onSessionExpired;
   final VoidCallback? onProfile;
 
@@ -74,6 +79,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
   bool _showDetails = false;
   bool _showShoppingList = false;
   bool _shoppingListPinned = false;
+  bool _showPermissions = false;
   // A notification's deep link opens the Approvals inbox on that Approval.
   late bool _showApprovals = widget.initialApprovalId != null;
   late String? _approvalsFocus = widget.initialApprovalId;
@@ -249,6 +255,12 @@ class _ThreadScreenState extends State<ThreadScreen> {
             httpClient: widget.httpClient,
             toggleTheme: widget.toggleTheme,
             notifications: _notifications,
+            onPermissions: _profiles == null
+                ? null
+                : () {
+                    Navigator.of(context).pop();
+                    setState(() => _showPermissions = true);
+                  },
           ),
         ),
       ),
@@ -457,8 +469,23 @@ class _ThreadScreenState extends State<ThreadScreen> {
                 onShowAll: () => setState(() => _approvalsFocus = null),
               )
             : null;
+        final ProfileClient? profiles = _profiles;
+        final Widget? permissionsPage =
+            _showPermissions && token != null && profiles != null
+            ? PermissionsScreen(
+                key: ValueKey<String>('permissions-$token'),
+                client: _client,
+                profiles: profiles,
+                token: token,
+                owner: widget.owner,
+                onBack: () => setState(() => _showPermissions = false),
+              )
+            : null;
         if (!wide && menuPlatform == null) {
-          return approvalsPage ?? shoppingListPage ?? threadView;
+          return approvalsPage ??
+              permissionsPage ??
+              shoppingListPage ??
+              threadView;
         }
         final Widget mainView = approvalsPage ?? shoppingListPage ?? threadView;
         return DesktopShell(
@@ -476,13 +503,19 @@ class _ThreadScreenState extends State<ThreadScreen> {
           shoppingListPinned:
               widget.sessionToken != null && _shoppingListPinned,
           thread: mainView,
-          settings: HealthCheckScreen(
-            daemonBaseUri: widget.daemonBaseUri,
-            notifications: _notifications,
-            httpClient: widget.httpClient,
-            title: 'Settings',
-            toggleTheme: widget.toggleTheme,
-          ),
+          // Permissions opens from Settings and stays there, on the desktop.
+          settings:
+              permissionsPage ??
+              HealthCheckScreen(
+                daemonBaseUri: widget.daemonBaseUri,
+                notifications: _notifications,
+                httpClient: widget.httpClient,
+                title: 'Settings',
+                toggleTheme: widget.toggleTheme,
+                onPermissions: _profiles == null
+                    ? null
+                    : () => setState(() => _showPermissions = true),
+              ),
         );
       },
     );

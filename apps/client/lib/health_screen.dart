@@ -23,6 +23,7 @@ class HealthCheckScreen extends StatefulWidget {
     this.toggleTheme,
     this.installState,
     this.notifications,
+    this.onPermissions,
   });
 
   final Uri daemonBaseUri;
@@ -35,6 +36,9 @@ class HealthCheckScreen extends StatefulWidget {
 
   /// This device's notifications, for a signed-in session.
   final NotificationsController? notifications;
+
+  /// Opens the Permissions page, for a signed-in session.
+  final VoidCallback? onPermissions;
 
   @override
   State<HealthCheckScreen> createState() => _HealthCheckScreenState();
@@ -140,6 +144,20 @@ class _HealthCheckScreenState extends State<HealthCheckScreen> {
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
                 _buildBody(),
+                if (widget.onPermissions != null) ...<Widget>[
+                  const SizedBox(height: 32),
+                  Card(
+                    child: ListTile(
+                      leading: const Icon(PhosphorIconsLight.shieldCheck),
+                      title: const Text('Permissions'),
+                      subtitle: const Text(
+                        'Which Tool calls ask for an Approval, and whom.',
+                      ),
+                      trailing: const Icon(PhosphorIconsLight.caretRight),
+                      onTap: widget.onPermissions,
+                    ),
+                  ),
+                ],
                 if (_installState == WebInstallState.iosBrowserTab) ...<Widget>[
                   const SizedBox(height: 32),
                   const _AddToHomeScreenSteps(),

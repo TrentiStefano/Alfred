@@ -59,8 +59,64 @@ class ProfileSession {
 }
 
 class ProfileRequestFailure implements Exception {
-  const ProfileRequestFailure(this.status);
+  const ProfileRequestFailure(this.status, [this.code]);
   final int status;
+
+  /// The daemon's `{error}` code, such as `rule_owner_only`, when it sent one.
+  final String? code;
+}
+
+/// The Module or Connector a Tool belongs to.
+class ToolSource {
+  const ToolSource(this.kind, this.name);
+
+  final String kind;
+  final String name;
+}
+
+/// One Tool on the Permissions page, with the rules in force for the signed-in Profile.
+class ToolRules {
+  const ToolRules({
+    required this.tool,
+    required this.label,
+    required this.available,
+    required this.builtInRisk,
+    required this.source,
+    required this.baseline,
+    required this.ownerExplicit,
+    required this.effectiveRisk,
+  });
+
+  factory ToolRules.fromJson(Object? value) {
+    final Map<String, Object?> data = value as Map<String, Object?>;
+    final Map<String, Object?>? source =
+        data['source'] as Map<String, Object?>?;
+    return ToolRules(
+      tool: data['tool'] as String,
+      label: data['label'] as String,
+      available: data['available'] as bool,
+      builtInRisk: data['builtInRisk'] as String?,
+      source: source == null
+          ? null
+          : ToolSource(source['kind'] as String, source['name'] as String),
+      baseline: data['baseline'] as String?,
+      ownerExplicit: data['ownerExplicit'] as bool,
+      effectiveRisk: data['effectiveRisk'] as String,
+    );
+  }
+
+  final String tool;
+  final String label;
+
+  /// False when Alfred no longer registers the Tool; its rules are kept.
+  final bool available;
+  final String? builtInRisk;
+  final ToolSource? source;
+
+  /// The Owner's household baseline, or null when the built-in Risk level applies.
+  final String? baseline;
+  final bool ownerExplicit;
+  final String effectiveRisk;
 }
 
 class ShoppingListAgentPolicy {
@@ -218,6 +274,30 @@ class ProfileClient {
           )) as Map<String, Object?>)['granted']!
           as bool;
 
+  Future<List<ToolRules>> loadPermissions(String token) async {
+    final Map<String, Object?> result = await _request(
+      '/auth/permissions',
+      token: token,
+    ) as Map<String, Object?>;
+    return (result['tools']! as List<Object?>)
+        .map(ToolRules.fromJson)
+        .toList(growable: false);
+  }
+
+  /// Changes one Approval rule; [change] is a rule-change request such as
+  /// `{kind: owner_explicit, tool, required}`. Returns the Tool's rules after it.
+  Future<ToolRules> changeRule(
+    String token,
+    Map<String, Object?> change,
+  ) async {
+    final Map<String, Object?> result = await _request(
+      '/auth/permissions/rules',
+      token: token,
+      body: change,
+    ) as Map<String, Object?>;
+    return ToolRules.fromJson(result['tool']);
+  }
+
   Future<AgentAppearance?> loadAgentAppearance(String token) async {
     final Object? result = await _request(_appearancePath, token: token);
     return result == null ? null : AgentAppearance.fromJson(result);
@@ -274,10 +354,25 @@ class ProfileClient {
         .then(http.Response.fromStream)
         .timeout(const Duration(seconds: 10));
     if (response.statusCode != 200) {
-      throw ProfileRequestFailure(response.statusCode);
+      throw ProfileRequestFailure(
+        response.statusCode,
+        _errorCode(response.body),
+      );
     }
     return jsonDecode(response.body);
   }
+}
+
+String? _errorCode(String body) {
+  try {
+    final Object? decoded = jsonDecode(body);
+    if (decoded is Map<String, Object?> && decoded['error'] is String) {
+      return decoded['error']! as String;
+    }
+  } on FormatException {
+    return null;
+  }
+  return null;
 }
 
 Map<String, Object?> _shoppingListActionContext(String? listId, String? items) {

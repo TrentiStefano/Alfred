@@ -85,6 +85,7 @@ class _AlfredAppState extends State<AlfredApp> {
             : ThemeMode.light;
       }),
       sessionToken: session?.token,
+      owner: session?.profile.owner ?? false,
       onProfile: profile,
       onSessionExpired: expired,
       initialApprovalId: _approvalLinkFor(session),

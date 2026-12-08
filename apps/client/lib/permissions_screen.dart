@@ -1,0 +1,373 @@
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+import 'package:phosphor_icons/phosphor_icons.dart';
+
+import 'profile_client.dart';
+import 'ws_client.dart';
+
+const List<String> _riskLevels = <String>['read', 'write', 'destructive'];
+
+/// Why the daemon refused a rule change, in words for the person who tried.
+String _refusalText(String? code) => switch (code) {
+  'rule_owner_only' => 'Only the Owner can change this rule.',
+  'rule_unknown_tool' => 'Alfred no longer knows this Tool.',
+  'rule_below_baseline' =>
+    "You can't make a Tool less strict than the Owner's baseline.",
+  'rule_not_allowed' => "The Owner hasn't allowed this change.",
+  'rule_destructive_standing' => 'Destructive calls always ask.',
+  _ => 'The rule could not be changed. Try again.',
+};
+
+/// The Permissions page: every Tool Alfred knows, grouped by its Module or
+/// Connector, with the Approval rules in force. The Owner changes the
+/// household rules here; a Profile sees what applies to its calls. Rule
+/// changes from any device show live.
+class PermissionsScreen extends StatefulWidget {
+  const PermissionsScreen({
+    super.key,
+    required this.client,
+    required this.profiles,
+    required this.token,
+    required this.owner,
+    required this.onBack,
+  });
+
+  /// The live connection; the page reads the rules again when they change.
+  final AlfredWsClient client;
+  final ProfileClient profiles;
+  final String token;
+  final bool owner;
+  final VoidCallback onBack;
+
+  @override
+  State<PermissionsScreen> createState() => _PermissionsScreenState();
+}
+
+class _PermissionsScreenState extends State<PermissionsScreen> {
+  List<ToolRules>? _tools;
+  String? _loadError;
+  int _loadedRevision = -1;
+  int _request = 0;
+
+  /// Tools with a change on its way to the daemon.
+  final Set<String> _saving = <String>{};
+
+  @override
+  void initState() {
+    super.initState();
+    widget.client.addListener(_onClientChanged);
+    unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    widget.client.removeListener(_onClientChanged);
+    super.dispose();
+  }
+
+  void _onClientChanged() {
+    if (widget.client.rulesRevision != _loadedRevision) unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    final int request = ++_request;
+    _loadedRevision = widget.client.rulesRevision;
+    try {
+      final List<ToolRules> tools = await widget.profiles.loadPermissions(
+        widget.token,
+      );
+      if (!mounted || request != _request) return;
+      setState(() {
+        _tools = tools;
+        _loadError = null;
+      });
+    } catch (_) {
+      if (!mounted || request != _request) return;
+      setState(() => _loadError = 'The Approval rules could not be loaded.');
+    }
+  }
+
+  Future<void> _change(String tool, Map<String, Object?> change) async {
+    setState(() => _saving.add(tool));
+    try {
+      final ToolRules updated = await widget.profiles.changeRule(
+        widget.token,
+        <String, Object?>{...change, 'tool': tool},
+      );
+      if (!mounted) return;
+      setState(() {
+        _tools = <ToolRules>[
+          for (final ToolRules rules in _tools ?? const <ToolRules>[])
+            rules.tool == tool ? updated : rules,
+        ];
+      });
+    } on ProfileRequestFailure catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(_refusalText(error.code))));
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(_refusalText(null))));
+    } finally {
+      if (mounted) setState(() => _saving.remove(tool));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      key: const ValueKey<String>('permissions-page'),
+      appBar: AppBar(
+        leading: IconButton(
+          tooltip: 'Back',
+          icon: const Icon(PhosphorIconsLight.arrowLeft),
+          onPressed: widget.onBack,
+        ),
+        title: const Text('Permissions'),
+      ),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 720),
+          child: _buildBody(context),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBody(BuildContext context) {
+    final List<ToolRules>? tools = _tools;
+    if (tools == null) {
+      return _loadError == null
+          ? const Center(child: CircularProgressIndicator())
+          : Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text(_loadError!),
+                  const SizedBox(height: 12),
+                  OutlinedButton(
+                    onPressed: () => unawaited(_load()),
+                    child: const Text('Retry'),
+                  ),
+                ],
+              ),
+            );
+    }
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: <Widget>[
+        Text(
+          widget.owner
+              ? "Choose which Tool calls run unasked, ask the calling Profile, or ask you. Changes apply to each Agent's next call."
+              : 'Only the Owner can change these rules.',
+        ),
+        const SizedBox(height: 8),
+        for (final _ToolGroup group in _groups(tools)) ...<Widget>[
+          Padding(
+            padding: const EdgeInsets.only(top: 16, bottom: 8),
+            child: Text(
+              group.name,
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+          ),
+          for (final ToolRules rules in group.tools)
+            _ToolRulesCard(
+              key: ValueKey<String>('tool-rules-${rules.tool}'),
+              rules: rules,
+              owner: widget.owner,
+              saving: _saving.contains(rules.tool),
+              onChange: (Map<String, Object?> change) =>
+                  unawaited(_change(rules.tool, change)),
+            ),
+        ],
+      ],
+    );
+  }
+}
+
+class _ToolGroup {
+  _ToolGroup(this.name);
+
+  final String name;
+  final List<ToolRules> tools = <ToolRules>[];
+}
+
+/// Tools by their Module or Connector, in the daemon's order. Tools Alfred no
+/// longer registers come last, together.
+List<_ToolGroup> _groups(List<ToolRules> tools) {
+  final Map<String, _ToolGroup> groups = <String, _ToolGroup>{};
+  final _ToolGroup unavailable = _ToolGroup('No longer available');
+  for (final ToolRules rules in tools) {
+    final ToolSource? source = rules.source;
+    if (!rules.available || source == null) {
+      unavailable.tools.add(rules);
+    } else {
+      groups.putIfAbsent(source.name, () => _ToolGroup(source.name));
+      groups[source.name]!.tools.add(rules);
+    }
+  }
+  return <_ToolGroup>[
+    ...groups.values,
+    if (unavailable.tools.isNotEmpty) unavailable,
+  ];
+}
+
+/// One Tool's rules. Each rule is a row, so the Profile's own level and
+/// Standing Approval can join the Owner's household rules.
+class _ToolRulesCard extends StatelessWidget {
+  const _ToolRulesCard({
+    super.key,
+    required this.rules,
+    required this.owner,
+    required this.saving,
+    required this.onChange,
+  });
+
+  final ToolRules rules;
+  final bool owner;
+  final bool saving;
+  final ValueChanged<Map<String, Object?>> onChange;
+
+  @override
+  Widget build(BuildContext context) {
+    final TextTheme text = Theme.of(context).textTheme;
+    final bool editable = owner && !saving;
+    final String? builtIn = rules.builtInRisk;
+    return Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Expanded(child: Text(rules.label, style: text.titleSmall)),
+                if (!rules.available)
+                  const Chip(
+                    label: Text('Not available'),
+                    visualDensity: VisualDensity.compact,
+                  ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              builtIn == null
+                  ? 'Alfred no longer registers this Tool. Its rules are kept.'
+                  : 'Built-in Risk level: $builtIn',
+              style: text.bodySmall,
+            ),
+            const SizedBox(height: 12),
+            _RuleRow(
+              label: 'Household Risk level',
+              stacked: true,
+              control: Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                children: <Widget>[
+                  DropdownButton<String>(
+                    value: rules.baseline ?? builtIn ?? rules.effectiveRisk,
+                    items: <DropdownMenuItem<String>>[
+                      for (final String level in _riskLevels)
+                        DropdownMenuItem<String>(
+                          value: level,
+                          child: Text(level),
+                        ),
+                    ],
+                    onChanged: editable
+                        ? (String? level) {
+                            if (level != null && level != rules.baseline) {
+                              onChange(<String, Object?>{
+                                'kind': 'risk_level',
+                                'risk': level,
+                              });
+                            }
+                          }
+                        : null,
+                  ),
+                  if (owner && rules.baseline != null)
+                    TextButton(
+                      onPressed: editable
+                          ? () => onChange(<String, Object?>{
+                              'kind': 'risk_level',
+                              'risk': null,
+                            })
+                          : null,
+                      child: const Text('Reset to built-in'),
+                    ),
+                ],
+              ),
+            ),
+            _RuleRow(
+              label: 'Owner explicit Approval',
+              detail: 'Every call to this Tool asks the Owner.',
+              control: Switch(
+                value: rules.ownerExplicit,
+                onChanged: editable
+                    ? (bool required) => onChange(<String, Object?>{
+                        'kind': 'owner_explicit',
+                        'required': required,
+                      })
+                    : null,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              owner
+                  ? 'Applies now: ${rules.effectiveRisk}'
+                  : 'Applies to your calls: ${rules.effectiveRisk}',
+              style: text.bodySmall,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _RuleRow extends StatelessWidget {
+  const _RuleRow({
+    required this.label,
+    required this.control,
+    this.detail,
+    this.stacked = false,
+  });
+
+  final String label;
+  final String? detail;
+  final Widget control;
+
+  /// Puts the control under its label, for controls too wide to sit beside it
+  /// on a phone.
+  final bool stacked;
+
+  @override
+  Widget build(BuildContext context) {
+    final Widget labels = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Text(label),
+        if (detail != null)
+          Text(detail!, style: Theme.of(context).textTheme.bodySmall),
+      ],
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: stacked
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[labels, control],
+            )
+          : Row(
+              children: <Widget>[
+                Expanded(child: labels),
+                const SizedBox(width: 12),
+                control,
+              ],
+            ),
+    );
+  }
+}

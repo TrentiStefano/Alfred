@@ -1,0 +1,99 @@
+import { z } from "zod";
+
+/** A Tool call's consequence: `read`, `write` or `destructive`. */
+export const RiskLevelSchema = z.enum(["read", "write", "destructive"]);
+export type RiskLevel = z.infer<typeof RiskLevelSchema>;
+
+export const ToolNameSchema = z.string().min(1).max(128);
+
+/** The Module or Connector a Tool belongs to, by the name people see. */
+export const ToolSourceSchema = z.strictObject({
+  kind: z.enum(["module", "connector"]),
+  name: z.string().min(1),
+});
+export type ToolSource = z.infer<typeof ToolSourceSchema>;
+
+/**
+ * One Tool on the Permissions page, with the rules in force for the Profile viewing it. A Tool that
+ * is no longer registered keeps its rules and shows as not `available`, without a built-in Risk
+ * level or source.
+ */
+export const ToolRulesSchema = z.strictObject({
+  tool: ToolNameSchema,
+  label: z.string().min(1),
+  available: z.boolean(),
+  builtInRisk: RiskLevelSchema.exactOptional(),
+  source: ToolSourceSchema.exactOptional(),
+  /** The Owner's household baseline, or `null` when the built-in Risk level applies. */
+  baseline: RiskLevelSchema.nullable(),
+  /** Whether every call to the Tool needs the Owner's own Approval. */
+  ownerExplicit: z.boolean(),
+  /** The Risk level that applies to the viewer's calls. */
+  effectiveRisk: RiskLevelSchema,
+});
+export type ToolRules = z.infer<typeof ToolRulesSchema>;
+
+/** `GET /auth/permissions`: every Tool Alfred knows, by source then label. */
+export const PermissionsSchema = z.strictObject({
+  tools: z.array(ToolRulesSchema),
+});
+export type Permissions = z.infer<typeof PermissionsSchema>;
+
+/** The kinds of rule a change can touch. */
+export const RuleKindSchema = z.enum(["risk_level", "owner_explicit"]);
+export type RuleKind = z.infer<typeof RuleKindSchema>;
+
+/**
+ * `POST /auth/permissions/rules`: one rule change.
+ * - `risk_level`: the Owner's household baseline; `null` resets it to the built-in Risk level.
+ * - `owner_explicit`: whether every call needs the Owner's own Approval.
+ */
+export const RuleChangeRequestSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("risk_level"),
+    tool: ToolNameSchema,
+    risk: RiskLevelSchema.nullable(),
+  }),
+  z.strictObject({
+    kind: z.literal("owner_explicit"),
+    tool: ToolNameSchema,
+    required: z.boolean(),
+  }),
+]);
+export type RuleChangeRequest = z.infer<typeof RuleChangeRequestSchema>;
+
+/** Why a rule change was refused, as `{ error: code }`. */
+export const RuleChangeRefusalCodeSchema = z.enum([
+  "invalid_rule_change",
+  "rule_not_allowed",
+  "rule_owner_only",
+  "rule_below_baseline",
+  "rule_destructive_standing",
+  "rule_unknown_tool",
+]);
+export type RuleChangeRefusalCode = z.infer<typeof RuleChangeRefusalCodeSchema>;
+
+/** A rule's value: a Risk level, a switch, or `null` for the default (built-in or unset). */
+export const RuleValueSchema = z.union([RiskLevelSchema, z.boolean(), z.null()]);
+export type RuleValue = z.infer<typeof RuleValueSchema>;
+
+/** One entry of the append-only rule-change history. */
+export const RuleChangeSchema = z.strictObject({
+  id: z.number().int().positive(),
+  at: z.iso.datetime(),
+  /** The username of the Profile who made the change, or `null` when Alfred made it. */
+  actor: z.string().min(1).nullable(),
+  tool: ToolNameSchema,
+  kind: RuleKindSchema,
+  /** The username of the Profile the rule applies to, or `null` for the whole household. */
+  profile: z.string().min(1).nullable(),
+  from: RuleValueSchema,
+  to: RuleValueSchema,
+});
+export type RuleChange = z.infer<typeof RuleChangeSchema>;
+
+/** `GET /auth/permissions/history`: rule changes, oldest first. */
+export const RuleHistorySchema = z.strictObject({
+  changes: z.array(RuleChangeSchema),
+});
+export type RuleHistory = z.infer<typeof RuleHistorySchema>;

@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import type { RiskLevel } from "@alfred/plugin-sdk";
 import type {
   Approval,
   ApprovalDecision,
@@ -8,6 +7,10 @@ import type {
   ApprovalStatus,
   ProtocolErrorCode,
 } from "@alfred/protocol";
+import { SHOPPING_BATCH_TOOL } from "./tool-catalog.ts";
+import { RISK_ORDER, createApprovalRules, type ApprovalRoute } from "./approval-rules.ts";
+
+export type { ApprovalRoute };
 
 /** An unanswered Approval expires this long after it was created, and counts as rejected. */
 export const APPROVAL_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
@@ -66,12 +69,6 @@ export interface ParkedCall extends ShownCall {
   agentName: string;
   threadId: string;
 }
-
-/**
- * What a Tool call needs before it runs, decided when the call reaches its gate: nothing, or an
- * Approval at the effective Risk level from `deciderId`.
- */
-export type ApprovalRoute = { ask: false } | { ask: true; risk: ApprovalRisk; deciderId: string };
 
 /** An Approval a Profile just answered, and the parked task to wake. */
 export interface ClaimedAnswer {
@@ -174,22 +171,6 @@ export interface ShoppingBatchApproval {
   items: string[];
 }
 
-/** The fixed shape of a Shopping List batch on an Approval card. */
-export const SHOPPING_BATCH_TOOL = {
-  name: "shopping_list_add_batch",
-  label: "Add to a Shopping List",
-  risk: "write",
-} as const;
-
-const RISK_ORDER: Record<RiskLevel, number> = { read: 0, write: 1, destructive: 2 };
-
-function stricter(a: RiskLevel, b: RiskLevel): RiskLevel {
-  return RISK_ORDER[a] >= RISK_ORDER[b] ? a : b;
-}
-
-/** Where the Owner's baseline for a Tool is kept, beside each Profile's own raises. */
-const OWNER_BASELINE = "";
-
 type Listener = (approval: Approval) => void;
 
 /**
@@ -220,19 +201,8 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
       decided_at TEXT
     );
     CREATE INDEX IF NOT EXISTS approvals_waiting ON approvals (profile_id, thread_id, status);
-    CREATE TABLE IF NOT EXISTS tool_risk_levels (
-      tool TEXT NOT NULL,
-      profile_id TEXT NOT NULL,
-      risk TEXT NOT NULL CHECK (risk IN ('read', 'write', 'destructive')),
-      PRIMARY KEY (tool, profile_id)
-    );
-    CREATE TABLE IF NOT EXISTS tool_owner_explicit (tool TEXT PRIMARY KEY);
-    CREATE TABLE IF NOT EXISTS tool_standing_approvals (
-      profile_id TEXT NOT NULL,
-      tool TEXT NOT NULL,
-      PRIMARY KEY (profile_id, tool)
-    );
   `);
+  const rules = createApprovalRules(db, now);
   const columns = new Set(
     (db.prepare("PRAGMA table_info(approvals)").all() as unknown as { name: string }[]).map(
       (column) => column.name,
@@ -370,19 +340,9 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
     return expired;
   }
 
-  function effectiveRisk(profileId: string, tool: string, declared: RiskLevel): RiskLevel {
-    const levels = db
-      .prepare(
-        "SELECT profile_id, risk FROM tool_risk_levels WHERE tool = ? AND profile_id IN (?, ?)",
-      )
-      .all(tool, OWNER_BASELINE, profileId) as unknown as { profile_id: string; risk: RiskLevel }[];
-    const baseline = levels.find((level) => level.profile_id === OWNER_BASELINE)?.risk ?? declared;
-    const raised = levels.find((level) => level.profile_id === profileId);
-    return raised === undefined ? baseline : stricter(baseline, raised.risk);
-  }
-
   return {
     now,
+    ...rules,
 
     /** Listen to every Profile's Approval changes, such as to notify devices. Returns `stop`. */
     subscribeAll(listener: (approval: Approval, deciderId: string) => void): () => void {
@@ -404,56 +364,6 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
     /** Applies answers to Approvals of `source` inside the answer's transaction. */
     settleWith(source: ApprovalSource, settler: ApprovalSettler): void {
       settlers.set(source, settler);
-    },
-
-    /**
-     * The Owner's baseline Risk level for a Tool, or a Profile's own level for its calls. A Profile
-     * can only make its calls stricter: the stricter of the two applies (ADR 0006).
-     */
-    setToolRiskLevel(tool: string, risk: RiskLevel, profileId?: string): void {
-      db.prepare(
-        "INSERT INTO tool_risk_levels VALUES (?, ?, ?) ON CONFLICT(tool, profile_id) DO UPDATE SET risk = excluded.risk",
-      ).run(tool, profileId ?? OWNER_BASELINE, risk);
-    },
-
-    /** The Owner's rule that every call to `tool` needs the Owner's own Approval. */
-    setOwnerExplicit(tool: string, required: boolean): void {
-      if (required) db.prepare("INSERT OR IGNORE INTO tool_owner_explicit VALUES (?)").run(tool);
-      else db.prepare("DELETE FROM tool_owner_explicit WHERE tool = ?").run(tool);
-    },
-
-    /** A Profile's Standing Approval for its Agent's `write` calls to `tool`. */
-    setStandingApproval(profileId: string, tool: string, granted: boolean): void {
-      if (granted) {
-        db.prepare("INSERT OR IGNORE INTO tool_standing_approvals VALUES (?, ?)").run(
-          profileId,
-          tool,
-        );
-      } else {
-        db.prepare("DELETE FROM tool_standing_approvals WHERE profile_id = ? AND tool = ?").run(
-          profileId,
-          tool,
-        );
-      }
-    },
-
-    /**
-     * Decides, when the call runs, whether `profileId`'s call to `tool` needs an Approval and from
-     * whom. The Owner's explicit rule always asks the Owner. A `destructive` call always asks, and no
-     * Standing Approval covers it.
-     */
-    route(profileId: string, tool: string, declared: RiskLevel): ApprovalRoute {
-      const risk = effectiveRisk(profileId, tool, declared);
-      if (risk === "read") return { ask: false };
-      const ownerExplicit =
-        db.prepare("SELECT 1 FROM tool_owner_explicit WHERE tool = ?").get(tool) !== undefined;
-      if (ownerExplicit) return { ask: true, risk, deciderId: "owner" };
-      const standing =
-        db
-          .prepare("SELECT 1 FROM tool_standing_approvals WHERE profile_id = ? AND tool = ?")
-          .get(profileId, tool) !== undefined;
-      if (risk === "write" && standing) return { ask: false };
-      return { ask: true, risk, deciderId: profileId };
     },
 
     /**

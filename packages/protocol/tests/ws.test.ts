@@ -6,6 +6,7 @@ import {
   createDeltaMessage,
   createErrorMessage,
   createHelloMessage,
+  createRulesChangedMessage,
   createSnapshotMessage,
   createSubmitMessage,
   parseClientMessage,
@@ -209,6 +210,26 @@ describe("WebSocket wire protocol contract", () => {
         seq: 13,
         event: { kind: "queued", messages: [] },
       }),
+    );
+  });
+
+  it("parses live Approval rule changes", () => {
+    expect(parseDaemonMessage(validFixture.daemon.rulesChangedHousehold)).toEqual(
+      createRulesChangedMessage({
+        change: {
+          id: 7,
+          at: "2026-12-01T09:30:00.000Z",
+          actor: "fixture-owner",
+          tool: "alfred_save_note",
+          kind: "risk_level",
+          profile: null,
+          from: null,
+          to: "read",
+        },
+      }),
+    );
+    expect(parseDaemonMessage(validFixture.daemon.rulesChangedBySystem)).toEqual(
+      validFixture.daemon.rulesChangedBySystem,
     );
   });
 
