@@ -41,6 +41,8 @@ const webRoot = resolve(process.env.ALFRED_WEB_ROOT ?? defaultWebRoot);
 // Created on first start and kept as a secret in the data directory, never in `.env`.
 const vapidKeyPath = join(dataDir, "secrets", "vapid.json");
 const vapidSubject = process.env.ALFRED_VAPID_SUBJECT ?? "mailto:owner@example.invalid";
+// Declared before the commands below run: `serve()` reads it while this module is still loading.
+const searxngEnabled = process.env.ALFRED_SEARXNG_ENABLED === "true";
 
 if (process.argv[2] === "rotate-push-keys") {
   const profiles = openProfiles(join(dataDir, "profiles.sqlite"));
@@ -76,8 +78,6 @@ if (process.argv[2] === "rotate-push-keys") {
 } else {
   await serve();
 }
-
-const searxngEnabled = process.env.ALFRED_SEARXNG_ENABLED === "true";
 
 function createOwnerRuntime(sqlitePath: string, store: ReturnType<typeof openProfiles>) {
   return createPiDurableAgentRuntime({
