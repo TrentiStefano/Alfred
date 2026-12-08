@@ -182,10 +182,43 @@ Approval _answered(ApprovalStatus status, {String? note}) => Approval(
   expiresAt: _pendingNote.expiresAt,
 );
 
-/// Pumps Alfred connected to a fake daemon whose Thread waits for [_pendingNote].
+/// A destructive call, whose Approval needs the Profile's password.
+const Approval _pendingDelete = Approval(
+  id: 'apv-002',
+  agentName: 'Alfred',
+  threadId: kDefaultMainThreadId,
+  tool: 'alfred_delete_note',
+  toolLabel: 'Delete a note',
+  risk: ApprovalRisk.destructive,
+  arguments: <String, Object?>{'text': 'Buy stamps'},
+  digest: _digest,
+  status: ApprovalStatus.pending,
+  createdAt: '2026-12-06T12:00:00.000Z',
+  expiresAt: '2026-12-13T12:00:00.000Z',
+);
+
+/// Another Profile's call that the Owner's explicit rule sent to this inbox.
+const Approval _routedNote = Approval(
+  id: 'apv-003',
+  agentName: 'Robin',
+  threadId: kDefaultMainThreadId,
+  tool: 'alfred_save_note',
+  toolLabel: 'Save a note',
+  risk: ApprovalRisk.write,
+  arguments: <String, Object?>{'text': 'Water the plants'},
+  digest: _digest,
+  status: ApprovalStatus.pending,
+  createdAt: '2026-12-06T12:00:00.000Z',
+  expiresAt: '2026-12-13T12:00:00.000Z',
+  requestedBy: 'example-member',
+);
+
+/// Pumps Alfred connected to a fake daemon whose Thread waits for [approvals],
+/// by default [_pendingNote].
 Future<_FakeWebSocketChannel> _pumpWaitingThread(
   WidgetTester tester, {
   String? initialApprovalId,
+  List<Approval> approvals = const <Approval>[_pendingNote],
 }) async {
   late _FakeWebSocketChannel channel;
   int requests = 0;
@@ -200,15 +233,15 @@ Future<_FakeWebSocketChannel> _pumpWaitingThread(
   await tester.pump();
   expect(await channel.nextClientMessage(), isA<ClientHelloMessage>());
   channel.sendFromServer(
-    const DaemonSnapshotMessage(
+    DaemonSnapshotMessage(
       protocolVersion: 1,
       seq: 0,
       thread: ThreadSnapshot(
         id: kDefaultMainThreadId,
         agentName: kDefaultMainAgentName,
         status: ThreadStatus.streaming,
-        messages: <ThreadMessage>[],
-        approvals: <Approval>[_pendingNote],
+        messages: const <ThreadMessage>[],
+        approvals: approvals,
       ),
     ),
   );
@@ -369,6 +402,81 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('Waiting for your Approval'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'approving a destructive call asks for the password, and a wrong one keeps the card',
+    (WidgetTester tester) async {
+      _setViewport(tester, const Size(390, 844));
+      final _FakeWebSocketChannel channel = await _pumpWaitingThread(
+        tester,
+        approvals: const <Approval>[_pendingDelete],
+      );
+      expect(find.textContaining('Destructive'), findsOneWidget);
+
+      await tester.tap(find.widgetWithText(FilledButton, 'Approve'));
+      await tester.pumpAndSettle();
+      expect(find.text('Approve a destructive call?'), findsOneWidget);
+      await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.widgetWithText(FilledButton, 'Approve'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Password'),
+        'not-my-password',
+      );
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.widgetWithText(FilledButton, 'Approve'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Cancelling sent nothing: the first answer is the one with a password.
+      final ClientApprovalDecisionMessage answer =
+          await channel.nextClientMessage() as ClientApprovalDecisionMessage;
+      expect(answer.approvalId, 'apv-002');
+      expect(answer.decision, ApprovalDecision.approve);
+      expect(answer.password, 'not-my-password');
+
+      channel.sendFromServer(
+        const DaemonErrorMessage(
+          code: ProtocolErrorCode.approvalPasswordRejected,
+          message: 'That password is not right, so the call is still waiting.',
+          requestId: 'req-apv-1',
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Waiting for your Approval'), findsOneWidget);
+      expect(find.textContaining('password is not right'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'an Approval routed from another Profile waits in the inbox, not the Thread',
+    (WidgetTester tester) async {
+      _setViewport(tester, const Size(1280, 800));
+      final _FakeWebSocketChannel channel = await _pumpWaitingThread(
+        tester,
+        approvals: const <Approval>[_routedNote],
+      );
+      expect(find.text('Waiting for your Approval'), findsNothing);
+
+      await tester.tap(find.text('Approvals (1)'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Robin (for example-member) wants to: Save a note'),
+        findsOneWidget,
+      );
+      await tester.tap(find.widgetWithText(FilledButton, 'Approve'));
+      await tester.pump();
+      final ClientApprovalDecisionMessage answer =
+          await channel.nextClientMessage() as ClientApprovalDecisionMessage;
+      expect(answer.approvalId, 'apv-003');
+      expect(answer.password, isNull);
     },
   );
 

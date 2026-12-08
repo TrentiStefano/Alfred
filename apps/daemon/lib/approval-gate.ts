@@ -1,11 +1,11 @@
 import { ToolTask, defineExtension, defineSignal, hook } from "@earendil-works/pi-durable";
 import { obj } from "@earendil-works/pi-schema";
-import type { ApprovalRisk } from "@alfred/protocol";
-import { approvalDigest, callKeyOf, type ApprovalStore, type ParkedCall } from "./approvals.ts";
+import type { RiskLevel } from "@alfred/plugin-sdk";
+import { approvalDigest, callKeyOf, type ApprovalStore } from "./approvals.ts";
 
 /**
- * Wakes a parked Tool call after its Approval was answered. It carries nothing: the gate reads the
- * answer from the Approval record, which was claimed atomically before the wake.
+ * Wakes a parked Tool call after its Approval was answered or expired. It carries nothing: the gate
+ * reads the outcome from the Approval record, which was changed atomically before the wake.
  */
 export const ApprovalAnswered = defineSignal({
   name: "alfred.approval-answered",
@@ -13,10 +13,10 @@ export const ApprovalAnswered = defineSignal({
   schema: obj({}),
 });
 
-/** A Tool whose calls wait for an Approval before they run. */
+/** A Tool whose calls may wait for an Approval, with the Risk level its Connector declares. */
 export interface GatedTool {
   label: string;
-  risk: ApprovalRisk;
+  risk: RiskLevel;
 }
 
 export interface ApprovalGateOptions {
@@ -32,10 +32,16 @@ export function notApprovedText(note: string | undefined): string {
   return `The Profile did not approve this call, so it was not run.${reason}`;
 }
 
+export const EXPIRED_TEXT =
+  "Nobody answered the Approval for this call within 7 days, so it expired and the call was not run.";
+
+type Arguments = Parameters<typeof approvalDigest>[0]["arguments"];
+
 /**
- * Parks every call to a gated Tool before it runs, until its Profile answers the Approval. Pi Durable
- * reruns the gate on every wake and after a restart; each rerun finds the same Approval, checks that
- * the call still matches what was shown, and obeys the recorded answer.
+ * Asks for an Approval before a gated Tool call runs, when the rules in force at that moment require
+ * one (ADR 0006), and parks the call until it is answered or expires. Pi Durable reruns the gate on
+ * every wake and after a restart; each rerun finds the same Approval, checks that the call still
+ * matches what was shown, and obeys the recorded outcome.
  */
 export function createApprovalGate(options: ApprovalGateOptions) {
   return defineExtension({
@@ -45,30 +51,44 @@ export function createApprovalGate(options: ApprovalGateOptions) {
         beforeTool: (call, api) => {
           const tool = options.tools.get(call.name);
           if (tool === undefined) return undefined;
-          const parked: ParkedCall = {
-            callKey: callKeyOf(options.profileId, api.taskId, call.id),
-            taskId: Number(api.taskId),
-            profileId: options.profileId,
-            agentName: options.agentName,
-            threadId: options.threadId,
+          const callKey = callKeyOf(options.profileId, api.taskId, call.id);
+          const args = call.arguments as Arguments;
+          let approval = options.store.forCall(callKey);
+          if (approval === undefined) {
+            const route = options.store.route(options.profileId, call.name, tool.risk);
+            if (!route.ask) return undefined;
+            approval = options.store.park({
+              callKey,
+              taskId: Number(api.taskId),
+              profileId: options.profileId,
+              deciderId: route.deciderId,
+              agentName: options.agentName,
+              threadId: options.threadId,
+              tool: call.name,
+              toolLabel: tool.label,
+              risk: route.risk,
+              arguments: args,
+            });
+          }
+          const shown = {
             tool: call.name,
             toolLabel: tool.label,
-            risk: tool.risk,
-            arguments: call.arguments as ParkedCall["arguments"],
+            risk: approval.risk,
+            arguments: args,
           };
-          const approval = options.store.park(parked);
-          if (approval.digest !== approvalDigest(parked)) {
+          if (approval.digest !== approvalDigest(shown)) {
             return {
               block: "This call changed after it was shown for Approval, so it was not run.",
             };
           }
+          approval = options.store.current(approval);
           switch (approval.status) {
             case "approved":
               return undefined;
             case "rejected":
               return { block: notApprovedText(approval.note) };
             case "expired":
-              return { block: "The Approval for this call expired, so it was not run." };
+              return { block: EXPIRED_TEXT };
             case "pending":
               return { sleep: { signals: [ApprovalAnswered.key(approval.id)] } };
           }

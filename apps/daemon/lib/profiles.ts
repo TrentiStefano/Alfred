@@ -51,7 +51,12 @@ function digest(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
 
-export function openProfiles(path: string) {
+export interface ProfileStoreOptions {
+  /** The clock Approvals expire by; tests move it forward. */
+  now?: () => number;
+}
+
+export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path);
   db.exec(`
@@ -178,7 +183,7 @@ export function openProfiles(path: string) {
   }
 
   const store = {
-    approvals: createApprovalStore(db),
+    approvals: createApprovalStore(db, options.now),
     demoNotes: createDemoNoteStore(db),
     pushSubscriptions: createPushSubscriptionStore(db, digest),
 
@@ -200,6 +205,13 @@ export function openProfiles(path: string) {
       return issueSession(account);
     },
     authenticate,
+    /** Whether `password` is the Profile's current password, such as to approve a destructive call. */
+    async verifyPassword(profileId: string, password: string): Promise<boolean> {
+      const account = db
+        .prepare("SELECT * FROM profiles WHERE id = ?")
+        .get(profileId) as unknown as Account | undefined;
+      return await matches(password, account?.hash ?? "0".repeat(160));
+    },
     profile(token: string) {
       const account = authenticate(token);
       return account === undefined ? undefined : publicProfile(account);
@@ -663,21 +675,22 @@ export function openProfiles(path: string) {
           new Date().toISOString(),
         );
         if (!pending) insertShoppingListItems(db, listId, items);
-        // The Profile answers its own batch in the Approvals inbox. A batch the Owner must review
-        // keeps the Owner's Shopping List review until Approvals route to the Owner (#62).
-        const approval =
-          pending && !policy.ownerExplicit
-            ? this.approvals.parkShoppingBatch({
-                profileId,
-                operationId: id,
-                agentName: this.mainAgentAppearance(profileId)?.name ?? DEFAULT_MAIN_AGENT_NAME,
-                threadId: DEFAULT_MAIN_THREAD_ID,
-                listName: this.shoppingListName(listId) ?? "Shopping List",
-                items,
-              })
-            : undefined;
+        // The Profile answers its own batch in the Approvals inbox, unless the Owner's explicit rule
+        // sends it to the Owner's inbox instead.
+        const deciderId = policy.ownerExplicit ? "owner" : profileId;
+        const approval = pending
+          ? this.approvals.parkShoppingBatch({
+              profileId,
+              deciderId,
+              operationId: id,
+              agentName: this.mainAgentAppearance(profileId)?.name ?? DEFAULT_MAIN_AGENT_NAME,
+              threadId: DEFAULT_MAIN_THREAD_ID,
+              listName: this.shoppingListName(listId) ?? "Shopping List",
+              items,
+            })
+          : undefined;
         db.exec("COMMIT");
-        if (approval !== undefined) this.approvals.announce(approval, profileId);
+        if (approval !== undefined) this.approvals.announce(approval, deciderId);
         return { id, status, deduplicated: false };
       } catch (error) {
         db.exec("ROLLBACK");
@@ -756,7 +769,7 @@ export function openProfiles(path: string) {
         db.exec("ROLLBACK");
         throw error;
       }
-      if (settled !== undefined) this.approvals.announce(settled.approval, settled.profileId);
+      if (settled !== undefined) this.approvals.announce(settled.approval, settled.deciderId);
       return applied;
     },
     shoppingListOperations(profileId: string, owner: boolean) {

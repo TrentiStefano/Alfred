@@ -15,6 +15,8 @@ import {
   type DaemonMessage,
 } from "@alfred/protocol";
 import { AgentRuntimeError, type AgentRuntime, type ThreadDeltaEvent } from "./agent-runtime.ts";
+import { answerApproval as answerProfileApproval } from "./approval-answers.ts";
+import { ApprovalRefusal } from "./approvals.ts";
 import type { ProfileAccess } from "./profiles.ts";
 
 interface ConnectionState {
@@ -26,6 +28,8 @@ interface ConnectionState {
   queue: Promise<void>;
   runtime: AgentRuntime;
   sessionToken: string;
+  /** The signed-in Profile, once the handshake authenticated it. */
+  profileId: string | undefined;
 }
 
 function rawDataToUtf8(data: RawData): string {
@@ -108,16 +112,19 @@ export function attachWebSocketServer(
     message: ApprovalDecisionMessage,
   ): Promise<void> {
     try {
-      if (conn.runtime.answerApproval === undefined) {
+      if (profiles === undefined || conn.profileId === undefined) {
         throw new AgentRuntimeError("approval_unavailable", "This Agent has no Approvals.");
       }
-      await conn.runtime.answerApproval(message);
+      await answerProfileApproval(profiles, conn.profileId, message);
     } catch (error) {
       if (!authorized(conn)) return;
       sendMessage(
         conn.socket,
         createErrorMessage({
-          code: error instanceof AgentRuntimeError ? error.code : "runtime_error",
+          code:
+            error instanceof AgentRuntimeError || error instanceof ApprovalRefusal
+              ? error.code
+              : "runtime_error",
           message: error instanceof Error ? error.message : "Approval failed.",
           requestId: message.requestId,
         }),
@@ -171,6 +178,7 @@ export function attachWebSocketServer(
       conn.handshaked = true;
       const account = profiles?.store.authenticate(conn.sessionToken);
       if (profiles !== undefined && account !== undefined) {
+        conn.profileId = account.id;
         conn.runtime = await profiles.runtimeFor(account.id);
         if (!authorized(conn)) return;
       }
@@ -294,6 +302,7 @@ export function attachWebSocketServer(
       queue: Promise.resolve(),
       runtime,
       sessionToken: "",
+      profileId: undefined,
     };
     connections.add(conn);
 

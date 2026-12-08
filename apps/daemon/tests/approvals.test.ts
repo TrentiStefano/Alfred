@@ -22,8 +22,10 @@ import {
 import {
   createPiDurableAgentRuntime,
   openProfileRuntimes,
+  openProfiles,
   startDaemonServer,
   type DaemonServer,
+  type ProfileStore,
 } from "../index.ts";
 
 const OWNER_PASSWORD = "example-approval-owner-password";
@@ -121,6 +123,14 @@ describe("Approval loop for a parked Tool call", () => {
       name: "alfred_save_note",
       arguments: { text: "Buy stamps" },
     },
+    hooks: {
+      /** The clock Approvals expire by. */
+      clock?: { now: number };
+      /** Runs before the daemon starts, such as to watch Approvals it expires on start. */
+      beforeStart?: (store: ProfileStore) => void;
+      /** Receives what the Agent was told about the call. */
+      onToolResult?: (text: string) => void;
+    } = {},
   ) {
     const faux = fauxProvider({ tokensPerSecond: 10_000 });
     faux.setResponses([
@@ -131,21 +141,30 @@ describe("Approval loop for a parked Tool call", () => {
             }),
           ]
         : []),
-      (context: AiContext) => fauxAssistantMessage(`Result: ${toolResultText(context, callId)}`),
+      (context: AiContext) => {
+        const text = toolResultText(context, callId);
+        hooks.onToolResult?.(text);
+        return fauxAssistantMessage(`Result: ${text}`);
+      },
     ]);
     const models = createModels();
     models.setProvider(faux.provider);
-    const profiles = openProfileRuntimes(dir, (sqlitePath, _owner, profileId, store) =>
-      createPiDurableAgentRuntime({
-        sqlitePath,
-        models,
-        model: { provider: faux.provider.id, modelId: faux.getModel().id },
-        retry: { enabled: false },
-        shoppingLists: { store, profileId },
-        approvals: { store: store.approvals, notes: store.demoNotes, profileId },
-      }),
+    const { clock } = hooks;
+    const profiles = openProfileRuntimes(
+      dir,
+      (sqlitePath, _owner, profileId, store) =>
+        createPiDurableAgentRuntime({
+          sqlitePath,
+          models,
+          model: { provider: faux.provider.id, modelId: faux.getModel().id },
+          retry: { enabled: false },
+          shoppingLists: { store, profileId },
+          approvals: { store: store.approvals, notes: store.demoNotes, profileId },
+        }),
+      clock === undefined ? {} : { now: () => clock.now },
     );
     if (firstTurn) await profiles.store.bootstrap("owner", OWNER_PASSWORD);
+    hooks.beforeStart?.(profiles.store);
     server = await startDaemonServer({ host: "127.0.0.1", port: 0, profiles });
     const origin = `http://127.0.0.1:${String(server.port)}`;
     const signIn = await fetch(`${origin}/auth/sign-in`, {
@@ -164,6 +183,13 @@ describe("Approval loop for a parked Tool call", () => {
       /** Another device signed in as the same Profile. */
       secondDevice: () => connect(port, session.token),
     };
+  }
+
+  async function stopDaemon(): Promise<void> {
+    client?.close();
+    client = undefined;
+    await server?.close();
+    server = undefined;
   }
 
   async function newDir(): Promise<string> {
@@ -398,7 +424,7 @@ describe("Approval loop for a parked Tool call", () => {
     expect(store.shoppingListItems("shared")).toEqual([]);
   });
 
-  it("leaves batches that need the Owner's review out of the inbox", async () => {
+  it("sends a batch that needs the Owner's review to the Owner's inbox", async () => {
     const dir = await newDir();
     const daemon = await startDaemon(dir, "shopping-owner-review", true, {
       name: "shopping_list_add_batch",
@@ -414,14 +440,289 @@ describe("Approval loop for a parked Tool call", () => {
         text: "Add tea",
       }),
     );
-    await daemon.client.next(
-      (m) =>
-        m.type === "delta" &&
-        m.event.kind === "text_delta" &&
-        m.event.delta.includes("Approval requested"),
+    const approval = approvalOf(await daemon.client.next(approvalWithStatus("pending")));
+    expect(daemon.store.approvals.waiting("owner").map((a) => a.id)).toEqual([approval.id]);
+
+    daemon.client.send({
+      type: "approval_decision",
+      requestId: "req-owner-review-approve",
+      approvalId: approval.id,
+      decision: "approve",
+      digest: approval.digest,
+    });
+    await daemon.client.next(approvalWithStatus("approved"));
+    expect(daemon.store.shoppingListItems("shared").map((item) => item.text)).toEqual(["Tea"]);
+  });
+
+  it("asks for the Profile's password before approving a destructive call", async () => {
+    const dir = await newDir();
+    const daemon = await startDaemon(dir, "note-delete", true, {
+      name: "alfred_delete_note",
+      arguments: { text: "Buy stamps" },
+    });
+    daemon.store.demoNotes.save("owner", "seed", "Buy stamps");
+    await daemon.client.next(isSnapshot);
+    daemon.client.send(
+      createSubmitMessage({
+        threadId: DEFAULT_MAIN_THREAD_ID,
+        requestId: "req-note-delete",
+        text: "Delete the stamps note",
+      }),
     );
+    const approval = approvalOf(await daemon.client.next(approvalWithStatus("pending")));
+    expect(approval).toMatchObject({ tool: "alfred_delete_note", risk: "destructive" });
+    const approve = (requestId: string, password?: string) => {
+      daemon.client.send({
+        type: "approval_decision",
+        requestId,
+        approvalId: approval.id,
+        decision: "approve",
+        digest: approval.digest,
+        ...(password === undefined ? {} : { password }),
+      });
+    };
+
+    approve("req-no-password");
+    expect(await daemon.client.next((m) => m.type === "error")).toMatchObject({
+      code: "approval_password_required",
+      requestId: "req-no-password",
+    });
+    approve("req-wrong-password", "not-the-owner-password");
+    expect(await daemon.client.next((m) => m.type === "error")).toMatchObject({
+      code: "approval_password_rejected",
+      requestId: "req-wrong-password",
+    });
+    expect(daemon.store.approvals.waiting("owner").map((a) => a.id)).toEqual([approval.id]);
+    expect(daemon.store.demoNotes.list("owner")).toEqual(["Buy stamps"]);
+
+    approve("req-right-password", OWNER_PASSWORD);
+    await daemon.client.next(approvalWithStatus("approved"));
+    await daemon.client.next(agentFinished);
+    expect(daemon.store.demoNotes.list("owner")).toEqual([]);
+  });
+
+  it("rejects a destructive call without asking for the password", async () => {
+    const dir = await newDir();
+    const daemon = await startDaemon(dir, "note-delete-reject", true, {
+      name: "alfred_delete_note",
+      arguments: { text: "Buy stamps" },
+    });
+    await daemon.client.next(isSnapshot);
+    daemon.client.send(
+      createSubmitMessage({
+        threadId: DEFAULT_MAIN_THREAD_ID,
+        requestId: "req-note-delete-reject",
+        text: "Delete the stamps note",
+      }),
+    );
+    const approval = approvalOf(await daemon.client.next(approvalWithStatus("pending")));
+    daemon.client.send({
+      type: "approval_decision",
+      requestId: "req-reject-destructive",
+      approvalId: approval.id,
+      decision: "reject",
+      digest: approval.digest,
+    });
+    expect(approvalOf(await daemon.client.next(approvalWithStatus("rejected"))).id).toBe(
+      approval.id,
+    );
+  });
+
+  /** Creates a Profile with a usable session, the way the Owner and that person would. */
+  async function addMember(origin: string, ownerToken: string, store: ProfileStore) {
+    const username = "example-member";
+    await store.create(ownerToken, username, "a-temporary-member-password");
+    const temporary = ProfileSessionSchema.parse(
+      await (
+        await fetch(`${origin}/auth/sign-in`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ username, password: "a-temporary-member-password" }),
+        })
+      ).json(),
+    );
+    const session = ProfileSessionSchema.parse(
+      await (
+        await fetch(`${origin}/auth/password`, {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${temporary.token}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ password: "example-member-password" }),
+        })
+      ).json(),
+    );
+    const id = store.identity(session.token)?.id ?? "";
+    return { username, id, token: session.token };
+  }
+
+  it("routes an Approval to the Owner when the Owner's explicit rule covers the Tool", async () => {
+    const dir = await newDir();
+    const daemon = await startDaemon(dir, "note-owner-rule", true);
+    await daemon.client.next(isSnapshot);
+    const member = await addMember(daemon.origin, daemon.token, daemon.store);
+    daemon.store.approvals.setOwnerExplicit("alfred_save_note", true);
+    const port = server?.port ?? 0;
+    const memberClient = await connect(port, member.token);
+    await memberClient.next(isSnapshot);
+
+    memberClient.send(
+      createSubmitMessage({
+        threadId: DEFAULT_MAIN_THREAD_ID,
+        requestId: "req-member-note",
+        text: "Save a note to buy stamps",
+      }),
+    );
+    const approval = approvalOf(await daemon.client.next(approvalWithStatus("pending")));
+    expect(approval.requestedBy).toBe(member.username);
+    expect(daemon.store.approvals.waiting(member.id)).toEqual([]);
+
+    memberClient.send({
+      type: "approval_decision",
+      requestId: "req-member-self-approve",
+      approvalId: approval.id,
+      decision: "approve",
+      digest: approval.digest,
+    });
+    expect(await memberClient.next((m) => m.type === "error")).toMatchObject({
+      code: "approval_unavailable",
+    });
+
+    daemon.client.send({
+      type: "approval_decision",
+      requestId: "req-owner-approves",
+      approvalId: approval.id,
+      decision: "approve",
+      digest: approval.digest,
+    });
+    await daemon.client.next(approvalWithStatus("approved"));
+    await memberClient.next(agentFinished);
+    expect(daemon.store.demoNotes.list(member.id)).toEqual(["Buy stamps"]);
+    memberClient.close();
+  });
+
+  it("sends other Approvals only to the Profile whose Agent made the call", async () => {
+    const dir = await newDir();
+    const daemon = await startDaemon(dir, "note-member-own", true);
+    await daemon.client.next(isSnapshot);
+    const member = await addMember(daemon.origin, daemon.token, daemon.store);
+    const memberClient = await connect(server?.port ?? 0, member.token);
+    await memberClient.next(isSnapshot);
+
+    memberClient.send(
+      createSubmitMessage({
+        threadId: DEFAULT_MAIN_THREAD_ID,
+        requestId: "req-member-own",
+        text: "Save a note to buy stamps",
+      }),
+    );
+    const approval = approvalOf(await memberClient.next(approvalWithStatus("pending")));
+    expect(approval.requestedBy).toBeUndefined();
     expect(daemon.store.approvals.waiting("owner")).toEqual([]);
-    expect(daemon.store.shoppingListOperations("owner", true)).toHaveLength(1);
+
+    daemon.client.send({
+      type: "approval_decision",
+      requestId: "req-owner-not-asked",
+      approvalId: approval.id,
+      decision: "approve",
+      digest: approval.digest,
+    });
+    expect(await daemon.client.next((m) => m.type === "error")).toMatchObject({
+      code: "approval_unavailable",
+    });
+    expect(daemon.store.demoNotes.list(member.id)).toEqual([]);
+    memberClient.close();
+  });
+
+  it("checks Standing Approvals when the call runs, not when the Agent started", async () => {
+    const dir = await newDir();
+    let told: (text: string) => void = () => undefined;
+    const agentTold = new Promise<string>((resolve) => {
+      told = resolve;
+    });
+    const daemon = await startDaemon(dir, "note-standing", true, undefined, {
+      onToolResult: (text) => {
+        told(text);
+      },
+    });
+    await daemon.client.next(isSnapshot);
+    daemon.store.approvals.setStandingApproval("owner", "alfred_save_note", true);
+
+    daemon.client.send(
+      createSubmitMessage({
+        threadId: DEFAULT_MAIN_THREAD_ID,
+        requestId: "req-note-standing",
+        text: "Save a note to buy stamps",
+      }),
+    );
+    expect(await agentTold).toBe("Saved the note: Buy stamps");
+    expect(daemon.store.demoNotes.list("owner")).toEqual(["Buy stamps"]);
+    expect(daemon.store.approvals.waiting("owner")).toEqual([]);
+  });
+
+  it("expires an unanswered Approval after 7 days, across a restart, exactly once", async () => {
+    const clock = { now: Date.now() };
+    const parked = await (async () => {
+      const dir = await newDir();
+      const daemon = await startDaemon(dir, "note-expiry", true, undefined, { clock });
+      await daemon.client.next(isSnapshot);
+      daemon.client.send(
+        createSubmitMessage({
+          threadId: DEFAULT_MAIN_THREAD_ID,
+          requestId: "req-note-expiry",
+          text: "Save a note to buy stamps",
+        }),
+      );
+      const approval = approvalOf(await daemon.client.next(approvalWithStatus("pending")));
+      return { dir, approval };
+    })();
+    await stopDaemon();
+
+    clock.now += 7 * 24 * 60 * 60 * 1000;
+    const expired: Approval[] = [];
+    let told: (text: string) => void = () => undefined;
+    const agentTold = new Promise<string>((resolve) => {
+      told = resolve;
+    });
+    const restarted = await startDaemon(parked.dir, "note-expiry", false, undefined, {
+      clock,
+      beforeStart: (store) => {
+        store.approvals.subscribeAll((approval) => {
+          if (approval.status === "expired") expired.push(approval);
+        });
+      },
+      onToolResult: (text) => {
+        told(text);
+      },
+    });
+    expect(await agentTold).toContain("expired");
+    expect(expired.map((approval) => approval.id)).toEqual([parked.approval.id]);
+    expect(restarted.store.approvals.waiting("owner")).toEqual([]);
+    expect(restarted.store.demoNotes.list("owner")).toEqual([]);
+
+    // A later answer finds nothing waiting, and another restart expires nothing again.
+    restarted.client.send({
+      type: "approval_decision",
+      requestId: "req-after-expiry",
+      approvalId: parked.approval.id,
+      decision: "approve",
+      digest: parked.approval.digest,
+    });
+    expect(await restarted.client.next((m) => m.type === "error")).toMatchObject({
+      code: "approval_unavailable",
+    });
+    await stopDaemon();
+    const expiredAgain: Approval[] = [];
+    await startDaemon(parked.dir, "note-expiry", false, undefined, {
+      clock,
+      beforeStart: (store) => {
+        store.approvals.subscribeAll((approval) => {
+          if (approval.status === "expired") expiredAgain.push(approval);
+        });
+      },
+    });
+    expect(expiredAgain).toEqual([]);
   });
 
   it("clears a Shopping List batch from the inbox when it is answered on the Page", async () => {
@@ -470,5 +771,81 @@ describe("Approval loop for a parked Tool call", () => {
     await client.next(approvalWithStatus("approved"));
     await client.next(agentFinished);
     expect(store.demoNotes.list("owner")).toEqual(["Buy stamps"]);
+  });
+});
+
+describe("Approval rules in force when a call runs", () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  function rules() {
+    const dir = mkdtempSync(join(tmpdir(), "alfred-approval-rules-"));
+    dirs.push(dir);
+    const store = openProfiles(join(dir, "profiles.sqlite"));
+    return {
+      approvals: store.approvals,
+      close: () => {
+        store.close();
+      },
+    };
+  }
+
+  it("asks the caller for write and destructive calls by default", () => {
+    const { approvals, close } = rules();
+    expect(approvals.route("member", "notes", "read")).toEqual({ ask: false });
+    expect(approvals.route("member", "notes", "write")).toEqual({
+      ask: true,
+      risk: "write",
+      deciderId: "member",
+    });
+    expect(approvals.route("member", "notes", "destructive")).toMatchObject({
+      risk: "destructive",
+      deciderId: "member",
+    });
+    close();
+  });
+
+  it("lets a Standing Approval cover write calls but never destructive ones", () => {
+    const { approvals, close } = rules();
+    approvals.setStandingApproval("member", "notes", true);
+    expect(approvals.route("member", "notes", "write")).toEqual({ ask: false });
+    expect(approvals.route("member", "notes", "destructive")).toMatchObject({ ask: true });
+    expect(approvals.route("other", "notes", "write")).toMatchObject({ ask: true });
+
+    approvals.setStandingApproval("member", "notes", false);
+    expect(approvals.route("member", "notes", "write")).toMatchObject({ ask: true });
+    close();
+  });
+
+  it("applies the Owner's baseline and only a Profile's stricter level", () => {
+    const { approvals, close } = rules();
+    approvals.setToolRiskLevel("notes", "read");
+    expect(approvals.route("member", "notes", "write")).toEqual({ ask: false });
+
+    approvals.setToolRiskLevel("notes", "destructive", "member");
+    expect(approvals.route("member", "notes", "write")).toMatchObject({ risk: "destructive" });
+    expect(approvals.route("other", "notes", "write")).toEqual({ ask: false });
+
+    approvals.setToolRiskLevel("notes", "write");
+    approvals.setToolRiskLevel("notes", "read", "other");
+    expect(approvals.route("other", "notes", "write")).toMatchObject({ risk: "write" });
+    close();
+  });
+
+  it("asks the Owner whenever the Owner's explicit rule covers the Tool", () => {
+    const { approvals, close } = rules();
+    approvals.setStandingApproval("member", "notes", true);
+    approvals.setOwnerExplicit("notes", true);
+    expect(approvals.route("member", "notes", "write")).toEqual({
+      ask: true,
+      risk: "write",
+      deciderId: "owner",
+    });
+
+    approvals.setOwnerExplicit("notes", false);
+    expect(approvals.route("member", "notes", "write")).toEqual({ ask: false });
+    close();
   });
 });

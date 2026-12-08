@@ -168,8 +168,14 @@ describe("WebSocket wire protocol contract", () => {
     expect(parseDaemonMessage(validFixture.daemon.snapshotWithApproval)).toEqual(
       validFixture.daemon.snapshotWithApproval,
     );
+    expect(parseClientMessage(validFixture.client.approvalDecisionDestructive)).toEqual(
+      validFixture.client.approvalDecisionDestructive,
+    );
     expect(parseDaemonMessage(validFixture.daemon.deltaApprovalRejected)).toEqual(
       validFixture.daemon.deltaApprovalRejected,
+    );
+    expect(parseDaemonMessage(validFixture.daemon.deltaApprovalRouted)).toEqual(
+      validFixture.daemon.deltaApprovalRouted,
     );
     expect(parseDaemonMessage(validFixture.daemon.errorApprovalMismatch)).toEqual(
       createErrorMessage({

@@ -71,11 +71,16 @@ class ApprovalsScreen extends StatelessWidget {
                       child: ApprovalCard(
                         approval: approval,
                         answering: client.isAnswering(approval.id),
-                        onAnswer: (ApprovalDecision decision, {String? note}) =>
-                            client.answerApproval(
+                        onAnswer:
+                            (
+                              ApprovalDecision decision, {
+                              String? note,
+                              String? password,
+                            }) => client.answerApproval(
                               approval,
                               decision,
                               note: note,
+                              password: password,
                             ),
                       ),
                     ),

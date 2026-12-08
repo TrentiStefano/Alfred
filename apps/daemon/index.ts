@@ -17,7 +17,7 @@ export {
   type PiDurableAgentRuntimeOptions,
 } from "./lib/pi-durable-runtime.ts";
 export { describeDaemon } from "./lib/describe.ts";
-export { openProfiles, type ProfileAccess } from "./lib/profiles.ts";
+export { openProfiles, type ProfileAccess, type ProfileStore } from "./lib/profiles.ts";
 export { openProfileRuntimes } from "./lib/profile-runtimes.ts";
 export {
   createSearxngConnector,
