@@ -164,6 +164,8 @@ function statusFor(decision: ApprovalDecision): "approved" | "rejected" {
 export interface ShoppingBatchApproval {
   profileId: string;
   deciderId: string;
+  /** The batch Tool's effective Risk level for the calling Profile, from the shared rules. */
+  risk: ApprovalRisk;
   operationId: string;
   agentName: string;
   threadId: string;
@@ -406,11 +408,22 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
         threadId: batch.threadId,
         tool: SHOPPING_BATCH_TOOL.name,
         toolLabel: SHOPPING_BATCH_TOOL.label,
-        risk: SHOPPING_BATCH_TOOL.risk,
+        risk: batch.risk,
         arguments: { list: batch.listName, items: batch.items },
         source: "shopping_list_batch",
         sourceRef: batch.operationId,
       }).approval;
+    },
+
+    /** Who answers the Approval for `ref` of `source`, and at which Risk level. */
+    awaiting(
+      source: ApprovalSource,
+      ref: string,
+    ): { deciderId: string; risk: ApprovalRisk } | undefined {
+      const row = db
+        .prepare("SELECT decider_id, risk FROM approvals WHERE source = ? AND source_ref = ?")
+        .get(source, ref) as { decider_id: string; risk: ApprovalRisk } | undefined;
+      return row === undefined ? undefined : { deciderId: row.decider_id, risk: row.risk };
     },
 
     announce(approval: Approval, deciderId: string): void {

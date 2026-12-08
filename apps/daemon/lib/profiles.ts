@@ -13,13 +13,18 @@ import {
   ProfileCredentialsSchema,
   ProfilePasswordSchema,
   type AgentAppearance,
+  type ApprovalRisk,
   type Profile,
   type ShoppingListAccess,
   type ShoppingListItem,
 } from "@alfred/protocol";
 import type { AgentRuntime } from "./agent-runtime.ts";
+import { SHOPPING_BATCH_TOOL } from "./tool-catalog.ts";
 
 const derive = promisify(scrypt);
+
+/** The key prefix of a Profile's one-time "grant your Standing Approval again" notice. */
+const REGRANT_NOTICE = "regrant_notice:";
 const sessionLifetime = 30 * 24 * 60 * 60 * 1000;
 
 interface Account {
@@ -83,8 +88,6 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
     );
     CREATE TABLE IF NOT EXISTS shopping_list_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     INSERT OR IGNORE INTO shopping_list_settings VALUES ('enabled', 'false');
-    INSERT OR IGNORE INTO shopping_list_settings VALUES ('agent_policy', 'explicit');
-    INSERT OR IGNORE INTO shopping_list_settings VALUES ('owner_explicit', 'false');
     CREATE TABLE IF NOT EXISTS shopping_list_operations (
       id TEXT PRIMARY KEY, profile_id TEXT NOT NULL REFERENCES profiles(id),
       request_key TEXT NOT NULL, list_id TEXT NOT NULL REFERENCES shopping_lists(id),
@@ -93,11 +96,6 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
     );
     CREATE TABLE IF NOT EXISTS shopping_list_access (
       profile_id TEXT PRIMARY KEY REFERENCES profiles(id), access TEXT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS shopping_list_standing_grants (
-      profile_id TEXT NOT NULL REFERENCES profiles(id), tool TEXT NOT NULL,
-      list_id TEXT NOT NULL REFERENCES shopping_lists(id),
-      PRIMARY KEY(profile_id, tool, list_id)
     );
     CREATE TABLE IF NOT EXISTS shopping_list_items (
       id TEXT PRIMARY KEY, text TEXT NOT NULL, checked INTEGER NOT NULL DEFAULT 0, position INTEGER NOT NULL
@@ -404,51 +402,22 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
         "INSERT INTO shopping_list_pages (profile_id, pinned) VALUES (?, ?) ON CONFLICT(profile_id) DO UPDATE SET pinned = excluded.pinned",
       ).run(profileId, Number(pinned));
     },
-    shoppingListAgentPolicy() {
-      return {
-        mode:
-          db.prepare("SELECT value FROM shopping_list_settings WHERE key = 'agent_policy'").get()
-            ?.value ?? "explicit",
-        ownerExplicit:
-          db.prepare("SELECT value FROM shopping_list_settings WHERE key = 'owner_explicit'").get()
-            ?.value === "true",
-      } as { mode: "explicit" | "automatic" | "standing"; ownerExplicit: boolean };
-    },
-    setShoppingListAgentPolicy(
-      mode: "explicit" | "automatic" | "standing",
-      ownerExplicit: boolean,
-    ): void {
-      db.prepare("UPDATE shopping_list_settings SET value = ? WHERE key = 'agent_policy'").run(
-        mode,
-      );
-      db.prepare("UPDATE shopping_list_settings SET value = ? WHERE key = 'owner_explicit'").run(
-        String(ownerExplicit),
-      );
-    },
-    shoppingListStandingGranted(profileId: string, listId: string): boolean {
+    /**
+     * Whether `profileId` has yet to see the one-time notice that its per-list Standing Approval for
+     * Shopping List batches was removed when the Shopping List moved onto the shared rules.
+     */
+    regrantNoticeShown(profileId: string): boolean {
       return (
         db
-          .prepare(
-            "SELECT 1 FROM shopping_list_standing_grants WHERE profile_id = ? AND tool = 'shopping_list_add_batch' AND list_id = ?",
-          )
-          .get(profileId, listId) !== undefined
+          .prepare("SELECT value FROM shopping_list_settings WHERE key = ?")
+          .get(`${REGRANT_NOTICE}${profileId}`)?.value === "true"
       );
     },
-    setShoppingListStandingGranted(profileId: string, listId: string, granted: boolean): boolean {
-      if (
-        granted &&
-        this.shoppingListAgentPolicy().mode === "standing" &&
-        this.shoppingListAccessFor(profileId, listId) === "edit"
-      ) {
-        db.prepare(
-          "INSERT OR IGNORE INTO shopping_list_standing_grants VALUES (?, 'shopping_list_add_batch', ?)",
-        ).run(profileId, listId);
-      } else {
-        db.prepare(
-          "DELETE FROM shopping_list_standing_grants WHERE profile_id = ? AND tool = 'shopping_list_add_batch' AND list_id = ?",
-        ).run(profileId, listId);
-      }
-      return this.shoppingListStandingGranted(profileId, listId);
+    /** Dismisses the grant-again notice for good, in the Shopping List and on Permissions alike. */
+    dismissRegrantNotice(profileId: string): void {
+      db.prepare("DELETE FROM shopping_list_settings WHERE key = ?").run(
+        `${REGRANT_NOTICE}${profileId}`,
+      );
     },
     eligibleShoppingLists(profileId: string) {
       if (!this.shoppingListEnabled()) return [];
@@ -657,12 +626,19 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
           db.exec("ROLLBACK");
           return undefined;
         }
-        const policy = this.shoppingListAgentPolicy();
-        const pending =
-          review ||
-          policy.ownerExplicit ||
-          policy.mode === "explicit" ||
-          (policy.mode === "standing" && !this.shoppingListStandingGranted(profileId, listId));
+        // The shared rules decide whether the batch asks, whom, and at which Risk level. A batch the
+        // Profile asked to review always asks the Profile, as a `write` call unless rules say more.
+        const route = this.approvals.route(
+          profileId,
+          SHOPPING_BATCH_TOOL.name,
+          SHOPPING_BATCH_TOOL.risk,
+        );
+        const ask: { risk: ApprovalRisk; deciderId: string } | undefined = route.ask
+          ? route
+          : review
+            ? { risk: "write", deciderId: profileId }
+            : undefined;
+        const pending = ask !== undefined;
         const id = randomUUID();
         const status = pending ? "pending" : "approved";
         db.prepare("INSERT INTO shopping_list_operations VALUES (?, ?, ?, ?, ?, ?, ?)").run(
@@ -674,23 +650,37 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
           status,
           new Date().toISOString(),
         );
-        if (!pending) insertShoppingListItems(db, listId, items);
-        // The Profile answers its own batch in the Approvals inbox, unless the Owner's explicit rule
-        // sends it to the Owner's inbox instead.
-        const deciderId = policy.ownerExplicit ? "owner" : profileId;
-        const approval = pending
-          ? this.approvals.parkShoppingBatch({
+        const agentName = this.mainAgentAppearance(profileId)?.name ?? DEFAULT_MAIN_AGENT_NAME;
+        if (!pending) {
+          insertShoppingListItems(db, listId, items);
+          if (!route.ask && route.standing !== undefined) {
+            this.approvals.recordStandingCall({
+              callKey: `shopping:${id}`,
               profileId,
-              deciderId,
-              operationId: id,
-              agentName: this.mainAgentAppearance(profileId)?.name ?? DEFAULT_MAIN_AGENT_NAME,
+              tool: SHOPPING_BATCH_TOOL.name,
+              agentName,
               threadId: DEFAULT_MAIN_THREAD_ID,
-              listName: this.shoppingListName(listId) ?? "Shopping List",
-              items,
-            })
-          : undefined;
+              grant: route.standing,
+            });
+          }
+        }
+        const approval =
+          ask === undefined
+            ? undefined
+            : this.approvals.parkShoppingBatch({
+                profileId,
+                deciderId: ask.deciderId,
+                risk: ask.risk,
+                operationId: id,
+                agentName,
+                threadId: DEFAULT_MAIN_THREAD_ID,
+                listName: this.shoppingListName(listId) ?? "Shopping List",
+                items,
+              });
         db.exec("COMMIT");
-        if (approval !== undefined) this.approvals.announce(approval, deciderId);
+        if (approval !== undefined && ask !== undefined) {
+          this.approvals.announce(approval, ask.deciderId);
+        }
         return { id, status, deduplicated: false };
       } catch (error) {
         db.exec("ROLLBACK");
@@ -713,18 +703,13 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
         )
         .get(id) as
         { profile_id: string; list_id: string; items: string; status: string } | undefined;
-      const ownerDecision = profileId === "owner";
-      if (
-        operation === undefined ||
-        (!ownerDecision && operation.profile_id !== profileId) ||
-        operation.status !== "pending"
-      ) {
-        return undefined;
-      }
-      const policy = this.shoppingListAgentPolicy();
-      if (ownerDecision && operation.profile_id !== "owner" && !policy.ownerExplicit) {
-        return undefined;
-      }
+      if (operation === undefined || operation.status !== "pending") return undefined;
+      // The batch's Approval names who answers it. The Profile whose Agent made it may still deny
+      // or cancel it, but only the decider may approve it.
+      const deciderId =
+        this.approvals.awaiting("shopping_list_batch", id)?.deciderId ?? operation.profile_id;
+      const decider = profileId === deciderId;
+      if (!decider && operation.profile_id !== profileId) return undefined;
       if (decision !== "approve") {
         db.prepare("UPDATE shopping_list_operations SET status = ? WHERE id = ?").run(
           decision === "cancel" ? "canceled" : "denied",
@@ -732,7 +717,7 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
         );
         return true;
       }
-      if (policy.ownerExplicit && !ownerDecision) return undefined;
+      if (!decider) return undefined;
       if (
         !this.shoppingListEnabled() ||
         this.shoppingListAccessFor(operation.profile_id, operation.list_id) !== "edit"
@@ -744,16 +729,27 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
       db.prepare("UPDATE shopping_list_operations SET status = 'approved' WHERE id = ?").run(id);
       return true;
     },
-    /** A decision from the Shopping List Page; its Approval in the inbox is resolved with it. */
+    /**
+     * A decision from the Shopping List Page; its Approval in the inbox is resolved with it. The Page
+     * has no password prompt, so a `destructive` batch is approved only from the Approvals inbox:
+     * approving one here is refused with `approval_password_required`.
+     */
     resolveShoppingListOperation(
       profileId: string,
       id: string,
       decision: "approve" | "deny" | "cancel",
-    ) {
+    ): boolean | "approval_password_required" {
       db.exec("BEGIN IMMEDIATE");
       let settled: ReturnType<ApprovalStore["settledElsewhere"]>;
       let applied: boolean | undefined;
       try {
+        if (
+          decision === "approve" &&
+          this.approvals.awaiting("shopping_list_batch", id)?.risk === "destructive"
+        ) {
+          db.exec("ROLLBACK");
+          return "approval_password_required";
+        }
         applied = this.applyShoppingListDecision(profileId, id, decision);
         if (applied === undefined) {
           db.exec("ROLLBACK");
@@ -772,22 +768,19 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
       if (settled !== undefined) this.approvals.announce(settled.approval, settled.deciderId);
       return applied;
     },
-    shoppingListOperations(profileId: string, owner: boolean) {
-      const ownerCanReview = this.shoppingListAgentPolicy().ownerExplicit;
-      const rows =
-        owner && ownerCanReview
-          ? db
-              .prepare(
-                "SELECT id, profile_id, list_id, status, created_at FROM shopping_list_operations WHERE status = 'pending' ORDER BY created_at",
-              )
-              .all()
-          : owner
-            ? []
-            : db
-                .prepare(
-                  "SELECT id, profile_id, list_id, status, created_at FROM shopping_list_operations WHERE profile_id = ? AND status = 'pending' ORDER BY created_at",
-                )
-                .all(profileId);
+    /**
+     * Pending batches `profileId`'s Agent made, and other Profiles' batches whose Approval it answers,
+     * such as under the Owner's explicit rule. Another Profile's items stay private.
+     */
+    shoppingListOperations(profileId: string) {
+      const rows = db
+        .prepare(
+          `SELECT id, profile_id, list_id, status, created_at FROM shopping_list_operations
+           WHERE status = 'pending' AND (profile_id = ? OR id IN (
+             SELECT source_ref FROM approvals WHERE source = 'shopping_list_batch' AND decider_id = ?
+           )) ORDER BY created_at`,
+        )
+        .all(profileId, profileId);
       return (
         rows as {
           id: string;
@@ -894,6 +887,7 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
     );
     return result === undefined ? "refused" : result ? "applied" : "denied";
   });
+  moveShoppingListPolicyToRules(db, store.approvals);
   return store;
 
   function replacePassword(id: string, hash: string, temporary: number): void {
@@ -910,6 +904,69 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
       db.exec("ROLLBACK");
       throw error;
     }
+  }
+}
+
+/**
+ * Moves the Shopping List's own Agent policy onto the shared Approval rules, once, as Alfred:
+ * - its Owner-explicit switch becomes Owner explicit Approval on the batch Tool;
+ * - "standing" mode lets Profiles grant Standing Approval for the batch Tool;
+ * - "automatic" mode is dropped, so its batches ask;
+ * - per-list Standing grants are removed rather than widened to every list, and each Profile that
+ *   had one sees a one-time notice to grant again.
+ * Each rule change is a no-op when already made, so an interrupted run completes on the next start.
+ */
+function moveShoppingListPolicyToRules(db: DatabaseSync, approvals: ApprovalStore): void {
+  const migration = "agent_policy_moved_to_rules";
+  if (
+    db.prepare("SELECT 1 FROM shopping_list_migrations WHERE name = ?").get(migration) !== undefined
+  ) {
+    return;
+  }
+  const setting = (key: string) =>
+    (
+      db.prepare("SELECT value FROM shopping_list_settings WHERE key = ?").get(key) as
+        { value: string } | undefined
+    )?.value;
+  const standingMode = setting("agent_policy") === "standing";
+  if (setting("owner_explicit") === "true") {
+    approvals.change("alfred", {
+      kind: "owner_explicit",
+      tool: SHOPPING_BATCH_TOOL.name,
+      required: true,
+    });
+  }
+  if (standingMode) {
+    approvals.change("alfred", {
+      kind: "standing_allowed",
+      tool: SHOPPING_BATCH_TOOL.name,
+      allowed: true,
+    });
+  }
+  const hasGrants =
+    db
+      .prepare(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'shopping_list_standing_grants'",
+      )
+      .get() !== undefined;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (hasGrants) {
+      // Grants outside "standing" mode never applied, so only those in force earn a notice.
+      if (standingMode) {
+        db.prepare(
+          `INSERT OR IGNORE INTO shopping_list_settings (key, value)
+           SELECT DISTINCT ? || profile_id, 'true' FROM shopping_list_standing_grants`,
+        ).run(REGRANT_NOTICE);
+      }
+      db.exec("DROP TABLE shopping_list_standing_grants");
+    }
+    db.exec("DELETE FROM shopping_list_settings WHERE key IN ('agent_policy', 'owner_explicit')");
+    db.prepare("INSERT INTO shopping_list_migrations VALUES (?)").run(migration);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
   }
 }
 

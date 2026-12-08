@@ -308,7 +308,6 @@ describe("shared Shopping List HTTP boundary", () => {
     });
     const activeListId = ((await created.json()) as { activeListId: string }).activeListId;
     const profileId = required(store.identity(profile.token), "authenticated Profile").id;
-    expect(store.shoppingListAgentPolicy().mode).toBe("explicit");
     const pending = store.submitShoppingListBatch(
       profileId,
       "task-1:call-1",
@@ -343,9 +342,10 @@ describe("shared Shopping List HTTP boundary", () => {
       ),
     ).toMatchObject({ id: approvedPending.id, deduplicated: true });
 
-    await request("/auth/shopping-list/settings", owner.token, {
-      enabled: true,
-      agentPolicy: { mode: "automatic", ownerExplicit: true },
+    await request("/auth/permissions/rules", owner.token, {
+      kind: "owner_explicit",
+      tool: "shopping_list_add_batch",
+      required: true,
     });
     const ownerReview = store.submitShoppingListBatch(
       profileId,
@@ -385,9 +385,15 @@ describe("shared Shopping List HTTP boundary", () => {
       "Private recipe",
     ]);
 
-    await request("/auth/shopping-list/settings", owner.token, {
-      enabled: true,
-      agentPolicy: { mode: "standing", ownerExplicit: false },
+    await request("/auth/permissions/rules", owner.token, {
+      kind: "owner_explicit",
+      tool: "shopping_list_add_batch",
+      required: false,
+    });
+    await request("/auth/permissions/rules", owner.token, {
+      kind: "standing_allowed",
+      tool: "shopping_list_add_batch",
+      allowed: true,
     });
     expect(
       required(
@@ -403,8 +409,9 @@ describe("shared Shopping List HTTP boundary", () => {
     ).toBe("pending");
     expect(
       (
-        await request("/auth/shopping-list/standing", profile.token, {
-          listId: activeListId,
+        await request("/auth/permissions/rules", profile.token, {
+          kind: "standing_approval",
+          tool: "shopping_list_add_batch",
           granted: true,
         })
       ).status,
@@ -420,6 +427,7 @@ describe("shared Shopping List HTTP boundary", () => {
       "standing-approved batch",
     );
     expect(standing.status).toBe("approved");
+    // A Standing Approval covers the Tool, not one list, but a batch sent for review still asks.
     const anotherList = store.createPrivateShoppingList(profileId, "Another");
     expect(
       required(
@@ -427,10 +435,22 @@ describe("shared Shopping List HTTP boundary", () => {
           profileId,
           "task-standing-3",
           anotherList,
-          ["Needs review"],
+          ["Other list item"],
           false,
         ),
-        "unscoped batch",
+        "batch for another list",
+      ).status,
+    ).toBe("approved");
+    expect(
+      required(
+        store.submitShoppingListBatch(
+          profileId,
+          "task-standing-4",
+          activeListId,
+          ["Needs review"],
+          true,
+        ),
+        "batch sent for review",
       ).status,
     ).toBe("pending");
     expect(store.shoppingListItems(activeListId).map((item) => item.text)).toEqual([

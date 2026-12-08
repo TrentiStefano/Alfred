@@ -49,6 +49,12 @@ export type ToolRules = z.infer<typeof ToolRulesSchema>;
 /** `GET /auth/permissions`: every Tool Alfred knows, by source then label. */
 export const PermissionsSchema = z.strictObject({
   tools: z.array(ToolRulesSchema),
+  /**
+   * Whether to show the viewer the one-time notice that its per-list Shopping List Standing Approval
+   * was removed when the Shopping List moved onto these rules, so it may grant it again. Dismissed
+   * with `POST /auth/permissions/regrant-notice`.
+   */
+  regrantNotice: z.boolean(),
 });
 export type Permissions = z.infer<typeof PermissionsSchema>;
 

@@ -245,12 +245,7 @@ export function profileHttp(store: ProfileStore) {
           access,
           pinned: store.shoppingListPinned(profileId),
           pinSuggested: store.shoppingListPinSuggested(profileId),
-          standingApproval:
-            activeListId === null
-              ? false
-              : store.shoppingListStandingGranted(profileId, activeListId),
-          standingApprovalAvailable:
-            access === "edit" && store.shoppingListAgentPolicy().mode === "standing",
+          regrantNotice: store.regrantNoticeShown(profileId),
           lists,
           activeListId,
           items: activeListId === null ? [] : store.shoppingListItems(activeListId),
@@ -285,6 +280,16 @@ export function profileHttp(store: ProfileStore) {
       ) {
         store.dismissShoppingListPinSuggestion(identity.id);
         reply(200, { pinSuggested: false });
+        return;
+      }
+      if (
+        body !== null &&
+        typeof body === "object" &&
+        "dismissRegrantNotice" in body &&
+        body.dismissRegrantNotice === true
+      ) {
+        store.dismissRegrantNotice(identity.id);
+        reply(200, { regrantNotice: false });
         return;
       }
       const change = ShoppingListItemChangeSchema.safeParse(body);
@@ -324,36 +329,6 @@ export function profileHttp(store: ProfileStore) {
       return;
     }
 
-    if (path === "/auth/shopping-list/standing" && method === "POST") {
-      const identity = store.identity(bearer);
-      if (identity === undefined) {
-        unauthorized();
-        return;
-      }
-      const body = await readJson(req);
-      if (
-        body === null ||
-        typeof body !== "object" ||
-        !("granted" in body) ||
-        typeof body.granted !== "boolean" ||
-        !("listId" in body) ||
-        typeof body.listId !== "string"
-      ) {
-        reply(400, { error: "invalid_standing_approval" });
-        return;
-      }
-      if (!store.shoppingListEnabled() || store.shoppingListAgentPolicy().mode !== "standing") {
-        reply(409, { error: "standing_approval_unavailable" });
-        return;
-      }
-      const granted = store.setShoppingListStandingGranted(identity.id, body.listId, body.granted);
-      if (body.granted && !granted) {
-        reply(403, { error: "access_denied" });
-        return;
-      }
-      reply(200, { granted });
-      return;
-    }
     if (path === "/auth/shopping-list/settings" && (method === "GET" || method === "POST")) {
       const identity = store.identity(bearer);
       if (identity === undefined || !identity.owner) {
@@ -361,10 +336,7 @@ export function profileHttp(store: ProfileStore) {
         return;
       }
       if (method === "GET") {
-        reply(200, {
-          ...store.shoppingListSettings(),
-          agentPolicy: store.shoppingListAgentPolicy(),
-        });
+        reply(200, store.shoppingListSettings());
         return;
       }
       const body = await readJson(req);
@@ -397,26 +369,8 @@ export function profileHttp(store: ProfileStore) {
           return;
         }
       }
-      if ("agentPolicy" in body) {
-        if (body.agentPolicy === null || typeof body.agentPolicy !== "object") {
-          reply(400, { error: "invalid_settings" });
-          return;
-        }
-        const policy = body.agentPolicy as Record<string, unknown>;
-        if (
-          !["explicit", "automatic", "standing"].includes(String(policy.mode)) ||
-          typeof policy.ownerExplicit !== "boolean"
-        ) {
-          reply(400, { error: "invalid_settings" });
-          return;
-        }
-        store.setShoppingListAgentPolicy(
-          policy.mode as "explicit" | "automatic" | "standing",
-          policy.ownerExplicit,
-        );
-      }
       store.setShoppingListEnabled(body.enabled);
-      reply(200, { ...store.shoppingListSettings(), agentPolicy: store.shoppingListAgentPolicy() });
+      reply(200, store.shoppingListSettings());
       return;
     }
 
@@ -426,7 +380,7 @@ export function profileHttp(store: ProfileStore) {
         unauthorized();
         return;
       }
-      reply(200, { operations: store.shoppingListOperations(identity.id, identity.owner) });
+      reply(200, { operations: store.shoppingListOperations(identity.id) });
       return;
     }
     const operationRoute = /^\/auth\/shopping-list\/operations\/([a-zA-Z0-9-]{36})$/.exec(path);
@@ -451,6 +405,11 @@ export function profileHttp(store: ProfileStore) {
         operationRoute[1] ?? "",
         body.decision as "approve" | "deny" | "cancel",
       );
+      if (accepted === "approval_password_required") {
+        // Approved only in the Approvals inbox, where the password is asked for.
+        reply(409, { resolved: false, error: accepted });
+        return;
+      }
       reply(accepted ? 200 : 409, { resolved: accepted });
       return;
     }

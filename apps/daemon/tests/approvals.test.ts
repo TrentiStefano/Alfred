@@ -377,7 +377,7 @@ describe("Approval loop for a parked Tool call", () => {
       arguments: { listId: "shared", items: ["Flour", "Olive oil"] },
     });
     daemon.store.setShoppingListEnabled(true);
-    daemon.store.setShoppingListAgentPolicy("explicit", false);
+
     await daemon.client.next(isSnapshot);
     daemon.client.send(
       createSubmitMessage({
@@ -429,7 +429,7 @@ describe("Approval loop for a parked Tool call", () => {
     });
     const rejected = approvalOf(await client.next(approvalWithStatus("rejected")));
     expect(rejected.note).toBe("This could no longer be applied, so nothing changed.");
-    expect(store.shoppingListOperations("owner", false)).toEqual([]);
+    expect(store.shoppingListOperations("owner")).toEqual([]);
     expect(store.shoppingListItems("shared")).toEqual([]);
   });
 
@@ -440,7 +440,10 @@ describe("Approval loop for a parked Tool call", () => {
       arguments: { listId: "shared", items: ["Tea"] },
     });
     daemon.store.setShoppingListEnabled(true);
-    daemon.store.setShoppingListAgentPolicy("explicit", true);
+    daemon.store.approvals.change(
+      { id: "owner", owner: true },
+      { kind: "owner_explicit", tool: "shopping_list_add_batch", required: true },
+    );
     await daemon.client.next(isSnapshot);
     daemon.client.send(
       createSubmitMessage({
@@ -778,7 +781,7 @@ describe("Approval loop for a parked Tool call", () => {
 
   it("clears a Shopping List batch from the inbox when it is answered on the Page", async () => {
     const { client, store, origin, token, approval } = await parkShoppingBatch("shopping-page");
-    const operation = store.shoppingListOperations("owner", false)[0];
+    const operation = store.shoppingListOperations("owner")[0];
 
     const response = await fetch(`${origin}/auth/shopping-list/operations/${operation?.id ?? ""}`, {
       method: "POST",

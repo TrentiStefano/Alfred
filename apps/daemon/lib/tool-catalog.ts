@@ -82,8 +82,8 @@ export function catalogTool(name: string): CatalogTool | undefined {
 }
 
 /**
- * The Tools whose calls the Approval gate routes by the shared rules. The Shopping List's Tools
- * still follow the Module's own policy until it moves onto these rules.
+ * The Tools whose calls the Approval gate routes by the shared rules. A Shopping List batch is
+ * routed by the same rules when it is submitted, since it parks as a batch rather than a call.
  */
 export const GATED_TOOLS: ReadonlyMap<string, CatalogTool> = new Map(
   [SAVE_NOTE_TOOL, DELETE_NOTE_TOOL, SEARXNG_SEARCH_TOOL].map((tool) => [tool.name, tool]),
