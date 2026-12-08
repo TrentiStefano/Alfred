@@ -1,0 +1,48 @@
+# Builds the per-account Desktop installer from a Flutter release bundle.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)]
+    [ValidatePattern('^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$')]
+    [string]$Version,
+
+    [Parameter(Mandatory)]
+    [string]$Bundle,
+
+    [Parameter(Mandatory)]
+    [string]$Runtime,
+
+    [Parameter(Mandatory)]
+    [string]$Output,
+
+    [string]$Compiler = 'ISCC.exe'
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+$Bundle = (Resolve-Path -LiteralPath $Bundle).Path
+$Runtime = (Resolve-Path -LiteralPath $Runtime).Path
+$Output = (New-Item -ItemType Directory -Force -Path $Output).FullName
+$Compiler = (Get-Command -CommandType Application $Compiler).Source
+
+foreach ($name in @('alfred_client.exe', 'flutter_windows.dll', 'flutter_secure_storage_windows_plugin.dll', 'data/app.so', 'data/icudtl.dat')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $Bundle $name) -PathType Leaf)) {
+        throw "The Flutter release bundle is missing $name."
+    }
+}
+
+foreach ($name in @('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $Runtime $name) -PathType Leaf)) {
+        throw "The Visual C++ x64 runtime is missing $name."
+    }
+}
+
+$definition = Join-Path $PSScriptRoot '../../packaging/windows/alfred-desktop.iss'
+& $Compiler "/DAppVersion=$Version" "/DSourceDir=$Bundle" "/DRuntimeDir=$Runtime" "/DOutputDir=$Output" $definition
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+$installer = Join-Path $Output "Alfred-Setup-$Version-windows-x64.exe"
+if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) {
+    throw 'The compiler did not produce the Alfred Desktop installer.'
+}
+Write-Output $installer
