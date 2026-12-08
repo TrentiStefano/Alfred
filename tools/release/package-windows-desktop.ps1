@@ -31,6 +31,13 @@ foreach ($name in @('alfred_client.exe', 'flutter_windows.dll', 'flutter_secure_
     }
 }
 
+$desktopBinary = Get-Item -LiteralPath (Join-Path $Bundle 'alfred_client.exe')
+$fileVersion = $desktopBinary.VersionInfo
+$bundleVersion = '{0}.{1}.{2}' -f $fileVersion.FileMajorPart, $fileVersion.FileMinorPart, $fileVersion.FileBuildPart
+if ($bundleVersion -ne $Version) {
+    throw "The Desktop binary version is $bundleVersion. Expected $Version."
+}
+
 foreach ($name in @('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
     if (-not (Test-Path -LiteralPath (Join-Path $Runtime $name) -PathType Leaf)) {
         throw "The Visual C++ x64 runtime is missing $name."

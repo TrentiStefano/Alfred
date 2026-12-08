@@ -100,8 +100,10 @@ async function main(): Promise<void> {
     if (key.asymmetricKeyType !== "ed25519")
       throw new Error("The release signing key must be Ed25519");
     const manifest = await makeManifest(version, directory);
-    await writeFile(manifestPath, manifest);
-    await writeFile(signaturePath, sign(null, manifest, key).toString("base64") + "\n");
+    await writeFile(manifestPath, manifest, { flag: "wx" });
+    await writeFile(signaturePath, sign(null, manifest, key).toString("base64") + "\n", {
+      flag: "wx",
+    });
     return;
   }
 

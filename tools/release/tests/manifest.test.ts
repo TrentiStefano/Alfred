@@ -59,6 +59,8 @@ test("a signed Alfred release detects changed metadata, installers, and missing 
       });
     const manifestFile = join(directory, "release-manifest.json");
     const signedBytes = readFileSync(manifestFile);
+    expect(check("sign").status).toBe(1);
+    expect(readFileSync(manifestFile)).toEqual(signedBytes);
     writeFileSync(manifestFile, Buffer.concat([signedBytes, Buffer.from(" ")]));
     expect(check("verify")).toMatchObject({
       status: 1,
