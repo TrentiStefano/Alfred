@@ -4,6 +4,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 
 import 'agent_appearance.dart';
+import 'ws_protocol.dart' show RuleChange;
 
 abstract interface class ProfileSessionStorage {
   Future<String?> read(String key);
@@ -296,6 +297,18 @@ class ProfileClient {
       body: change,
     ) as Map<String, Object?>;
     return ToolRules.fromJson(result['tool']);
+  }
+
+  /// The rule-change history the signed-in Profile may read, oldest first:
+  /// every change for the Owner, the changes that affect a Profile's calls.
+  Future<List<RuleChange>> loadRuleHistory(String token) async {
+    final Map<String, Object?> result = await _request(
+      '/auth/permissions/history',
+      token: token,
+    ) as Map<String, Object?>;
+    return (result['changes']! as List<Object?>)
+        .map(RuleChange.fromJsonObject)
+        .toList(growable: false);
   }
 
   Future<AgentAppearance?> loadAgentAppearance(String token) async {

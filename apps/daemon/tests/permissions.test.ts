@@ -423,6 +423,47 @@ describe("Approval rules on the Permissions page", () => {
     ]);
     expect(history.changes.every((entry) => !Number.isNaN(Date.parse(entry.at)))).toBe(true);
   });
+
+  it("shows a Profile the household changes that affect its calls, including Alfred's own", async () => {
+    const daemon = await startDaemon({
+      beforeStart: (store) => {
+        // A migration on start changes a rule as Alfred.
+        store.approvals.change("alfred", {
+          kind: "owner_explicit",
+          tool: "alfred_delete_note",
+          required: true,
+        });
+      },
+    });
+    const member = await daemon.addMember();
+    await daemon.request("/auth/permissions/rules", daemon.ownerToken, {
+      kind: "risk_level",
+      tool: "alfred_save_note",
+      risk: "destructive",
+    });
+
+    const response = await daemon.request("/auth/permissions/history", member.token);
+
+    expect(response.status).toBe(200);
+    const { changes } = RuleHistorySchema.parse(response.body);
+    expect(
+      changes.map(({ actor, tool, kind, profile, from, to }) => [
+        actor,
+        tool,
+        kind,
+        profile,
+        from,
+        to,
+      ]),
+    ).toEqual([
+      [null, "alfred_delete_note", "owner_explicit", null, false, true],
+      ["owner", "alfred_save_note", "risk_level", null, null, "destructive"],
+    ]);
+    expect(await daemon.request("/auth/permissions/history", "")).toEqual({
+      status: 401,
+      body: { error: "unauthorized" },
+    });
+  });
   it("keeps the rules of a Tool that is no longer registered and shows it as not available", async () => {
     const daemon = await startDaemon({
       beforeStart: (store) => {

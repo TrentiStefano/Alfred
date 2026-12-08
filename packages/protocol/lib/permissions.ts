@@ -92,7 +92,10 @@ export const RuleChangeSchema = z.strictObject({
 });
 export type RuleChange = z.infer<typeof RuleChangeSchema>;
 
-/** `GET /auth/permissions/history`: rule changes, oldest first. */
+/**
+ * `GET /auth/permissions/history`: rule changes, oldest first. The Owner reads every entry; a
+ * Profile reads the household changes and those made to its own rules.
+ */
 export const RuleHistorySchema = z.strictObject({
   changes: z.array(RuleChangeSchema),
 });

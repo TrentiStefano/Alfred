@@ -281,9 +281,18 @@ export function createApprovalRules(db: DatabaseSync, now: () => number) {
       return rulesOf(request.tool, actor === "alfred" ? OWNER_ID : actor.id);
     },
 
-    /** Every recorded rule change, oldest first. */
-    history(): RuleChange[] {
-      const rows = db.prepare(`${historySelect} ORDER BY c.id`).all() as unknown as HistoryRow[];
+    /**
+     * Recorded rule changes, oldest first: every one for the Owner, or for another `viewer` only
+     * those that affect its calls (household rules and rules for that Profile).
+     */
+    history(viewer?: { id: string; owner: boolean }): RuleChange[] {
+      const rows = (viewer === undefined || viewer.owner
+        ? db.prepare(`${historySelect} ORDER BY c.id`).all()
+        : db
+            .prepare(
+              `${historySelect} WHERE c.profile_id IS NULL OR c.profile_id = ? ORDER BY c.id`,
+            )
+            .all(viewer.id)) as unknown as HistoryRow[];
       return rows.map(toChange);
     },
 
