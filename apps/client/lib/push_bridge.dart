@@ -18,6 +18,9 @@ abstract interface class PushBridge {
   Future<Map<String, Object?>> subscribe(String publicKey);
 
   Future<void> unsubscribe();
+
+  /// Shows [count] on the Home Screen icon, or clears it at zero.
+  Future<void> setBadge(int count);
 }
 
 /// The platform's push API; unsupported outside the web app.

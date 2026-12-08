@@ -88,6 +88,7 @@ class _AlfredAppState extends State<AlfredApp> {
       onProfile: profile,
       onSessionExpired: expired,
       initialApprovalId: _approvalLinkFor(session),
+      pushBridge: widget.pushBridge,
     );
     return MaterialApp(
       title: 'Alfred',

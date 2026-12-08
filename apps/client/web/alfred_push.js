@@ -60,5 +60,16 @@
       const subscription = await pushManager.getSubscription();
       if (subscription !== null) await subscription.unsubscribe();
     },
+
+    /** The Home Screen icon badge: how many Approvals wait. Zero clears it. */
+    async setBadge(count) {
+      if (typeof navigator.setAppBadge !== "function") return;
+      try {
+        if (count > 0) await navigator.setAppBadge(count);
+        else await navigator.clearAppBadge();
+      } catch (_) {
+        // The person turned badges off for Alfred; the inbox still shows the count.
+      }
+    },
   };
 })();

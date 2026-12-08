@@ -42,6 +42,8 @@ import {
 
 const OWNER_PASSWORD = "example-push-owner-password";
 const APP_ORIGIN = "https://alfred-dev.example.ts.net";
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
 
 interface Received {
   path: string;
@@ -137,7 +139,16 @@ describe("iPhone notifications for new Approvals", () => {
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
-  async function startDaemon(pushStatus: () => number = () => 201) {
+  async function startDaemon(
+    options: {
+      pushStatus?: () => number;
+      /** The clock Approvals expire and remind by. */
+      clock?: { now: number };
+      retryDelaysMs?: number[];
+    } = {},
+  ) {
+    const pushStatus = options.pushStatus ?? (() => 201);
+    const { clock } = options;
     const dir = mkdtempSync(join(tmpdir(), "alfred-push-"));
     dirs.push(dir);
     const keyPath = join(dir, "secrets", "vapid.json");
@@ -152,25 +163,41 @@ describe("iPhone notifications for new Approvals", () => {
     ]);
     const models = createModels();
     models.setProvider(faux.provider);
-    const profiles = openProfileRuntimes(dir, (sqlitePath, _owner, profileId, store) =>
-      createPiDurableAgentRuntime({
-        sqlitePath,
-        models,
-        model: { provider: faux.provider.id, modelId: faux.getModel().id },
-        retry: { enabled: false },
-        approvals: { store: store.approvals, notes: store.demoNotes, profileId },
-      }),
+    const profiles = openProfileRuntimes(
+      dir,
+      (sqlitePath, _owner, profileId, store) =>
+        createPiDurableAgentRuntime({
+          sqlitePath,
+          models,
+          model: { provider: faux.provider.id, modelId: faux.getModel().id },
+          retry: { enabled: false },
+          approvals: { store: store.approvals, notes: store.demoNotes, profileId },
+        }),
+      clock === undefined ? {} : { now: () => clock.now },
     );
     await profiles.store.bootstrap("owner", OWNER_PASSWORD);
     const notifiedWaiters: ((devices: number) => void)[] = [];
     const sentWaiters: ((status: number) => void)[] = [];
-    const stop = startApprovalNotifications({
-      approvals: profiles.store.approvals,
-      subscriptions: profiles.store.pushSubscriptions,
-      keys: vapid,
-      onNotified: (_approval, devices) => notifiedWaiters.shift()?.(devices),
-      onSent: (_endpoint, status) => sentWaiters.shift()?.(status),
-    });
+    const gaveUpWaiters: (() => void)[] = [];
+    let reminders = 0;
+    let stopNotifier: () => void = () => undefined;
+    /** Starts the daemon's notifier, as the daemon does on every start. */
+    const startNotifier = () => {
+      stopNotifier = startApprovalNotifications({
+        approvals: profiles.store.approvals,
+        subscriptions: profiles.store.pushSubscriptions,
+        keys: vapid,
+        ...(clock === undefined ? {} : { now: () => clock.now }),
+        ...(options.retryDelaysMs === undefined ? {} : { retryDelaysMs: options.retryDelaysMs }),
+        onNotified: (_approval, devices, notice) => {
+          if (notice === "reminder") reminders += 1;
+          else notifiedWaiters.shift()?.(devices);
+        },
+        onSent: (_endpoint, status) => sentWaiters.shift()?.(status),
+        onGaveUp: () => gaveUpWaiters.shift()?.(),
+      });
+    };
+    startNotifier();
     const server: DaemonServer = await startDaemonServer({
       host: "127.0.0.1",
       port: 0,
@@ -181,7 +208,9 @@ describe("iPhone notifications for new Approvals", () => {
     const push = await startPushService(pushStatus);
     closers.push(
       () => server.close(),
-      stop,
+      () => {
+        stopNotifier();
+      },
       () => push.close(),
     );
     const origin = `http://127.0.0.1:${String(server.port)}`;
@@ -203,7 +232,7 @@ describe("iPhone notifications for new Approvals", () => {
       return { status: response.status, json: await response.json() };
     }
     /** Ask the Agent to save a note, which parks the call and creates an Approval. */
-    async function parkApproval(token: string): Promise<void> {
+    async function parkApproval(token: string) {
       const ws = new WebSocket(`ws://127.0.0.1:${String(server.port)}/ws`);
       closers.push(() => {
         ws.close();
@@ -220,7 +249,10 @@ describe("iPhone notifications for new Approvals", () => {
           }),
         ),
       );
-      await waitFor(ws, (m) => m.type === "delta" && m.event.kind === "approval");
+      const parked = await waitFor(ws, (m) => m.type === "delta" && m.event.kind === "approval");
+      if (parked.type !== "delta" || parked.event.kind !== "approval")
+        throw new Error("no Approval");
+      return { ws, approval: parked.event.approval };
     }
     const rotate = () => {
       rotateVapidKeys(keyPath, "mailto:owner@example.invalid");
@@ -228,6 +260,16 @@ describe("iPhone notifications for new Approvals", () => {
     };
     return {
       push,
+      store: profiles.store,
+      /** Stops the notifier and starts a new one, as a daemon restart would. */
+      restartNotifier: () => {
+        stopNotifier();
+        startNotifier();
+      },
+      /** How many reminders every notifier so far has sent. */
+      reminders: () => reminders,
+      /** Resolves when a device could not be reached after every retry. */
+      nextGaveUp: () => new Promise<void>((resolve) => gaveUpWaiters.push(resolve)),
       signIn,
       call,
       parkApproval,
@@ -301,6 +343,7 @@ describe("iPhone notifications for new Approvals", () => {
     const message = DeclarativePushSchema.parse(JSON.parse(plain));
     expect(message.notification.title).toBe("Alfred needs your Approval");
     expect(message.notification.body).toBe("Alfred wants to: Save a note");
+    expect(message.notification.app_badge).toBe("1");
     expect(message.notification.navigate).toMatch(
       new RegExp(`^${APP_ORIGIN}/approvals/apv-[0-9a-f-]+$`),
     );
@@ -329,19 +372,123 @@ describe("iPhone notifications for new Approvals", () => {
     expect(daemon.push.received).toEqual([]);
   });
 
-  it("forgets a subscription the push service says is gone", async () => {
-    const daemon = await startDaemon(() => 410);
+  it.each([404, 410])(
+    "forgets a subscription the push service answers %i for, without retrying",
+    async (gone) => {
+      const daemon = await startDaemon({ pushStatus: () => gone, retryDelaysMs: [1, 1] });
+      const token = await daemon.signIn();
+      await daemon.call(token, "/auth/push/enable", {
+        endpoint: daemon.push.url("gone"),
+        keys: newDevice().keys,
+        appOrigin: APP_ORIGIN,
+      });
+
+      const sent = daemon.nextSent();
+      await daemon.parkApproval(token);
+      expect(await sent).toBe(gone);
+      expect((await daemon.call(token, "/auth/push")).json).toMatchObject({ enabled: false });
+      expect(daemon.push.received).toHaveLength(1);
+    },
+  );
+
+  it("retries a failed send with backoff until the push service takes it", async () => {
+    const answers = [500, 503, 201];
+    const daemon = await startDaemon({
+      pushStatus: () => answers.shift() ?? 201,
+      retryDelaysMs: [1, 1, 1],
+    });
     const token = await daemon.signIn();
     await daemon.call(token, "/auth/push/enable", {
-      endpoint: daemon.push.url("gone"),
+      endpoint: daemon.push.url("phone"),
       keys: newDevice().keys,
       appOrigin: APP_ORIGIN,
     });
 
     const sent = daemon.nextSent();
     await daemon.parkApproval(token);
-    expect(await sent).toBe(410);
-    expect((await daemon.call(token, "/auth/push")).json).toMatchObject({ enabled: false });
+    expect(await sent).toBe(201);
+    for (let attempt = 0; attempt < 3; attempt += 1) await daemon.push.next();
+    expect(daemon.push.received).toEqual([]);
+  });
+
+  it("gives up after a bounded number of retries and keeps the Approval in the inbox", async () => {
+    const daemon = await startDaemon({ pushStatus: () => 500, retryDelaysMs: [1, 1] });
+    const token = await daemon.signIn();
+    await daemon.call(token, "/auth/push/enable", {
+      endpoint: daemon.push.url("down"),
+      keys: newDevice().keys,
+      appOrigin: APP_ORIGIN,
+    });
+
+    const gaveUp = daemon.nextGaveUp();
+    const { approval } = await daemon.parkApproval(token);
+    await gaveUp;
+    for (let attempt = 0; attempt < 3; attempt += 1) await daemon.push.next();
+    expect(daemon.push.received).toEqual([]);
+    expect(daemon.store.approvals.waiting("owner").map((a) => a.id)).toEqual([approval.id]);
+    expect((await daemon.call(token, "/auth/push")).json).toMatchObject({ enabled: true });
+  });
+
+  it("reminds once a day before expiry, even across a restart", async () => {
+    const clock = { now: Date.now() };
+    const daemon = await startDaemon({ clock });
+    const device = newDevice();
+    const token = await daemon.signIn();
+    await daemon.call(token, "/auth/push/enable", {
+      endpoint: daemon.push.url("phone"),
+      keys: device.keys,
+      appOrigin: APP_ORIGIN,
+    });
+    await daemon.parkApproval(token);
+    await daemon.push.next();
+
+    daemon.restartNotifier();
+    expect(daemon.reminders()).toBe(0);
+
+    clock.now += 6 * DAY + HOUR;
+    daemon.restartNotifier();
+    const reminder = await daemon.push.next();
+    const message = DeclarativePushSchema.parse(JSON.parse(device.decrypt(reminder.body)));
+    expect(message.notification.title).toBe("Alfred still needs your Approval");
+    expect(message.notification.body).toBe("Alfred wants to: Save a note. It expires in a day.");
+    expect(message.notification.app_badge).toBe("1");
+    expect(Number(reminder.headers.ttl)).toBeLessThanOrEqual(DAY / 1000 - HOUR / 1000);
+
+    daemon.restartNotifier();
+    expect(daemon.reminders()).toBe(1);
+    expect(daemon.push.received).toEqual([]);
+  });
+
+  it("sends no reminder for an Approval answered before then", async () => {
+    const clock = { now: Date.now() };
+    const daemon = await startDaemon({ clock });
+    const token = await daemon.signIn();
+    await daemon.call(token, "/auth/push/enable", {
+      endpoint: daemon.push.url("phone"),
+      keys: newDevice().keys,
+      appOrigin: APP_ORIGIN,
+    });
+    const { ws, approval } = await daemon.parkApproval(token);
+    await daemon.push.next();
+    ws.send(
+      JSON.stringify({
+        type: "approval_decision",
+        requestId: "req-answer-early",
+        approvalId: approval.id,
+        decision: "reject",
+        digest: approval.digest,
+      }),
+    );
+    await waitFor(
+      ws,
+      (m) =>
+        m.type === "delta" && m.event.kind === "approval" && m.event.approval.status === "rejected",
+    );
+
+    clock.now += 6 * DAY + HOUR;
+    daemon.restartNotifier();
+    expect(daemon.reminders()).toBe(0);
+    expect(daemon.push.received).toEqual([]);
   });
 
   it("rotating the keys turns every device's notifications off", async () => {

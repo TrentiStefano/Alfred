@@ -117,6 +117,9 @@ On the iPhone (iOS 18.4 or later):
 
 Keep the tailnet address out of commits, issues and screenshots.
 
+To check Approvals, notifications and the badge on a real iPhone, follow
+[iphone-checklist.md](iphone-checklist.md).
+
 ### Option B — Desktop client
 
 The Windows build requires the MSVC ATL component for the secure-storage plugin.
