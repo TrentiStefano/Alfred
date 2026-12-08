@@ -63,7 +63,9 @@ For a destructive call, ask Alfred to delete that note:
 - [ ] Answer the other. The icon's badge clears.
 
 If no badge appears, check **Settings → Notifications → Alfred → Badges** on
-the iPhone.
+the iPhone. iOS cannot update the badge silently, so after you answer on the PC
+the iPhone icon keeps its old number until the next notification or until you
+open Alfred.
 
 ## 5. Sign out
 

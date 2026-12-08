@@ -385,7 +385,7 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
     now,
 
     /** Listen to every Profile's Approval changes, such as to notify devices. Returns `stop`. */
-    subscribeAll(listener: (approval: Approval, profileId: string) => void): () => void {
+    subscribeAll(listener: (approval: Approval, deciderId: string) => void): () => void {
       allProfileListeners.add(listener);
       return () => allProfileListeners.delete(listener);
     },
@@ -579,10 +579,7 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
 
     /** How many Approvals wait for `deciderId`: the number on the app's badge. */
     waitingCount(deciderId: string): number {
-      const row = db
-        .prepare("SELECT COUNT(*) AS n FROM approvals WHERE decider_id = ? AND status = 'pending'")
-        .get(deciderId) as { n: number };
-      return row.n;
+      return this.waiting(deciderId).length;
     },
 
     /**

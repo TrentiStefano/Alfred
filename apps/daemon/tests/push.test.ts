@@ -130,7 +130,7 @@ function waitFor(ws: WebSocket, match: (m: DaemonMessage) => boolean): Promise<D
   });
 }
 
-describe("iPhone notifications for new Approvals", () => {
+describe("iPhone notifications for Approvals", () => {
   const dirs: string[] = [];
   const closers: (() => Promise<void> | void)[] = [];
 

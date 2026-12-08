@@ -137,7 +137,7 @@ export function approvalNotification(
 }
 
 /** Waits between attempts to deliver one notification; its length bounds the retries. */
-export const DEFAULT_RETRY_DELAYS_MS = [5_000, 30_000, 120_000] as const;
+const DEFAULT_RETRY_DELAYS_MS = [5_000, 30_000, 120_000] as const;
 
 export interface ApprovalNotifierOptions {
   approvals: ApprovalStore;
@@ -186,17 +186,13 @@ export function startApprovalNotifications(options: ApprovalNotifierOptions): ()
     deciderId: string,
     notice: ApprovalNotice,
   ): Promise<void> {
-    const payload = approvalNotification(
-      approval,
-      target.appOrigin,
-      options.approvals.waitingCount(deciderId),
-      notice,
-    );
     for (let attempt = 0; ; attempt += 1) {
       let status: number | undefined;
       try {
+        // Counted on every attempt: a retry minutes later must not put a stale number on the icon.
+        const badge = options.approvals.waitingCount(deciderId);
         status = await sendPush(options.keys(), target, {
-          payload,
+          payload: approvalNotification(approval, target.appOrigin, badge, notice),
           ttlSeconds: Math.max(0, (Date.parse(approval.expiresAt) - now()) / 1000),
           urgency: "high",
           topicKey: approval.id,
@@ -209,13 +205,14 @@ export function startApprovalNotifications(options: ApprovalNotifierOptions): ()
         options.onSent?.(target.endpoint, status);
         return;
       }
+      if (isStopped()) return;
       const delay = delays[attempt];
-      // Stop when retries run out, or once nobody needs telling: it was answered or expired.
-      if (delay === undefined || isStopped()) {
+      if (delay === undefined) {
         options.onGaveUp?.(target.endpoint);
         return;
       }
       await wait(delay);
+      // Nobody needs telling once it was answered or expired.
       if (isStopped() || options.approvals.pendingFor(deciderId, approval.id) === undefined) {
         return;
       }

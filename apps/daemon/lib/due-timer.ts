@@ -1,4 +1,4 @@
-/** setTimeout cannot wait longer than about 24 days; a later time is checked again after this. */
+/** The longest single wait: a later due time is simply checked again after it. */
 const MAX_WAIT_MS = 60 * 60 * 1000;
 
 /** How long to wait before running again after a run reported a failure. */
