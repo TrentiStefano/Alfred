@@ -11,8 +11,15 @@ export const SAVE_NOTE_TOOL = {
   risk: "write",
 } as const;
 
+/** The fake `destructive` Tool, whose Approval needs the Profile's password. */
+export const DELETE_NOTE_TOOL = {
+  name: "alfred_delete_note",
+  label: "Delete a note",
+  risk: "destructive",
+} as const;
+
 /**
- * Where the fake Tool's effect lands: one row per run, so a call that ran twice shows up twice.
+ * Where the fake Tools' effects land: one row per run, so a call that ran twice shows up twice.
  * It touches no System of record.
  */
 export function createDemoNoteStore(db: DatabaseSync, now: () => number = Date.now) {
@@ -32,6 +39,14 @@ export function createDemoNoteStore(db: DatabaseSync, now: () => number = Date.n
       ).run(profileId, callKey, text, new Date(now()).toISOString());
     },
 
+    /** Deletes the Profile's notes with exactly `text`, and returns how many there were. */
+    delete(profileId: string, text: string): number {
+      return Number(
+        db.prepare("DELETE FROM demo_notes WHERE profile_id = ? AND text = ?").run(profileId, text)
+          .changes,
+      );
+    },
+
     list(profileId: string): string[] {
       const rows = db
         .prepare("SELECT text FROM demo_notes WHERE profile_id = ? ORDER BY id")
@@ -47,7 +62,7 @@ export function createSaveNoteTool(notes: DemoNoteStore, profileId: string) {
   const saveNote = {
     name: SAVE_NOTE_TOOL.name,
     description:
-      "Save a short note for the Profile. This demo Tool touches no System of record and always waits for the Profile's Approval. Risk level: write.",
+      "Save a short note for the Profile. This demo Tool touches no System of record and waits for an Approval unless a Standing Approval covers it. Risk level: write.",
     parameters: obj({ text: str({ minLength: 1, maxLength: 500 }) }),
     risk: SAVE_NOTE_TOOL.risk,
     replay: "safe" as const,
@@ -58,5 +73,19 @@ export function createSaveNoteTool(notes: DemoNoteStore, profileId: string) {
       });
     },
   } satisfies ToolRegistration<Schema<{ text: string }>> & { risk: RiskLevel };
-  return defineExtension({ name: "alfred_demo_notes", tools: [saveNote] });
+  const deleteNote = {
+    name: DELETE_NOTE_TOOL.name,
+    description:
+      "Delete the Profile's notes with exactly this text. This demo Tool touches no System of record and always waits for the Profile's Approval and password. Risk level: destructive.",
+    parameters: obj({ text: str({ minLength: 1, maxLength: 500 }) }),
+    risk: DELETE_NOTE_TOOL.risk,
+    replay: "safe" as const,
+    execute: ({ text }) => {
+      const deleted = notes.delete(profileId, text);
+      return Promise.resolve({
+        output: [{ type: "text" as const, text: `Deleted ${String(deleted)} note(s): ${text}` }],
+      });
+    },
+  } satisfies ToolRegistration<Schema<{ text: string }>> & { risk: RiskLevel };
+  return defineExtension({ name: "alfred_demo_notes", tools: [saveNote, deleteNote] });
 }

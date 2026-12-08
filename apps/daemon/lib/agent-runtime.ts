@@ -43,8 +43,8 @@ export interface AgentRuntime {
     listener: (delta: ThreadDeltaEvent) => void,
   ): Promise<ThreadSubscription>;
   submit(input: SubmitInput): Promise<SubmitResult>;
-  /** Wake a parked Tool call with its Approval's answer; the change arrives as an `approval` delta. */
-  answerApproval?(answer: ApprovalAnswer): Promise<void>;
+  /** Wake a parked Tool call after its Approval was answered or expired; the gate reads the outcome. */
+  wakeApproval?(taskId: number, approvalId: string): Promise<void>;
   close?(): Promise<void>;
 }
 

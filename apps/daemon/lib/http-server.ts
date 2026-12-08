@@ -5,6 +5,7 @@ import { createStubAgentRuntime, type AgentRuntime } from "./agent-runtime.ts";
 import { attachWebSocketServer } from "./ws-server.ts";
 import { profileHttp } from "./profile-http.ts";
 import type { ProfileAccess } from "./profiles.ts";
+import { startApprovalExpiry } from "./approval-answers.ts";
 import { webAppHandler } from "./web-app.ts";
 import { pushHttp, type PushEndpointPolicy } from "./push-http.ts";
 
@@ -123,10 +124,21 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     });
   });
 
+  // Approvals that came due while the daemon was down expire now; the rest when their time comes.
+  const stopExpiry =
+    options.profiles === undefined
+      ? undefined
+      : startApprovalExpiry(options.profiles, (error) => {
+          process.stderr.write(
+            `alfred-daemon could not expire an Approval: ${error instanceof Error ? error.message : String(error)}\n`,
+          );
+        });
+
   const address = server.address() as AddressInfo;
   return {
     port: address.port,
     close: async () => {
+      stopExpiry?.();
       await wsServer.close();
       server.closeIdleConnections();
       await new Promise<void>((resolve, reject) => {

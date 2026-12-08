@@ -532,9 +532,13 @@ class _ThreadScreenState extends State<ThreadScreen> {
   }
 
   /// Waiting Approvals sit above the composer, so the Thread shows what it is
-  /// blocked on. Their area scrolls when several wait on a small screen.
+  /// blocked on. Their area scrolls when several wait on a small screen. An
+  /// Approval routed here from another Profile's Agent blocks that Profile's
+  /// Thread, not this one, so it waits in the inbox only.
   Widget _buildApprovals() {
-    final List<Approval> approvals = _client.pendingApprovals;
+    final List<Approval> approvals = _client.pendingApprovals
+        .where((Approval approval) => approval.requestedBy == null)
+        .toList();
     if (approvals.isEmpty) return const SizedBox.shrink();
     return ConstrainedBox(
       constraints: BoxConstraints(
@@ -550,8 +554,17 @@ class _ThreadScreenState extends State<ThreadScreen> {
                 child: ApprovalCard(
                   approval: approval,
                   answering: _client.isAnswering(approval.id),
-                  onAnswer: (ApprovalDecision decision, {String? note}) =>
-                      _client.answerApproval(approval, decision, note: note),
+                  onAnswer:
+                      (
+                        ApprovalDecision decision, {
+                        String? note,
+                        String? password,
+                      }) => _client.answerApproval(
+                        approval,
+                        decision,
+                        note: note,
+                        password: password,
+                      ),
                 ),
               ),
           ],

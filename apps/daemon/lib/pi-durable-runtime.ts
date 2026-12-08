@@ -27,7 +27,6 @@ import { loadMainAgentDefinition } from "./agent-config.ts";
 import {
   AgentRuntimeError,
   type AgentRuntime,
-  type ApprovalAnswer,
   type SubmitInput,
   type SubmitResult,
   type ThreadDeltaEvent,
@@ -43,9 +42,14 @@ import { sanitizeErrorMessage } from "./sanitize-error.ts";
 import { createSearxngConnector, type SearxngRuntimeConfig } from "./searxng.ts";
 import { createShoppingListTools } from "./shopping-list-tools.ts";
 import type { ProfileStore } from "./profiles.ts";
-import { ApprovalRefusal, type ApprovalStore } from "./approvals.ts";
+import type { ApprovalStore } from "./approvals.ts";
 import { ApprovalAnswered, createApprovalGate } from "./approval-gate.ts";
-import { SAVE_NOTE_TOOL, createSaveNoteTool, type DemoNoteStore } from "./demo-note-tool.ts";
+import {
+  DELETE_NOTE_TOOL,
+  SAVE_NOTE_TOOL,
+  createSaveNoteTool,
+  type DemoNoteStore,
+} from "./demo-note-tool.ts";
 
 const ENTRY_SCAN_PAGE_SIZE = 256;
 const WATCH_WINDOW_MIN = 200;
@@ -311,9 +315,12 @@ export async function createPiDurableAgentRuntime(
         profileId,
         threadId: mainThreadId,
         agentName: agentDef.name,
-        tools: new Map([
-          [SAVE_NOTE_TOOL.name, { label: SAVE_NOTE_TOOL.label, risk: SAVE_NOTE_TOOL.risk }],
-        ]),
+        tools: new Map(
+          [SAVE_NOTE_TOOL, DELETE_NOTE_TOOL].map((tool) => [
+            tool.name,
+            { label: tool.label, risk: tool.risk },
+          ]),
+        ),
       }),
     );
   }
@@ -694,33 +701,9 @@ export async function createPiDurableAgentRuntime(
       };
     },
 
-    async answerApproval(answer: ApprovalAnswer): Promise<void> {
-      if (options.approvals === undefined) {
-        throw new AgentRuntimeError("approval_unavailable", "This Agent has no Approvals.", {
-          requestId: answer.requestId,
-        });
-      }
-      const { store, profileId } = options.approvals;
-      let claimed;
-      try {
-        // The answer is recorded first and atomically: the gate obeys the record, so a crash before
-        // the wake below still resolves the call correctly when Pi Durable reruns the gate.
-        claimed = store.claim(profileId, answer);
-      } catch (error) {
-        if (error instanceof ApprovalRefusal) {
-          throw new AgentRuntimeError(error.code, error.message, { requestId: answer.requestId });
-        }
-        throw error;
-      }
-      if (claimed.source !== "tool_call") return;
-      // `closed` or `not_found` means nothing is parked any more; the recorded answer still stands.
-      await harness.signal(
-        claimed.taskId as TaskId,
-        ApprovalAnswered,
-        claimed.approval.id,
-        {},
-        BACKGROUND_CONTEXT,
-      );
+    async wakeApproval(taskId: number, approvalId: string): Promise<void> {
+      // `closed` or `not_found` means nothing is parked any more; the recorded outcome still stands.
+      await harness.signal(taskId as TaskId, ApprovalAnswered, approvalId, {}, BACKGROUND_CONTEXT);
     },
 
     close(): Promise<void> {

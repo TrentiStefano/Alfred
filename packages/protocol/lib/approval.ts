@@ -26,13 +26,21 @@ export const ApprovalSchema = z.strictObject({
   note: ApprovalNoteSchema.exactOptional(),
   createdAt: z.iso.datetime(),
   expiresAt: z.iso.datetime(),
+  /**
+   * The username of the Profile whose Agent made the call, present only when an Owner rule routed
+   * the Approval to someone else. Such an Approval belongs in the inbox, not in a Thread.
+   */
+  requestedBy: z.string().min(1).exactOptional(),
 });
 export type Approval = z.infer<typeof ApprovalSchema>;
 
 export const ApprovalDecisionSchema = z.enum(["approve", "reject"]);
 export type ApprovalDecision = z.infer<typeof ApprovalDecisionSchema>;
 
-/** Client → daemon: answer an Approval exactly as it was shown, identified by its digest. */
+/**
+ * Client → daemon: answer an Approval exactly as it was shown, identified by its digest. Approving a
+ * `destructive` call also carries the answering Profile's password.
+ */
 export const ApprovalDecisionMessageSchema = z.strictObject({
   type: z.literal("approval_decision"),
   requestId: z.string().min(1),
@@ -40,6 +48,7 @@ export const ApprovalDecisionMessageSchema = z.strictObject({
   decision: ApprovalDecisionSchema,
   digest: ApprovalDigestSchema,
   note: ApprovalNoteSchema.exactOptional(),
+  password: z.string().min(1).max(256).exactOptional(),
 });
 export type ApprovalDecisionMessage = z.infer<typeof ApprovalDecisionMessageSchema>;
 

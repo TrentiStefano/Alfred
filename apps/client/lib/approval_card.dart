@@ -8,7 +8,8 @@ import 'ws_protocol.dart';
 /// A Thread's waiting Tool call: what will run, with Approve and Reject.
 ///
 /// The Profile answers exactly what is shown; there is no way to edit the
-/// call. Reject can carry a note that the Agent receives.
+/// call. Reject can carry a note that the Agent receives. Approving a
+/// destructive call asks for the Profile's password first.
 class ApprovalCard extends StatelessWidget {
   const ApprovalCard({
     super.key,
@@ -21,13 +22,25 @@ class ApprovalCard extends StatelessWidget {
 
   /// True while an answer is on its way to the daemon.
   final bool answering;
-  final void Function(ApprovalDecision decision, {String? note}) onAnswer;
+  final void Function(
+    ApprovalDecision decision, {
+    String? note,
+    String? password,
+  })
+  onAnswer;
 
   /// What a screen reader announces for the card, ahead of its buttons.
   static String spokenSummary(Approval approval, String arguments) =>
-      'Waiting for your Approval. ${approval.agentName} wants to: '
+      'Waiting for your Approval. ${_asker(approval)} wants to: '
       '${approval.toolLabel}. Risk level: ${riskLabel(approval.risk)}. '
       'Details: $arguments';
+
+  /// Who is asking: the Agent, and whose it is when the Approval was routed
+  /// here from another Profile.
+  static String _asker(Approval approval) => switch (approval.requestedBy) {
+    final String requestedBy => '${approval.agentName} (for $requestedBy)',
+    null => approval.agentName,
+  };
 
   static String riskLabel(ApprovalRisk risk) => switch (risk) {
     ApprovalRisk.write => 'Write: changes data',
@@ -41,6 +54,21 @@ class ApprovalCard extends StatelessWidget {
           _RejectDialog(agentName: approval.agentName),
     );
     if (note != null) onAnswer(ApprovalDecision.reject, note: note);
+  }
+
+  Future<void> _approve(BuildContext context) async {
+    if (approval.risk != ApprovalRisk.destructive) {
+      onAnswer(ApprovalDecision.approve);
+      return;
+    }
+    final String? password = await showDialog<String>(
+      context: context,
+      builder: (BuildContext context) =>
+          _PasswordDialog(toolLabel: approval.toolLabel),
+    );
+    if (password != null && password.isNotEmpty) {
+      onAnswer(ApprovalDecision.approve, password: password);
+    }
   }
 
   @override
@@ -90,9 +118,7 @@ class ApprovalCard extends StatelessWidget {
                       ],
                     ),
                     const SizedBox(height: 8),
-                    Text(
-                      '${approval.agentName} wants to: ${approval.toolLabel}',
-                    ),
+                    Text('${_asker(approval)} wants to: ${approval.toolLabel}'),
                     const SizedBox(height: 4),
                     Text(
                       'Risk level: ${riskLabel(approval.risk)}',
@@ -132,9 +158,7 @@ class ApprovalCard extends StatelessWidget {
                   child: const Text('Reject'),
                 ),
                 FilledButton(
-                  onPressed: answering
-                      ? null
-                      : () => onAnswer(ApprovalDecision.approve),
+                  onPressed: answering ? null : () => _approve(context),
                   child: const Text('Approve'),
                 ),
               ],
@@ -186,6 +210,61 @@ class _RejectDialogState extends State<_RejectDialog> {
           onPressed: () => Navigator.of(context).pop(_note.text),
           child: const Text('Reject'),
         ),
+      ],
+    );
+  }
+}
+
+/// Asks for the Profile's password before a destructive call is approved.
+class _PasswordDialog extends StatefulWidget {
+  const _PasswordDialog({required this.toolLabel});
+
+  final String toolLabel;
+
+  @override
+  State<_PasswordDialog> createState() => _PasswordDialogState();
+}
+
+class _PasswordDialogState extends State<_PasswordDialog> {
+  final TextEditingController _password = TextEditingController();
+
+  @override
+  void dispose() {
+    _password.dispose();
+    super.dispose();
+  }
+
+  void _submit() => Navigator.of(context).pop(_password.text);
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Approve a destructive call?'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            '${widget.toolLabel} is hard to undo. Enter your password to '
+            'approve it.',
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _password,
+            obscureText: true,
+            autofocus: true,
+            autofillHints: const <String>[AutofillHints.password],
+            onSubmitted: (String _) => _submit(),
+            decoration: const InputDecoration(labelText: 'Password'),
+          ),
+        ],
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(onPressed: _submit, child: const Text('Approve')),
       ],
     );
   }

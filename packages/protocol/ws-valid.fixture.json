@@ -33,6 +33,14 @@
       "decision": "reject",
       "digest": "3f1c9a2be4d07a6655c1d0b8e9f2a7c4d3b1e0f9a8c7b6d5e4f3a2b1c0d9e8f7",
       "note": "Not today, please."
+    },
+    "approvalDecisionDestructive": {
+      "type": "approval_decision",
+      "requestId": "req-apv-3",
+      "approvalId": "apv-002",
+      "decision": "approve",
+      "digest": "3f1c9a2be4d07a6655c1d0b8e9f2a7c4d3b1e0f9a8c7b6d5e4f3a2b1c0d9e8f7",
+      "password": "example-approval-password"
     }
   },
   "daemon": {
@@ -226,6 +234,29 @@
             "expiresAt": "2026-12-13T12:00:00.000Z"
           }
         ]
+      }
+    },
+    "deltaApprovalRouted": {
+      "type": "delta",
+      "protocolVersion": 1,
+      "threadId": "main",
+      "seq": 10,
+      "event": {
+        "kind": "approval",
+        "approval": {
+          "id": "apv-003",
+          "agentName": "Robin",
+          "threadId": "main",
+          "tool": "alfred_save_note",
+          "toolLabel": "Save a note",
+          "risk": "write",
+          "arguments": { "text": "Water the plants" },
+          "digest": "3f1c9a2be4d07a6655c1d0b8e9f2a7c4d3b1e0f9a8c7b6d5e4f3a2b1c0d9e8f7",
+          "status": "pending",
+          "createdAt": "2026-12-06T12:00:00.000Z",
+          "expiresAt": "2026-12-13T12:00:00.000Z",
+          "requestedBy": "example-member"
+        }
       }
     },
     "deltaApprovalRejected": {

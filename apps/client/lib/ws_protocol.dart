@@ -65,7 +65,9 @@ enum ProtocolErrorCode {
   invalidState('invalid_state'),
   runtimeError('runtime_error'),
   approvalUnavailable('approval_unavailable'),
-  approvalMismatch('approval_mismatch');
+  approvalMismatch('approval_mismatch'),
+  approvalPasswordRequired('approval_password_required'),
+  approvalPasswordRejected('approval_password_rejected');
 
   const ProtocolErrorCode(this.wireValue);
   final String wireValue;
@@ -236,6 +238,7 @@ final class ClientApprovalDecisionMessage extends ClientMessage {
     required this.decision,
     required this.digest,
     this.note,
+    this.password,
   });
 
   final String requestId;
@@ -243,6 +246,9 @@ final class ClientApprovalDecisionMessage extends ClientMessage {
   final ApprovalDecision decision;
   final String digest;
   final String? note;
+
+  /// The answering Profile's password, needed to approve a destructive call.
+  final String? password;
 
   static ClientApprovalDecisionMessage fromJsonObject(Object? decoded) {
     final Map<String, Object?> map = _expectStrictObject(
@@ -254,6 +260,7 @@ final class ClientApprovalDecisionMessage extends ClientMessage {
         'decision',
         'digest',
         'note',
+        'password',
       },
       context: 'approval_decision',
     );
@@ -270,6 +277,10 @@ final class ClientApprovalDecisionMessage extends ClientMessage {
       decision: ApprovalDecision.parse(map['decision']),
       digest: _expectDigest(map['digest'], 'approval_decision.digest'),
       note: _expectOptionalNote(map['note'], 'approval_decision.note'),
+      password: _expectOptionalNonEmptyString(
+        map['password'],
+        'approval_decision.password',
+      ),
     );
   }
 
@@ -282,6 +293,7 @@ final class ClientApprovalDecisionMessage extends ClientMessage {
       'decision': decision.wireValue,
       'digest': digest,
       if (note != null) 'note': note,
+      if (password != null) 'password': password,
     };
   }
 }
@@ -333,6 +345,7 @@ class Approval {
     required this.createdAt,
     required this.expiresAt,
     this.note,
+    this.requestedBy,
   });
 
   final String id;
@@ -350,6 +363,10 @@ class Approval {
   final String createdAt;
   final String expiresAt;
 
+  /// The Profile whose Agent asked, when an Owner rule sent the Approval to
+  /// someone else. Such an Approval belongs in the inbox, not in a Thread.
+  final String? requestedBy;
+
   static Approval fromJsonObject(Object? decoded) {
     final Map<String, Object?> map = _expectStrictObject(
       decoded,
@@ -366,6 +383,7 @@ class Approval {
         'note',
         'createdAt',
         'expiresAt',
+        'requestedBy',
       },
       context: 'Approval',
     );
@@ -386,6 +404,10 @@ class Approval {
       note: _expectOptionalNote(map['note'], 'Approval.note'),
       createdAt: _expectTimestamp(map['createdAt'], 'Approval.createdAt'),
       expiresAt: _expectTimestamp(map['expiresAt'], 'Approval.expiresAt'),
+      requestedBy: _expectOptionalNonEmptyString(
+        map['requestedBy'],
+        'Approval.requestedBy',
+      ),
     );
   }
 
@@ -403,6 +425,7 @@ class Approval {
       if (note != null) 'note': note,
       'createdAt': createdAt,
       'expiresAt': expiresAt,
+      if (requestedBy != null) 'requestedBy': requestedBy,
     };
   }
 }

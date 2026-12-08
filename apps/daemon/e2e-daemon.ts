@@ -316,8 +316,11 @@ const agentRuntime: AgentRuntime = {
     return subscription;
   },
   submit: (input) => innerRuntime.submit(input),
-  ...(innerRuntime.answerApproval !== undefined
-    ? { answerApproval: (answer) => innerRuntime.answerApproval?.(answer) ?? Promise.resolve() }
+  ...(innerRuntime.wakeApproval !== undefined
+    ? {
+        wakeApproval: (taskId, approvalId) =>
+          innerRuntime.wakeApproval?.(taskId, approvalId) ?? Promise.resolve(),
+      }
     : {}),
   ...(innerRuntime.close !== undefined
     ? { close: () => innerRuntime.close?.() ?? Promise.resolve() }
