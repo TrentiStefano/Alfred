@@ -661,6 +661,39 @@ describe("Approval loop for a parked Tool call", () => {
     expect(daemon.store.approvals.waiting("owner")).toEqual([]);
   });
 
+  it("does not run an approved call whose rules became stricter before it ran", async () => {
+    const dir = await newDir();
+    let told: (text: string) => void = () => undefined;
+    const agentTold = new Promise<string>((resolve) => {
+      told = resolve;
+    });
+    const daemon = await startDaemon(dir, "note-reclassified", true, undefined, {
+      onToolResult: (text) => {
+        told(text);
+      },
+    });
+    await daemon.client.next(isSnapshot);
+    daemon.client.send(
+      createSubmitMessage({
+        threadId: DEFAULT_MAIN_THREAD_ID,
+        requestId: "req-note-reclassified",
+        text: "Save a note to buy stamps",
+      }),
+    );
+    const approval = approvalOf(await daemon.client.next(approvalWithStatus("pending")));
+    daemon.store.approvals.setToolRiskLevel("alfred_save_note", "destructive");
+
+    daemon.client.send({
+      type: "approval_decision",
+      requestId: "req-reclassified-approve",
+      approvalId: approval.id,
+      decision: "approve",
+      digest: approval.digest,
+    });
+    await daemon.client.next(approvalWithStatus("approved"));
+    expect(await agentTold).toContain("rules for this call changed");
+    expect(daemon.store.demoNotes.list("owner")).toEqual([]);
+  });
   it("expires an unanswered Approval after 7 days, across a restart, exactly once", async () => {
     const clock = { now: Date.now() };
     const parked = await (async () => {

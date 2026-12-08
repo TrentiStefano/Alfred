@@ -455,6 +455,26 @@ void main() {
     },
   );
 
+  testWidgets('an Approval that expires leaves the Thread and the inbox', (
+    WidgetTester tester,
+  ) async {
+    _setViewport(tester, const Size(1280, 800));
+    final _FakeWebSocketChannel channel = await _pumpWaitingThread(tester);
+    expect(find.text('Waiting for your Approval'), findsOneWidget);
+
+    channel.sendFromServer(
+      DaemonDeltaMessage(
+        protocolVersion: 1,
+        threadId: kDefaultMainThreadId,
+        seq: 1,
+        event: DeltaApprovalEvent(approval: _answered(ApprovalStatus.expired)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Waiting for your Approval'), findsNothing);
+    expect(find.text('Approvals'), findsOneWidget);
+  });
+
   testWidgets(
     'an Approval routed from another Profile waits in the inbox, not the Thread',
     (WidgetTester tester) async {

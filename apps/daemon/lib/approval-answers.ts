@@ -39,6 +39,9 @@ export async function answerApproval(
 /** setTimeout cannot wait longer than this; a later expiry is checked again after it. */
 const MAX_WAIT_MS = 60 * 60 * 1000;
 
+/** How long to wait before retrying after an Approval could not be expired. */
+const RETRY_AFTER_FAILURE_MS = 60 * 1000;
+
 /**
  * Expires each pending Approval when its 7 days are up, and tells its Agent: on start, for
  * everything that came due while the daemon was down, and then at each next expiry. An Approval
@@ -55,21 +58,26 @@ export function startApprovalExpiry(
   function sweep(): void {
     timer = undefined;
     if (stopped) return;
+    let failed = true;
     try {
-      for (const call of approvals.expireDue()) {
+      const swept = approvals.expireDue(onError);
+      for (const call of swept.woken) {
         void wake(profiles, call.profileId, call.taskId, call.approval.id).catch(onError);
       }
+      failed = swept.failed > 0;
     } catch (error) {
       onError(error);
     }
-    arm();
+    // An Approval that could not be expired stays due; try again later rather than at once.
+    arm(failed ? RETRY_AFTER_FAILURE_MS : 0);
   }
 
-  function arm(): void {
+  function arm(minimumWaitMs = 0): void {
     if (stopped || timer !== undefined) return;
     const next = approvals.nextExpiry();
     if (next === undefined) return;
-    timer = setTimeout(sweep, Math.min(Math.max(next - approvals.now(), 0), MAX_WAIT_MS));
+    const wait = Math.max(next - approvals.now(), minimumWaitMs, 0);
+    timer = setTimeout(sweep, Math.min(wait, MAX_WAIT_MS));
     timer.unref();
   }
 

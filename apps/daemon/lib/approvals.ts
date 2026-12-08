@@ -79,11 +79,7 @@ export interface ClaimedAnswer {
 }
 
 /** A parked call whose Approval just expired, to wake so its Agent hears about it. */
-export interface ExpiredCall {
-  approval: Approval;
-  profileId: string;
-  taskId: number;
-}
+export type ExpiredCall = ClaimedAnswer;
 
 type RefusalCode = Extract<ProtocolErrorCode, `approval_${string}`>;
 
@@ -456,6 +452,16 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
       return { ask: true, risk, deciderId: profileId };
     },
 
+    /**
+     * Whether the rules now in force ask more of a call than its Approval did: a stricter Risk level,
+     * or someone else to answer. Such an answer no longer covers the call (ADR 0006).
+     */
+    outdatedBy(approvalId: string, route: ApprovalRoute): boolean {
+      const row = byId(approvalId);
+      if (row === undefined || !route.ask) return false;
+      return RISK_ORDER[route.risk] > RISK_ORDER[row.risk] || route.deciderId !== row.decider_id;
+    },
+
     /** The Approval already recorded for a call, if its gate asked for one. */
     forCall(callKey: string): Approval | undefined {
       const row = byCallKey(callKey);
@@ -543,19 +549,28 @@ export function createApprovalStore(db: DatabaseSync, now: () => number = Date.n
       return toApproval(row);
     },
 
-    /** Expires every pending Approval past due, and returns the parked calls to wake. */
-    expireDue(): ExpiredCall[] {
+    /**
+     * Expires every pending Approval past due, and returns the parked calls to wake and how many
+     * could not be expired. One that fails does not hold back the others.
+     */
+    expireDue(onError: (error: unknown) => void): { woken: ExpiredCall[]; failed: number } {
       const due = db
         .prepare(`${SELECT} WHERE a.status = 'pending' AND a.expires_at <= ? ORDER BY a.expires_at`)
         .all(new Date(now()).toISOString()) as unknown as Row[];
       const woken: ExpiredCall[] = [];
+      let failed = 0;
       for (const row of due) {
-        const expired = expire(row);
-        if (expired !== undefined && row.source === "tool_call") {
-          woken.push({ approval: expired, profileId: row.profile_id, taskId: row.task_id });
+        try {
+          const expired = expire(row);
+          if (expired !== undefined && row.source === "tool_call") {
+            woken.push({ approval: expired, profileId: row.profile_id, taskId: row.task_id });
+          }
+        } catch (error) {
+          failed += 1;
+          onError(error);
         }
       }
-      return woken;
+      return { woken, failed };
     },
 
     /** When the next pending Approval expires, in epoch milliseconds. */

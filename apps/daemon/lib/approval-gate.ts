@@ -1,7 +1,7 @@
 import { ToolTask, defineExtension, defineSignal, hook } from "@earendil-works/pi-durable";
 import { obj } from "@earendil-works/pi-schema";
 import type { RiskLevel } from "@alfred/plugin-sdk";
-import { approvalDigest, callKeyOf, type ApprovalStore } from "./approvals.ts";
+import { approvalDigest, callKeyOf, type ApprovalStore, type ShownCall } from "./approvals.ts";
 
 /**
  * Wakes a parked Tool call after its Approval was answered or expired. It carries nothing: the gate
@@ -35,7 +35,10 @@ export function notApprovedText(note: string | undefined): string {
 export const EXPIRED_TEXT =
   "Nobody answered the Approval for this call within 7 days, so it expired and the call was not run.";
 
-type Arguments = Parameters<typeof approvalDigest>[0]["arguments"];
+export const RULES_CHANGED_TEXT =
+  "The Approval rules for this call changed after it was approved, so it was not run. Ask again if it is still needed.";
+
+type Arguments = ShownCall["arguments"];
 
 /**
  * Asks for an Approval before a gated Tool call runs, when the rules in force at that moment require
@@ -84,7 +87,14 @@ export function createApprovalGate(options: ApprovalGateOptions) {
           approval = options.store.current(approval);
           switch (approval.status) {
             case "approved":
-              return undefined;
+              // The rules are checked again as the call runs: a reclassification or a new Owner
+              // rule since the answer means that answer no longer covers it.
+              return options.store.outdatedBy(
+                approval.id,
+                options.store.route(options.profileId, call.name, tool.risk),
+              )
+                ? { block: RULES_CHANGED_TEXT }
+                : undefined;
             case "rejected":
               return { block: notApprovedText(approval.note) };
             case "expired":
