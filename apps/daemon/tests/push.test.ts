@@ -340,10 +340,13 @@ describe("iPhone notifications for Approvals", () => {
 
     const plain = device.decrypt(push.body);
     expect(plain).not.toContain("Buy stamps");
-    const message = DeclarativePushSchema.parse(JSON.parse(plain));
+    const raw: unknown = JSON.parse(plain);
+    // WebKit reads the badge from the top level only; inside `notification` it is ignored.
+    expect(raw).toMatchObject({ app_badge: "1" });
+    expect(raw).not.toHaveProperty("notification.app_badge");
+    const message = DeclarativePushSchema.parse(raw);
     expect(message.notification.title).toBe("Alfred needs your Approval");
     expect(message.notification.body).toBe("Alfred wants to: Save a note");
-    expect(message.notification.app_badge).toBe("1");
     expect(message.notification.navigate).toMatch(
       new RegExp(`^${APP_ORIGIN}/approvals/apv-[0-9a-f-]+$`),
     );
@@ -448,10 +451,12 @@ describe("iPhone notifications for Approvals", () => {
     clock.now += 6 * DAY + HOUR;
     daemon.restartNotifier();
     const reminder = await daemon.push.next();
-    const message = DeclarativePushSchema.parse(JSON.parse(device.decrypt(reminder.body)));
+    const raw: unknown = JSON.parse(device.decrypt(reminder.body));
+    expect(raw).toMatchObject({ app_badge: "1" });
+    expect(raw).not.toHaveProperty("notification.app_badge");
+    const message = DeclarativePushSchema.parse(raw);
     expect(message.notification.title).toBe("Alfred still needs your Approval");
     expect(message.notification.body).toBe("Alfred wants to: Save a note. It expires in a day.");
-    expect(message.notification.app_badge).toBe("1");
     expect(Number(reminder.headers.ttl)).toBeLessThanOrEqual(DAY / 1000 - HOUR / 1000);
 
     daemon.restartNotifier();
