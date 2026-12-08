@@ -6,13 +6,25 @@ import 'app.dart';
 import 'daemon_config.dart';
 import 'profile_client.dart';
 
+/// Whether startup turns the semantics tree on before any assistive client asks.
+///
+/// The web client exposes its semantics DOM at startup for browser access. iOS
+/// Safari is the exception: with semantics forced on, tapping a text field
+/// shows no keyboard (#72), and iOS still enables semantics on demand for
+/// VoiceOver. Native platforms let the embedder enable semantics when an
+/// assistive client requests them. Forcing them on exposes every Windows
+/// session to the accessibility-bridge crash tracked in flutter/flutter#175041.
+bool forcesSemanticsAtStartup({
+  required bool isWeb,
+  required TargetPlatform platform,
+}) => isWeb && platform != TargetPlatform.iOS;
+
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  // The web client exposes its semantics DOM at startup for browser access.
-  // Native platforms let the embedder enable semantics when an assistive
-  // client requests them. Forcing them on exposes every Windows session to
-  // the accessibility-bridge crash tracked in flutter/flutter#175041.
-  if (kIsWeb) {
+  if (forcesSemanticsAtStartup(
+    isWeb: kIsWeb,
+    platform: defaultTargetPlatform,
+  )) {
     SemanticsBinding.instance.ensureSemantics();
   }
   runApp(

@@ -21,4 +21,36 @@ void main() {
     semanticsEnabled: false,
     variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
+
+  test('the web app forces semantics on, except on iOS where they block the keyboard', () {
+    expect(
+      app.forcesSemanticsAtStartup(
+        isWeb: true,
+        platform: TargetPlatform.windows,
+      ),
+      isTrue,
+    );
+    expect(
+      app.forcesSemanticsAtStartup(isWeb: true, platform: TargetPlatform.macOS),
+      isTrue,
+    );
+    expect(
+      app.forcesSemanticsAtStartup(
+        isWeb: true,
+        platform: TargetPlatform.android,
+      ),
+      isTrue,
+    );
+    expect(
+      app.forcesSemanticsAtStartup(isWeb: true, platform: TargetPlatform.iOS),
+      isFalse,
+    );
+    expect(
+      app.forcesSemanticsAtStartup(
+        isWeb: false,
+        platform: TargetPlatform.windows,
+      ),
+      isFalse,
+    );
+  });
 }
