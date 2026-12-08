@@ -12,10 +12,11 @@ Alfred's iPhone Home Screen app captures and plays audio. The daemon streams spe
    nemo-speech serve --host 127.0.0.1 --port 8080 --asr-model nemotron-3.5 --tts-model magpie --asr.endpointing.enable=true --no-ui
    ```
 
-2. Download a Windows build of [llama.cpp](https://github.com/ggml-org/llama.cpp/releases/tag/b11459) and a local GGUF Agent model. [NVIDIA's Nemotron 3.5 Bolt E2B Q4 model](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB) is the initial candidate. The model file is about 4.1 GB. Point the launcher at the downloaded file and keep its API on loopback. Vulkan or CUDA builds can offload layers to the GPU.
+2. Download a Windows build of [llama.cpp](https://github.com/ggml-org/llama.cpp/releases/tag/b11459) and a local GGUF Agent model. [NVIDIA's Nemotron 3.5 Bolt E2B Q4 model](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB) is the initial candidate. The model file is about 4.1 GB. Point the launcher at the downloaded file and keep its API on loopback. Replace the example device with the discrete GPU reported by the Vulkan or CUDA build.
 
    ```powershell
-   llama-server -m path/to/model.gguf --alias alfred-local --host 127.0.0.1 --port 9931 --ctx-size 16384 --jinja -ngl 99
+   llama-server --list-devices
+   llama-server -m path/to/model.gguf --alias alfred-local --host 127.0.0.1 --port 9931 --ctx-size 16384 --jinja -ngl 99 --device Vulkan0 --split-mode none --parallel 1 --reasoning-budget 0
    ```
 
 3. Set these entries in the daemon's local `.env` and restart Alfred. Keep model assets outside the tracked repository. Rebuild and serve the Flutter web app through Alfred's existing HTTPS connection.

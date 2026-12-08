@@ -52,7 +52,9 @@ For a second recognizer on the same runtime as Nemotron, [sherpa-onnx ships an I
 
 ## Windows speech smoke test
 
-NeMo-Speech.cpp v0.3.1 ran multilingual Nemotron Q8 and MagpieTTS on CPU. One English and one Italian synthetic shopping-list utterance each produced the first live text about 0.9 seconds after audio started. The English stream finalized after an explicit commit, and Italian finalized after trailing silence with automatic recognition. Synthesis of the two short clips took 1.0 and 1.5 seconds, respectively. This exercises the real model server and both finalization paths. It does not measure phone audio capture, speech in noise, or end-to-end Agent response latency.
+NeMo-Speech.cpp v0.3.1 ran multilingual Nemotron Q8 and MagpieTTS on CPU. One English and one Italian synthetic shopping-list utterance each produced the first live text about 0.9 seconds after audio started. The English stream finalized after an explicit commit, and Italian finalized after trailing silence with automatic recognition. Synthesis of the two short clips took 1.0 and 1.5 seconds, respectively. Bolt E2B Q4 on the discrete GPU returned the expected Tool name and argument in 0.41 seconds on one warm llama.cpp request. Selecting the discrete GPU explicitly avoided the long prompt processing observed when llama.cpp split the model across adapters.
+
+This exercises the real model server and both finalization paths. It does not measure phone audio capture, speech in noise, or end-to-end Agent response latency.
 
 ## How to choose on the target host
 

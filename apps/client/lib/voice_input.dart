@@ -201,6 +201,9 @@ class VoiceInput extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    // The recognizer ends its socket after sending the final transcript.
+    // The reply wait has a different lifetime from that recording.
+    _run++;
     _closeRecording();
     _stage = _Stage.waiting;
     final String? requestId = onVoiceTurn(text);
