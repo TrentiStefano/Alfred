@@ -38,6 +38,7 @@ class ThreadScreen extends StatefulWidget {
     this.onProfile,
     this.initialApprovalId,
     this.pushBridge,
+    this.permissionsRequests,
   });
 
   final Uri daemonBaseUri;
@@ -61,6 +62,10 @@ class ThreadScreen extends StatefulWidget {
   /// The device's notifications and app badge; the platform's by default.
   final PushBridge? pushBridge;
 
+  /// Notifies when something outside the Thread, such as the Owner's Shopping
+  /// List settings, asks to open the Permissions page.
+  final Listenable? permissionsRequests;
+
   @override
   State<ThreadScreen> createState() => _ThreadScreenState();
 }
@@ -80,6 +85,10 @@ class _ThreadScreenState extends State<ThreadScreen> {
   bool _showShoppingList = false;
   bool _shoppingListPinned = false;
   bool _showPermissions = false;
+
+  /// Counts requests to show Settings on the desktop, such as to open
+  /// Permissions from a link.
+  int _settingsRequest = 0;
   // A notification's deep link opens the Approvals inbox on that Approval.
   late bool _showApprovals = widget.initialApprovalId != null;
   late String? _approvalsFocus = widget.initialApprovalId;
@@ -99,6 +108,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
   @override
   void initState() {
     super.initState();
+    widget.permissionsRequests?.addListener(_onPermissionsRequested);
     if (widget.sessionToken != null) {
       final http.Client client =
           widget.httpClient ?? (_ownedHttpClient = http.Client());
@@ -142,6 +152,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
 
   @override
   void dispose() {
+    widget.permissionsRequests?.removeListener(_onPermissionsRequested);
     _client.removeListener(_syncBadge);
     _client.removeListener(_onRulesChanged);
     _composerController.removeListener(_onDraftChanged);
@@ -290,6 +301,19 @@ class _ThreadScreenState extends State<ThreadScreen> {
     _client.submitPrompt(text);
     _composerController.clear();
   }
+
+  /// Opens the Permissions page from a link elsewhere, such as the Shopping
+  /// List's settings: in Settings on the desktop, as a page on a phone.
+  void _openPermissions() {
+    if (_profiles == null) return;
+    setState(() {
+      _showShoppingList = false;
+      _showPermissions = true;
+      _settingsRequest += 1;
+    });
+  }
+
+  void _onPermissionsRequested() => _openPermissions();
 
   void _openHealthScreen() {
     unawaited(
@@ -501,6 +525,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
                 onBack: () => setState(() => _showShoppingList = false),
                 onPinnedChanged: (bool pinned) =>
                     setState(() => _shoppingListPinned = pinned),
+                onOpenPermissions: _profiles == null ? null : _openPermissions,
               )
             : null;
         final Widget? approvalsPage = _showApprovals
@@ -550,6 +575,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
               widget.sessionToken != null && _shoppingListPinned,
           thread: mainView,
           // Permissions opens from Settings and stays there, on the desktop.
+          settingsRequest: _settingsRequest,
           settings:
               permissionsPage ??
               HealthCheckScreen(

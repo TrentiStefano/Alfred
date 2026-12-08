@@ -48,6 +48,7 @@ class PermissionsScreen extends StatefulWidget {
 class _PermissionsScreenState extends State<PermissionsScreen> {
   List<ToolRules>? _tools;
   String? _loadError;
+  bool _regrantNotice = false;
   int _loadedRevision = -1;
   int _request = 0;
 
@@ -81,17 +82,27 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
     _loadedRevision = widget.client.rulesRevision;
     unawaited(_loadHistory());
     try {
-      final List<ToolRules> tools = await widget.profiles.loadPermissions(
+      final PermissionsPage page = await widget.profiles.loadPermissionsPage(
         widget.token,
       );
       if (!mounted || request != _request) return;
       setState(() {
-        _tools = tools;
+        _tools = page.tools;
+        _regrantNotice = page.regrantNotice;
         _loadError = null;
       });
     } catch (_) {
       if (!mounted || request != _request) return;
       setState(() => _loadError = 'The Approval rules could not be loaded.');
+    }
+  }
+
+  Future<void> _dismissRegrantNotice() async {
+    setState(() => _regrantNotice = false);
+    try {
+      await widget.profiles.dismissRegrantNotice(widget.token);
+    } catch (_) {
+      // Shown again on the next visit, where it can be dismissed once more.
     }
   }
 
@@ -182,6 +193,10 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: <Widget>[
+        if (_regrantNotice) ...<Widget>[
+          RegrantNotice(onDismiss: () => unawaited(_dismissRegrantNotice())),
+          const SizedBox(height: 12),
+        ],
         Text(
           widget.owner
               ? "Choose which Tool calls run unasked, ask the calling Profile, or ask you. Changes apply to each Agent's next call."
@@ -248,6 +263,35 @@ String _changeTime(String at) {
   final DateTime time = DateTime.parse(at).toLocal();
   return '${time.year}-${_twoDigits(time.month)}-${_twoDigits(time.day)} '
       '${_twoDigits(time.hour)}:${_twoDigits(time.minute)}';
+}
+
+/// The one-time notice that a Profile's per-list Shopping List Standing
+/// Approval was removed when the Shopping List moved onto the shared rules.
+/// Shown in the Shopping List and on the Permissions page until dismissed.
+class RegrantNotice extends StatelessWidget {
+  const RegrantNotice({
+    super.key,
+    required this.onDismiss,
+    this.onOpenPermissions,
+  });
+
+  final VoidCallback onDismiss;
+
+  /// Opens the Permissions page, where the Standing Approval is granted again.
+  final VoidCallback? onOpenPermissions;
+
+  @override
+  Widget build(BuildContext context) => MaterialBanner(
+    key: const ValueKey<String>('regrant-notice'),
+    content: const Text(
+      'Your Standing Approval for one Shopping List was removed. Shopping List batches now follow the Permissions page, where you can grant Standing Approval for adding to a Shopping List again.',
+    ),
+    actions: <Widget>[
+      if (onOpenPermissions case final VoidCallback open)
+        TextButton(onPressed: open, child: const Text('Open Permissions')),
+      TextButton(onPressed: onDismiss, child: const Text('Dismiss')),
+    ],
+  );
 }
 
 /// The rule-change history, newest first: who changed what, when, for which

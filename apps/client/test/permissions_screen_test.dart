@@ -97,6 +97,13 @@ class _FakeRules {
   /// The rule-change history this viewer may read, oldest first.
   final List<Map<String, Object?>> history = <Map<String, Object?>>[];
 
+  /// Whether the viewer has yet to dismiss its one-time notice to grant its
+  /// Shopping List Standing Approval again.
+  bool regrantNotice = false;
+
+  /// The requests that dismissed that notice, by path.
+  final List<String> regrantDismissals = <String>[];
+
   Map<String, Object?> get _deleteNote => <String, Object?>{
     'tool': 'alfred_delete_note',
     'label': 'Delete a note',
@@ -194,9 +201,49 @@ class _FakeRules {
         return http.Response(
           jsonEncode(<String, Object?>{
             'tools': <Object?>[_saveNote, _deleteNote, _search, _retired],
+            'regrantNotice': regrantNotice,
           }),
           200,
         );
+      case '/auth/permissions/regrant-notice':
+        regrantNotice = false;
+        regrantDismissals.add(request.url.path);
+        return http.Response('{"regrantNotice":false}', 200);
+      case '/auth/shopping-list':
+        if (request.method == 'POST') {
+          final Map<String, Object?> change =
+              jsonDecode(request.body) as Map<String, Object?>;
+          if (change['dismissRegrantNotice'] == true) {
+            regrantNotice = false;
+            regrantDismissals.add(request.url.path);
+          }
+          return http.Response('{"regrantNotice":false}', 200);
+        }
+        return http.Response(
+          jsonEncode(<String, Object?>{
+            'enabled': true,
+            'access': 'edit',
+            'pinned': false,
+            'pinSuggested': false,
+            'regrantNotice': regrantNotice,
+            'lists': <Object?>[
+              <String, Object?>{
+                'id': 'shared',
+                'name': 'Shared list',
+                'kind': 'shared',
+              },
+            ],
+            'activeListId': 'shared',
+            'items': <Object?>[],
+          }),
+          200,
+        );
+      case '/auth/shopping-list/operations':
+        return http.Response('{"operations":[]}', 200);
+      case '/auth/shopping-list/settings':
+        return http.Response('{"enabled":true,"profiles":[]}', 200);
+      case '/auth/profiles':
+        return http.Response('[]', 200);
       case '/auth/permissions/rules':
         final Map<String, Object?> change =
             jsonDecode(request.body) as Map<String, Object?>;
@@ -828,7 +875,107 @@ void main() {
     expect(find.text('No rule changes yet.'), findsNothing);
     expect(_entryText(_historyEntryFinder(1), 'off → on'), findsOneWidget);
   });
+
+  for (final MapEntry<String, Size> viewport in _viewports.entries) {
+    testWidgets(
+      'a Profile whose per-list Standing Approval was removed is told once on Permissions on ${viewport.key}',
+      (WidgetTester tester) async {
+        final _FakeRules rules = _FakeRules(owner: false)..regrantNotice = true;
+        await _pumpSignedIn(tester, rules, viewport.value);
+        await _openPermissions(tester, viewport.key);
+
+        expect(_regrantNotice, findsOneWidget);
+        await tester.tap(
+          find.descendant(of: _regrantNotice, matching: find.text('Dismiss')),
+        );
+        await tester.pumpAndSettle();
+        expect(rules.regrantDismissals, <String>[
+          '/auth/permissions/regrant-notice',
+        ]);
+        expect(_regrantNotice, findsNothing);
+
+        // A later visit reads the rules again and the notice stays gone.
+        await tester.tap(find.byTooltip('Back'));
+        await tester.pumpAndSettle();
+        if (viewport.key == 'desktop') {
+          await tester.tap(find.text('Permissions'));
+        } else {
+          await _openPermissions(tester, viewport.key);
+        }
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('permissions-page')),
+          findsOne,
+        );
+        expect(_regrantNotice, findsNothing);
+      },
+    );
+
+    testWidgets(
+      'the Shopping List tells the Profile to grant again and links to Permissions on ${viewport.key}',
+      (WidgetTester tester) async {
+        final _FakeRules rules = _FakeRules(owner: false)..regrantNotice = true;
+        await _pumpSignedIn(tester, rules, viewport.value);
+        await tester.tap(find.byTooltip('Shopping List'));
+        await tester.pumpAndSettle();
+
+        expect(_regrantNotice, findsOneWidget);
+        expect(
+          find.text('Standing Approval for Agent additions'),
+          findsNothing,
+        );
+        await tester.tap(
+          find.descendant(
+            of: _regrantNotice,
+            matching: find.text('Open Permissions'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('permissions-page')),
+          findsOne,
+        );
+
+        await tester.tap(
+          find.descendant(of: _regrantNotice, matching: find.text('Dismiss')),
+        );
+        await tester.pumpAndSettle();
+        expect(rules.regrantDismissals, hasLength(1));
+        expect(_regrantNotice, findsNothing);
+      },
+    );
+
+    testWidgets(
+      "the Owner's Shopping List settings link to Permissions on ${viewport.key}",
+      (WidgetTester tester) async {
+        final _FakeRules rules = _FakeRules(owner: true);
+        await _pumpSignedIn(tester, rules, viewport.value);
+        if (viewport.key == 'iPhone') {
+          await tester.tap(find.byTooltip('Profile'));
+        } else {
+          await tester.tap(find.text('Profile'));
+        }
+        await tester.pumpAndSettle();
+
+        expect(find.text('Agent Shopping List Approval'), findsNothing);
+        expect(
+          find.text('Require Owner Approval for other Profiles'),
+          findsNothing,
+        );
+        await _tapVisible(tester, find.text('Shopping List Approvals'));
+        expect(
+          find.byKey(const ValueKey<String>('permissions-page')),
+          findsOne,
+        );
+        expect(find.text('Save a note'), findsOneWidget);
+      },
+    );
+  }
 }
+
+final Finder _regrantNotice = find.byKey(
+  const ValueKey<String>('regrant-notice'),
+);
 
 Map<String, Object?> _historyEntry(
   int id, {

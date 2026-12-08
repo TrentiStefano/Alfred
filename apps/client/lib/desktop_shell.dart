@@ -23,6 +23,7 @@ class DesktopShell extends StatefulWidget {
     this.shoppingListPinned = false,
     this.onApprovals,
     this.approvalsCount = 0,
+    this.settingsRequest = 0,
   });
 
   final AgentAppearance agent;
@@ -42,6 +43,10 @@ class DesktopShell extends StatefulWidget {
   final VoidCallback? onApprovals;
   final int approvalsCount;
 
+  /// Shows [settings] whenever this changes, such as when a link elsewhere
+  /// opens a page that lives in Settings.
+  final int settingsRequest;
+
   @override
   State<DesktopShell> createState() => _DesktopShellState();
 }
@@ -49,6 +54,14 @@ class DesktopShell extends StatefulWidget {
 class _DesktopShellState extends State<DesktopShell> {
   bool _collapsed = false;
   bool _settingsSelected = false;
+
+  @override
+  void didUpdateWidget(DesktopShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.settingsRequest != oldWidget.settingsRequest) {
+      _settingsSelected = true;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {

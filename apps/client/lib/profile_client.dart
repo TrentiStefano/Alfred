@@ -164,19 +164,15 @@ class ProfileRisk {
   final String risk;
 }
 
-class ShoppingListAgentPolicy {
-  const ShoppingListAgentPolicy({
-    required this.mode,
-    required this.ownerExplicit,
-  });
+/// What the Permissions page shows the signed-in Profile.
+class PermissionsPage {
+  const PermissionsPage(this.tools, {required this.regrantNotice});
 
-  final String mode;
-  final bool ownerExplicit;
+  final List<ToolRules> tools;
 
-  Map<String, Object?> toJson() => <String, Object?>{
-    'mode': mode,
-    'ownerExplicit': ownerExplicit,
-  };
+  /// Whether to tell the Profile, once, that its per-list Shopping List
+  /// Standing Approval was removed and it may grant one again here.
+  final bool regrantNotice;
 }
 
 class ProfileClient {
@@ -228,14 +224,10 @@ class ProfileClient {
     required bool enabled,
     String? username,
     String? access,
-    ShoppingListAgentPolicy? agentPolicy,
   }) async {
     final Map<String, Object?> body = <String, Object?>{'enabled': enabled};
     if (username != null) body['username'] = username;
     if (access != null) body['access'] = access;
-    if (agentPolicy != null) {
-      body['agentPolicy'] = agentPolicy.toJson();
-    }
     return (await _request(
       '/auth/shopping-list/settings',
       token: token,
@@ -307,26 +299,29 @@ class ProfileClient {
     );
   }
 
-  Future<bool> setShoppingListStandingApproval(
-    String token,
-    String listId,
-    bool granted,
-  ) async =>
-      ((await _request(
-            '/auth/shopping-list/standing',
-            token: token,
-            body: <String, Object?>{'listId': listId, 'granted': granted},
-          )) as Map<String, Object?>)['granted']!
-          as bool;
+  Future<List<ToolRules>> loadPermissions(String token) async =>
+      (await loadPermissionsPage(token)).tools;
 
-  Future<List<ToolRules>> loadPermissions(String token) async {
+  Future<PermissionsPage> loadPermissionsPage(String token) async {
     final Map<String, Object?> result = await _request(
       '/auth/permissions',
       token: token,
     ) as Map<String, Object?>;
-    return (result['tools']! as List<Object?>)
-        .map(ToolRules.fromJson)
-        .toList(growable: false);
+    return PermissionsPage(
+      (result['tools']! as List<Object?>)
+          .map(ToolRules.fromJson)
+          .toList(growable: false),
+      regrantNotice: result['regrantNotice'] as bool? ?? false,
+    );
+  }
+
+  /// Dismisses the one-time Shopping List "grant again" notice for good.
+  Future<void> dismissRegrantNotice(String token) async {
+    await _request(
+      '/auth/permissions/regrant-notice',
+      token: token,
+      body: <String, Object?>{},
+    );
   }
 
   /// Changes one Approval rule; [change] is a rule-change request such as

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 
+import 'permissions_screen.dart' show RegrantNotice;
 import 'profile_client.dart';
 
 class ShoppingListScreen extends StatefulWidget {
@@ -13,12 +14,16 @@ class ShoppingListScreen extends StatefulWidget {
     this.httpClient,
     required this.onBack,
     this.onPinnedChanged,
+    this.onOpenPermissions,
   });
   final Uri baseUri;
   final String token;
   final http.Client? httpClient;
   final VoidCallback onBack;
   final ValueChanged<bool>? onPinnedChanged;
+
+  /// Opens the Permissions page, where Shopping List Approvals are set.
+  final VoidCallback? onOpenPermissions;
 
   @override
   State<ShoppingListScreen> createState() => _ShoppingListScreenState();
@@ -39,8 +44,7 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
   String _access = 'none';
   bool _pinned = false;
   bool _pinSuggested = false;
-  bool _standingApprovalAvailable = false;
-  bool _standingApproval = false;
+  bool _regrantNotice = false;
   List<Map<String, Object?>> _operations = <Map<String, Object?>>[];
   bool _busy = false;
   int _requestVersion = 0;
@@ -85,9 +89,7 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
         _access = data['access'] as String;
         _pinned = pinned;
         _pinSuggested = data['pinSuggested'] as bool? ?? false;
-        _standingApprovalAvailable =
-            data['standingApprovalAvailable'] as bool? ?? false;
-        _standingApproval = data['standingApproval'] as bool? ?? false;
+        _regrantNotice = data['regrantNotice'] as bool? ?? false;
         _operations = operations;
         _lists =
             (data['lists'] as List<Object?>? ??
@@ -140,23 +142,6 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
       }
     } finally {
       if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _setStandingApproval(bool granted) async {
-    final String? listId = _activeListId;
-    if (listId == null) return;
-    try {
-      final bool saved = await _profileClient.setShoppingListStandingApproval(
-        widget.token,
-        listId,
-        granted,
-      );
-      if (mounted) setState(() => _standingApproval = saved);
-    } catch (_) {
-      if (mounted) {
-        setState(() => _error = 'Could not update Standing Approval.');
-      }
     }
   }
 
@@ -241,10 +226,14 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
       if (dialogContext.mounted) {
         Navigator.pop(dialogContext);
       }
-    } catch (_) {
+    } catch (failure) {
       if (mounted) {
         setState(
-          () => _error = 'Approval could not be resolved. Access or policy may have changed.',
+          () => _error =
+              failure is ProfileRequestFailure &&
+                  failure.code == 'approval_password_required'
+              ? 'This batch is destructive for you. Approve it in the Approvals inbox, where Alfred asks for your password.'
+              : 'Approval could not be resolved. Access or policy may have changed.',
         );
       }
     }
@@ -309,14 +298,12 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
                 ),
               ],
             ),
-          if (_standingApprovalAvailable && _error == null)
-            SwitchListTile(
-              title: const Text('Standing Approval for Agent additions'),
-              subtitle: const Text(
-                'Allow your Agent to add batches to this list.',
+          if (_regrantNotice && _error == null)
+            RegrantNotice(
+              onOpenPermissions: widget.onOpenPermissions,
+              onDismiss: () => unawaited(
+                _change(<String, Object?>{'dismissRegrantNotice': true}),
               ),
-              value: _standingApproval,
-              onChanged: _busy ? null : _setStandingApproval,
             ),
           if (_access == 'edit' && _error == null)
             Padding(
