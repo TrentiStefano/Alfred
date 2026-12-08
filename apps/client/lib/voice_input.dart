@@ -6,7 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'voice_audio.dart';
-import 'ws_client.dart' show deriveWebSocketUri;
+import 'ws_client.dart' show WebSocketChannelFactory, deriveWebSocketUri;
 
 enum VoiceLanguage {
   automatic('auto', 'Automatic'),
@@ -28,6 +28,8 @@ class VoiceInput extends ChangeNotifier {
     required this.onFinal,
     required this.onVoiceTurn,
     required this._audio,
+    required this._channelFactory,
+    required this.onDraft,
   });
 
   static VoiceInput? available({
@@ -36,9 +38,12 @@ class VoiceInput extends ChangeNotifier {
     required http.Client httpClient,
     required void Function(String) onFinal,
     required String? Function(String) onVoiceTurn,
+    required void Function(String) onDraft,
+    VoiceAudio? audio,
+    WebSocketChannelFactory? channelFactory,
   }) {
-    final VoiceAudio? audio = createVoiceAudio();
-    return audio == null
+    final VoiceAudio? device = audio ?? createVoiceAudio();
+    return device == null
         ? null
         : VoiceInput._(
             daemon: daemon,
@@ -46,7 +51,9 @@ class VoiceInput extends ChangeNotifier {
             httpClient: httpClient,
             onFinal: onFinal,
             onVoiceTurn: onVoiceTurn,
-            audio: audio,
+            audio: device,
+            onDraft: onDraft,
+            channelFactory: channelFactory ?? WebSocketChannel.connect,
           );
   }
 
@@ -54,8 +61,10 @@ class VoiceInput extends ChangeNotifier {
   final String token;
   final http.Client httpClient;
   final void Function(String) onFinal;
+  final void Function(String) onDraft;
   final String? Function(String) onVoiceTurn;
   final VoiceAudio _audio;
+  final WebSocketChannelFactory _channelFactory;
 
   bool enabled = false;
   bool conversationEnabled = false;
@@ -131,7 +140,7 @@ class VoiceInput extends ChangeNotifier {
         },
       );
       if (_run != run) return;
-      final WebSocketChannel socket = WebSocketChannel.connect(
+      final WebSocketChannel socket = _channelFactory(
         deriveWebSocketUri(daemon).replace(path: '/voice'),
       );
       _socket = socket;
@@ -209,7 +218,7 @@ class VoiceInput extends ChangeNotifier {
     final String? requestId = onVoiceTurn(text);
     if (requestId == null) {
       _fail('The Thread cannot receive this turn yet.');
-      onFinal(text);
+      onDraft(text);
       return;
     }
     final String fallbackLanguage =

@@ -1,6 +1,6 @@
 # Local voice on Windows
 
-Alfred's iPhone Home Screen app captures and plays audio. The daemon streams speech to a loopback recognizer and reads completed replies from the same Main Agent Thread. Configure both endpoints below to enable Voice mode. Recognition alone enables editable Dictation.
+Alfred's Desktop app and iPhone Home Screen app capture and play audio. The daemon streams speech to a loopback recognizer and reads completed replies from the same Main Agent Thread. Configure both endpoints below to enable Voice mode. Recognition alone enables editable Dictation.
 
 ## Start the local models
 
@@ -29,6 +29,12 @@ Alfred's iPhone Home Screen app captures and plays audio. The daemon streams spe
    ```
 
 Enabling the local Agent pins its existing Thread to local inference. Both typed and spoken turns use that model and retain their history. Removing the model setting leaves the Thread unavailable for inference until a local model is configured again. Configured Tools can still contact their Systems of record under Alfred's Approval rules.
+
+## Use the microphone
+
+Sign in and click or tap **Dictate** in the message composer. Allow microphone access when prompted. On Linux, install the `parecord`, `pactl`, and `ffmpeg` commands for desktop capture. Building the Windows app from source requires CMake 3.23 or later.
+
+Open **Settings** and enable **Send dictation automatically** to submit the final transcript when you select **Finish dictation**. The setting is off by default and saved on this device. Existing typed text stays in the composer. Use **Start voice mode** for hands-free turns that send after a pause.
 
 ## Check the installed iPhone app
 

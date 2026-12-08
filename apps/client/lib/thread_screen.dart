@@ -10,6 +10,7 @@ import 'approval_card.dart';
 import 'approvals_screen.dart';
 import 'desktop_menu_bar.dart';
 import 'desktop_shell.dart';
+import 'dictation_settings.dart';
 import 'health_screen.dart';
 import 'notifications.dart';
 import 'push_bridge.dart';
@@ -18,6 +19,7 @@ import 'shopping_list_screen.dart';
 import 'ws_client.dart';
 import 'web_install.dart';
 import 'voice_input.dart';
+import 'voice_audio.dart';
 import 'ws_protocol.dart';
 
 /// Main Agent Thread screen backed by the daemon `/ws` protocol.
@@ -37,6 +39,8 @@ class ThreadScreen extends StatefulWidget {
     this.onProfile,
     this.initialApprovalId,
     this.pushBridge,
+    this.dictationStorage,
+    this.voiceAudio,
   });
 
   final Uri daemonBaseUri;
@@ -56,6 +60,8 @@ class ThreadScreen extends StatefulWidget {
 
   /// The device's notifications and app badge; the platform's by default.
   final PushBridge? pushBridge;
+  final DictationStorage? dictationStorage;
+  final VoiceAudio? voiceAudio;
 
   @override
   State<ThreadScreen> createState() => _ThreadScreenState();
@@ -74,6 +80,9 @@ class _ThreadScreenState extends State<ThreadScreen>
   final TextEditingController _composerController = TextEditingController();
   bool _hasDraft = false;
   VoiceInput? _voice;
+  late final DictationSettings _dictation = DictationSettings(
+    widget.dictationStorage,
+  );
   bool _showDetails = false;
   bool _showShoppingList = false;
   bool _shoppingListPinned = false;
@@ -99,12 +108,16 @@ class _ThreadScreenState extends State<ThreadScreen>
         daemon: widget.daemonBaseUri,
         token: widget.sessionToken!,
         httpClient: client,
-        onFinal: _insertDictation,
+        onFinal: _completeDictation,
+        onDraft: _insertDictation,
+        audio: widget.voiceAudio,
+        channelFactory: widget.webSocketChannelFactory,
         onVoiceTurn: (String text) => _client.pendingRequestId == null
             ? _client.submitPrompt(text)
             : null,
       );
       _voice?.addListener(_voiceChanged);
+      if (_voice != null) unawaited(_dictation.load());
       if (detectWebInstallState() == WebInstallState.installed) {
         _notifications = NotificationsController(
           bridge: _pushBridge,
@@ -153,6 +166,7 @@ class _ThreadScreenState extends State<ThreadScreen>
     _client.removeListener(_checkVoiceConnection);
     _composerController.removeListener(_onDraftChanged);
     _voice?.dispose();
+    _dictation.dispose();
     _composerController.dispose();
     _draftRefreshTimer?.cancel();
     _notifications?.dispose();
@@ -257,6 +271,7 @@ class _ThreadScreenState extends State<ThreadScreen>
     final String text = _composerController.text;
     if (text.trim().isEmpty ||
         !_client.canSubmit ||
+        _client.pendingRequestId != null ||
         (_voice?.active ?? false)) {
       return;
     }
@@ -273,6 +288,9 @@ class _ThreadScreenState extends State<ThreadScreen>
             httpClient: widget.httpClient,
             toggleTheme: widget.toggleTheme,
             notifications: _notifications,
+            dictationSettings: _voice == null
+                ? null
+                : DictationSettingsTile(settings: _dictation),
           ),
         ),
       ),
@@ -503,6 +521,9 @@ class _ThreadScreenState extends State<ThreadScreen>
           settings: HealthCheckScreen(
             daemonBaseUri: widget.daemonBaseUri,
             notifications: _notifications,
+            dictationSettings: _voice == null
+                ? null
+                : DictationSettingsTile(settings: _dictation),
             httpClient: widget.httpClient,
             title: 'Settings',
             toggleTheme: widget.toggleTheme,
@@ -689,6 +710,16 @@ class _ThreadScreenState extends State<ThreadScreen>
       ),
   ];
 
+  void _completeDictation(String transcript) {
+    // A draft already in the composer belongs to the Profile until they send it.
+    if (_dictation.autoSend &&
+        _client.pendingRequestId == null &&
+        _client.submitPrompt(transcript) != null) {
+      return;
+    }
+    _insertDictation(transcript);
+  }
+
   void _insertDictation(String transcript) {
     final TextEditingValue draft = _composerController.value;
     final int start = draft.selection.isValid
@@ -704,7 +735,8 @@ class _ThreadScreenState extends State<ThreadScreen>
   }
 
   Widget _buildComposer(String agentName) {
-    final bool canSubmit = _client.canSubmit;
+    final bool canSubmit =
+        _client.canSubmit && _client.pendingRequestId == null;
     return SafeArea(
       top: false,
       child: Padding(

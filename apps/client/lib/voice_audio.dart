@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'voice_audio_stub.dart'
+    if (dart.library.io) 'voice_audio_desktop.dart'
     if (dart.library.js_interop) 'voice_audio_web.dart'
     as platform;
 

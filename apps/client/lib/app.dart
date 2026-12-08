@@ -85,6 +85,14 @@ class _AlfredAppState extends State<AlfredApp> {
             : ThemeMode.light;
       }),
       sessionToken: session?.token,
+      dictationStorage: switch ((widget.profileStorage, session)) {
+        (final ProfileSessionStorage storage, final ProfileSession signedIn) => (
+          storage: storage,
+          key:
+              'alfred-dictation-${widget.daemonBaseUri.origin}-${signedIn.profile.username}',
+        ),
+        _ => null,
+      },
       onProfile: profile,
       onSessionExpired: expired,
       initialApprovalId: _approvalLinkFor(session),
