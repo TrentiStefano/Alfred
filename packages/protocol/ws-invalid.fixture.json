@@ -537,6 +537,76 @@
           "messages": []
         }
       }
+    },
+    {
+      "name": "delta_activity_blank_label",
+      "payload": {
+        "type": "delta",
+        "protocolVersion": 1,
+        "threadId": "main",
+        "seq": 5,
+        "event": {
+          "kind": "activity",
+          "activity": {
+            "agentId": "main",
+            "label": ""
+          }
+        }
+      }
+    },
+    {
+      "name": "delta_activity_invalid_agent_id",
+      "payload": {
+        "type": "delta",
+        "protocolVersion": 1,
+        "threadId": "main",
+        "seq": 5,
+        "event": {
+          "kind": "activity",
+          "activity": {
+            "agentId": "Main Agent",
+            "label": "Thinking…"
+          }
+        }
+      }
+    },
+    {
+      "name": "delta_activity_delegation_missing_thread",
+      "payload": {
+        "type": "delta",
+        "protocolVersion": 1,
+        "threadId": "main",
+        "seq": 5,
+        "event": {
+          "kind": "activity",
+          "activity": {
+            "agentId": "main",
+            "label": "Asking Shopping…",
+            "delegation": {
+              "agentId": "shopping"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "snapshot_activity_extra_key",
+      "payload": {
+        "type": "snapshot",
+        "protocolVersion": 1,
+        "seq": 0,
+        "thread": {
+          "id": "main",
+          "agentName": "Alfred",
+          "status": "streaming",
+          "messages": [],
+          "activity": {
+            "agentId": "main",
+            "label": "Thinking…",
+            "progress": 0.5
+          }
+        }
+      }
     }
   ]
 }

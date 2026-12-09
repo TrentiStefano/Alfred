@@ -116,6 +116,26 @@ export type QueuedMessage = z.infer<typeof QueuedMessageSchema>;
 export const ThreadKindSchema = z.enum(["main", "direct", "delegated"]);
 export type ThreadKind = z.infer<typeof ThreadKindSchema>;
 
+/**
+ * What an Agent is doing right now in a Thread, for a live status line: the acting Agent and a short
+ * action label such as "Thinking…". During a Delegation it names the Subagent being asked and the
+ * delegated Thread where the Subagent works on the question.
+ */
+export const AgentActivitySchema = z.strictObject({
+  /** The acting Agent, as `GET /auth/agents` lists it. */
+  agentId: AgentIdSchema,
+  label: z.string().min(1),
+  delegation: z
+    .strictObject({
+      /** The Subagent asked, as `GET /auth/agents` lists it. */
+      agentId: AgentIdSchema,
+      /** The Subagent's delegated Thread answering the question. */
+      threadId: z.string().min(1),
+    })
+    .exactOptional(),
+});
+export type AgentActivity = z.infer<typeof AgentActivitySchema>;
+
 export const ThreadSnapshotSchema = z.strictObject({
   id: z.string().min(1),
   agentName: z.string().min(1),
@@ -130,6 +150,8 @@ export const ThreadSnapshotSchema = z.strictObject({
   approvals: z.array(ApprovalSchema).exactOptional(),
   /** Owner messages waiting for the Agent, oldest first. */
   queued: z.array(QueuedMessageSchema).exactOptional(),
+  /** What the Agent is doing right now; absent while it is not working. */
+  activity: AgentActivitySchema.exactOptional(),
 });
 export type ThreadSnapshot = z.infer<typeof ThreadSnapshotSchema>;
 
@@ -198,6 +220,13 @@ export const DeltaHandoffEventSchema = z.strictObject({
 });
 export type DeltaHandoffEvent = z.infer<typeof DeltaHandoffEventSchema>;
 
+/** The Agent's activity changed; without `activity` the Agent stopped working. */
+export const DeltaActivityEventSchema = z.strictObject({
+  kind: z.literal("activity"),
+  activity: AgentActivitySchema.exactOptional(),
+});
+export type DeltaActivityEvent = z.infer<typeof DeltaActivityEventSchema>;
+
 export const DeltaEventSchema = z.discriminatedUnion("kind", [
   DeltaTurnStartEventSchema,
   DeltaTextDeltaEventSchema,
@@ -206,6 +235,7 @@ export const DeltaEventSchema = z.discriminatedUnion("kind", [
   DeltaApprovalEventSchema,
   DeltaQueuedEventSchema,
   DeltaHandoffEventSchema,
+  DeltaActivityEventSchema,
 ]);
 export type DeltaEvent = z.infer<typeof DeltaEventSchema>;
 

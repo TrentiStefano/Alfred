@@ -245,6 +245,29 @@ describe("WebSocket wire protocol contract", () => {
     );
   });
 
+  it("parses an Agent's activity in a snapshot and as deltas, including a Delegation and its end", () => {
+    expect(parseDaemonMessage(validFixture.daemon.snapshotWithActivity)).toEqual(
+      validFixture.daemon.snapshotWithActivity,
+    );
+    expect(parseDaemonMessage(validFixture.daemon.deltaActivityDelegation)).toEqual(
+      createDeltaMessage({
+        threadId: "main",
+        seq: 5,
+        event: {
+          kind: "activity",
+          activity: {
+            agentId: "main",
+            label: "Asking Shopping…",
+            delegation: { agentId: "shopping", threadId: "delegated:shopping:main" },
+          },
+        },
+      }),
+    );
+    expect(parseDaemonMessage(validFixture.daemon.deltaActivityCleared)).toEqual(
+      createDeltaMessage({ threadId: "main", seq: 6, event: { kind: "activity" } }),
+    );
+  });
+
   it("parses a Handoff suggestion in a snapshot and as a delta", () => {
     expect(parseDaemonMessage(validFixture.daemon.snapshotWithHandoff)).toEqual(
       validFixture.daemon.snapshotWithHandoff,

@@ -650,6 +650,83 @@ List<QueuedMessage> _expectQueuedMessages(Object? value, String field) {
   );
 }
 
+/// The Subagent a Delegation asks, and its delegated Thread answering.
+class ActivityDelegation {
+  const ActivityDelegation({required this.agentId, required this.threadId});
+
+  /// The Subagent, as the Agents list names it.
+  final String agentId;
+  final String threadId;
+
+  static ActivityDelegation fromJsonObject(Object? decoded, String context) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{'agentId', 'threadId'},
+      context: context,
+    );
+    return ActivityDelegation(
+      agentId: _expectAgentId(map['agentId'], '$context.agentId'),
+      threadId: _expectNonEmptyString(map['threadId'], '$context.threadId'),
+    );
+  }
+
+  Map<String, Object?> toJson() {
+    return <String, Object?>{'agentId': agentId, 'threadId': threadId};
+  }
+}
+
+/// What an Agent is doing right now in a Thread, for a live status line.
+class AgentActivity {
+  const AgentActivity({
+    required this.agentId,
+    required this.label,
+    this.delegation,
+  });
+
+  /// The acting Agent, as the Agents list names it.
+  final String agentId;
+
+  /// A short action label such as "Thinking…".
+  final String label;
+
+  /// During a Delegation: the Subagent asked and its delegated Thread.
+  final ActivityDelegation? delegation;
+
+  static AgentActivity fromJsonObject(Object? decoded, String context) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{'agentId', 'label', 'delegation'},
+      context: context,
+    );
+    return AgentActivity(
+      agentId: _expectAgentId(map['agentId'], '$context.agentId'),
+      label: _expectNonEmptyString(map['label'], '$context.label'),
+      delegation: map['delegation'] == null
+          ? null
+          : ActivityDelegation.fromJsonObject(
+              map['delegation'],
+              '$context.delegation',
+            ),
+    );
+  }
+
+  Map<String, Object?> toJson() {
+    return <String, Object?>{
+      'agentId': agentId,
+      'label': label,
+      if (delegation != null) 'delegation': delegation!.toJson(),
+    };
+  }
+}
+
+String _expectAgentId(Object? value, String context) {
+  final String agentId = _expectNonEmptyString(value, context);
+  if (!_agentIdPattern.hasMatch(agentId)) {
+    throw FormatException('$context is not an Agent id: $agentId');
+  }
+  return agentId;
+}
+
 class ThreadSnapshot {
   const ThreadSnapshot({
     required this.id,
@@ -661,10 +738,14 @@ class ThreadSnapshot {
     this.agentId,
     this.kind,
     this.delegatedFrom,
+    this.activity,
   });
 
   final String id;
   final String agentName;
+
+  /// What the Agent is doing right now; null while it is not working.
+  final AgentActivity? activity;
 
   /// For a delegated Thread: the Main Agent Thread whose questions it holds.
   final String? delegatedFrom;
@@ -696,6 +777,7 @@ class ThreadSnapshot {
         'messages',
         'approvals',
         'queued',
+        'activity',
       },
       context: 'ThreadSnapshot',
     );
@@ -729,6 +811,12 @@ class ThreadSnapshot {
         map['delegatedFrom'],
         'ThreadSnapshot.delegatedFrom',
       ),
+      activity: map['activity'] == null
+          ? null
+          : AgentActivity.fromJsonObject(
+              map['activity'],
+              'ThreadSnapshot.activity',
+            ),
       status: ThreadStatus.parse(map['status']),
       messages: rawMessages
           .map(ThreadMessage.fromJsonObject)
@@ -755,6 +843,7 @@ class ThreadSnapshot {
         'queued': queued!
             .map((QueuedMessage message) => message.toJson())
             .toList(growable: false),
+      if (activity != null) 'activity': activity!.toJson(),
     };
   }
 }
@@ -775,6 +864,7 @@ sealed class DeltaEvent {
       'approval' => DeltaApprovalEvent.fromJsonObject(map),
       'queued' => DeltaQueuedEvent.fromJsonObject(map),
       'handoff' => DeltaHandoffEvent.fromJsonObject(map),
+      'activity' => DeltaActivityEvent.fromJsonObject(map),
       _ => throw FormatException('Unknown delta event kind: $kind'),
     };
   }
@@ -1065,6 +1155,38 @@ final class DeltaHandoffEvent extends DeltaEvent {
       'messageId': messageId,
       'handoff': handoff.toJson(),
       'createdAt': createdAt,
+    };
+  }
+}
+
+/// The Agent's activity changed; a null [activity] means it stopped working.
+final class DeltaActivityEvent extends DeltaEvent {
+  const DeltaActivityEvent({this.activity});
+
+  final AgentActivity? activity;
+
+  static DeltaActivityEvent fromJsonObject(Object? decoded) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{'kind', 'activity'},
+      context: 'delta.activity',
+    );
+    _expectLiteral(map['kind'], 'activity', 'delta.activity.kind');
+    return DeltaActivityEvent(
+      activity: map['activity'] == null
+          ? null
+          : AgentActivity.fromJsonObject(
+              map['activity'],
+              'delta.activity.activity',
+            ),
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() {
+    return <String, Object?>{
+      'kind': 'activity',
+      if (activity != null) 'activity': activity!.toJson(),
     };
   }
 }
