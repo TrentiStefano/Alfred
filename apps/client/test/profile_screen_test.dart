@@ -189,6 +189,7 @@ void main() {
         );
         expect(innerBlocks, findsAtLeastNWidgets(2));
 
+        expect(find.byTooltip('Back to Alfred'), findsNothing);
         final Finder backButton = find.text('Back to Alfred');
         await tester.scrollUntilVisible(backButton, 200);
         await tester.pumpAndSettle();

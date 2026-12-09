@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
-import 'package:phosphor_icons/phosphor_icons.dart';
 
 import 'alfred_theme.dart';
 import 'desktop_menu_bar.dart';
@@ -355,11 +354,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        leading: IconButton(
-          tooltip: 'Back to Alfred',
-          icon: const Icon(PhosphorIconsLight.arrowLeft),
-          onPressed: () => setState(() => _showProfile = false),
-        ),
+        // "Back to Alfred" sits in the panel body; no second back button.
+        automaticallyImplyLeading: false,
         title: const Text('Profile'),
       ),
       body: SafeArea(
