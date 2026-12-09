@@ -3058,8 +3058,9 @@ void main() {
     /// Pumps Alfred signed in as the Owner, whose daemon lists a Shopping
     /// Subagent. Every connection is a new fake channel, newest last.
     Future<List<_FakeWebSocketChannel>> pumpWithSubagent(
-      WidgetTester tester,
-    ) async {
+      WidgetTester tester, {
+      List<http.Request>? saves,
+    }) async {
       final List<_FakeWebSocketChannel> channels = <_FakeWebSocketChannel>[];
       int requests = 0;
       await tester.pumpWidget(
@@ -3078,6 +3079,18 @@ void main() {
                 200,
               ),
               '/auth/agents/main/appearance' => http.Response('null', 200),
+              // The daemon refuses a name another Agent of the Profile uses.
+              '/auth/agents/shopping/appearance'
+                  when request.method == 'POST' =>
+                () {
+                  saves?.add(request);
+                  final Object? name = (jsonDecode(
+                    request.body,
+                  ) as Map<String, Object?>)['name'];
+                  return name == 'Alfred'
+                      ? http.Response('{"error":"duplicate_agent_name"}', 409)
+                      : http.Response(request.body, 200);
+                }(),
               '/auth/agents' => http.Response(
                 jsonEncode(<String, Object?>{
                   'agents': <Object?>[
@@ -3219,6 +3232,68 @@ void main() {
         final ClientMessage back = await channels.last.nextClientMessage();
         expect((back as ClientHelloMessage).threadId, kDefaultMainThreadId);
         await tester.pumpAndSettle();
+      },
+    );
+
+    testWidgets(
+      'a Subagent is edited from its sidebar row and its new look shows in the sidebar and Thread header',
+      (WidgetTester tester) async {
+        final List<http.Request> saves = <http.Request>[];
+        final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
+          tester,
+          saves: saves,
+        );
+        await tester.tap(find.widgetWithText(TextButton, 'Shopping'));
+        await openShoppingThread(tester, channels);
+
+        await tester.tap(
+          find.widgetWithText(TextButton, 'Shopping'),
+          buttons: kSecondaryMouseButton,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Edit Agent'));
+        await tester.pumpAndSettle();
+        final Finder name = find.widgetWithText(TextField, 'Name');
+        expect(tester.widget<TextField>(name).controller!.text, 'Shopping');
+        await tester.enterText(name, 'Alfred');
+        await tester.tap(find.byTooltip('Pair right'));
+        await tester.tap(find.text('Plum'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+        await tester.pumpAndSettle();
+        expect(
+          find.text('An Agent in this Profile already uses that name.'),
+          findsOneWidget,
+        );
+        expect(find.widgetWithText(TextButton, 'Shopping'), findsOneWidget);
+
+        await tester.enterText(name, 'Groceries');
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Edit Agent'), findsNothing);
+        expect(jsonDecode(saves.last.body), <String, Object?>{
+          'name': 'Groceries',
+          'avatarId': 'pair-right',
+          'ink': 'plum',
+        });
+        final Finder row = find.widgetWithText(TextButton, 'Groceries');
+        expect(row, findsOneWidget);
+        final AgentAvatarImage avatar = tester.widget<AgentAvatarImage>(
+          find.descendant(of: row, matching: find.byType(AgentAvatarImage)),
+        );
+        expect(avatar.avatar, AgentAvatar.pairRight);
+        expect(avatar.ink, AgentInk.plum);
+        expect(
+          find.descendant(
+            of: find.byType(AppBar),
+            matching: find.text('Groceries'),
+          ),
+          findsOneWidget,
+        );
+        // The Main Agent keeps its own look.
+        expect(find.widgetWithText(TextButton, 'Alfred'), findsOneWidget);
       },
     );
 

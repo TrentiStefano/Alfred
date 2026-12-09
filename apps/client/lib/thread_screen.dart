@@ -558,6 +558,36 @@ class _ThreadScreenState extends State<ThreadScreen>
     }
   }
 
+  Future<void> _editSubagent(AgentSummary subagent) async {
+    final ProfileClient? profiles = _profiles;
+    final String? token = widget.sessionToken;
+    final AgentAppearance? saved = await showDialog<AgentAppearance>(
+      context: context,
+      builder: (BuildContext context) => AgentEditor(
+        appearance: subagent.appearance,
+        onSave: profiles == null || token == null
+            ? null
+            : (AgentAppearance appearance) => profiles.saveAgentAppearance(
+                token,
+                appearance,
+                agentId: subagent.id,
+              ),
+      ),
+    );
+    if (saved == null || !mounted) return;
+    // A list still loading would bring back the old look; this one is newer.
+    ++_agentsRequest;
+    setState(() {
+      _agents = <AgentSummary>[
+        for (final AgentSummary agent in _agents)
+          agent.id == subagent.id ? agent.withAppearance(saved) : agent,
+      ];
+      if (_subagent?.id == subagent.id) {
+        _subagent = _subagent!.withAppearance(saved);
+      }
+    });
+  }
+
   void _toggleDetails() => setState(() => _showDetails = !_showDetails);
 
   @override
@@ -764,6 +794,7 @@ class _ThreadScreenState extends State<ThreadScreen>
           selectedSubagentId: _subagent?.id,
           onSelectMainAgent: () => _openAgent(null),
           onSelectSubagent: _openAgent,
+          onEditSubagent: _editSubagent,
           showNavigation: wide,
           menuPlatform: menuPlatform,
           detailsVisible: _showDetails,
