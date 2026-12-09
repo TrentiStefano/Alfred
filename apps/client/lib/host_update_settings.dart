@@ -4,6 +4,26 @@ import 'package:material_ui/material_ui.dart';
 
 import 'profile_client.dart';
 
+/// A dismissible notice shown in the Owner's Thread for a stored host update.
+class HostUpdateNotice extends StatelessWidget {
+  const HostUpdateNotice({
+    super.key,
+    required this.version,
+    required this.onDismiss,
+  });
+
+  final String version;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) => MaterialBanner(
+    content: Text('A host update, version $version, is available.'),
+    actions: <Widget>[
+      TextButton(onPressed: onDismiss, child: const Text('Dismiss')),
+    ],
+  );
+}
+
 /// Owner controls and release notes for the independently updated Windows host.
 class HostUpdateSettingsSection extends StatefulWidget {
   const HostUpdateSettingsSection({
