@@ -5,9 +5,9 @@ Stable releases are built from `vX.Y.Z` Git tags by `.github/workflows/release.y
 The release requires these repository settings:
 
 - Actions variable `ALFRED_RELEASE_PUBLIC_KEY`: base64 Ed25519 SubjectPublicKeyInfo DER.
-- Actions secret `ALFRED_RELEASE_PRIVATE_KEY`: base64 Ed25519 PKCS#8 DER for the matching signing key.
+- Actions secret `ALFRED_RELEASE_PRIVATE_KEY` in the protected `release` environment: base64 Ed25519 PKCS#8 DER for the matching signing key. Require approval for that environment before signing production artifacts.
 
-The private key is used only by the staging job and must not be added to the repository. Generate a key pair with Node 24 or newer:
+The private key is used only by the staging job and must not be added to the repository. Pull requests generate a temporary key pair for validation. Stable tag builds must target a commit already reachable from `main`, run full repository verification and the build matrix, then sign inside the protected `release` environment. GitHub first creates the release as a draft and only publishes it after every signed artifact has uploaded. Generate a key pair with Node 24 or newer:
 
 ```js
 import { generateKeyPairSync } from "node:crypto";

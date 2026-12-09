@@ -28,6 +28,10 @@ jobs:
   metadata:
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@v7
+        if: github.event_name == 'push'
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -49,6 +53,8 @@ jobs:
         run: |
           version=${GITHUB_REF_NAME#v}
           [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          git fetch origin main --quiet
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
           test -n "$ALFRED_RELEASE_PUBLIC_KEY"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "public_key=$ALFRED_RELEASE_PUBLIC_KEY" >> "$GITHUB_OUTPUT"
@@ -149,8 +155,50 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  verify:
+    needs: metadata
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.1"
+          channel: stable
+          cache: true
+      - run: pnpm install --frozen-lockfile
+      - run: cd apps/client && flutter pub get --enforce-lockfile
+        shell: bash
+      - run: pnpm --filter @alfred/e2e exec playwright install --with-deps chromium
+      - run: pnpm verify --web-e2e
+
   stage:
-    needs: [metadata, build]
+    needs: [metadata, build, verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: release-*
+          path: release-artifacts
+          merge-multiple: true
+      - uses: actions/upload-artifact@v6
+        with:
+          name: staged-release
+          path: release-artifacts/*
+          if-no-files-found: error
+          retention-days: 1
+
+  sign-pr:
+    needs: [metadata, stage]
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -164,13 +212,48 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - uses: actions/download-artifact@v6
         with:
-          pattern: release-*
+          name: staged-release
           path: release-artifacts
-          merge-multiple: true
-      - name: Sign and verify complete artifact set
+      - name: Sign and verify with an ephemeral pull request key
         shell: bash
         env:
-          ALFRED_RELEASE_PRIVATE_KEY: ${{ github.event_name == 'pull_request' && needs.metadata.outputs.private_key || secrets.ALFRED_RELEASE_PRIVATE_KEY }}
+          ALFRED_RELEASE_PRIVATE_KEY: ${{ needs.metadata.outputs.private_key }}
+          ALFRED_RELEASE_PUBLIC_KEY: ${{ needs.metadata.outputs.public_key }}
+          ALFRED_RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+        run: |
+          version=$ALFRED_RELEASE_VERSION
+          node tools/release/manifest.ts sign "$version" release-artifacts
+          node tools/release/manifest.ts verify "$version" release-artifacts
+      - uses: actions/upload-artifact@v6
+        with:
+          name: signed-release
+          path: release-artifacts/*
+          if-no-files-found: error
+          retention-days: 1
+
+  sign-production:
+    needs: [metadata, stage]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v6
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v6
+        with:
+          name: staged-release
+          path: release-artifacts
+      - name: Sign and verify the complete production artifact set
+        shell: bash
+        env:
+          ALFRED_RELEASE_PRIVATE_KEY: ${{ secrets.ALFRED_RELEASE_PRIVATE_KEY }}
           ALFRED_RELEASE_PUBLIC_KEY: ${{ needs.metadata.outputs.public_key }}
           ALFRED_RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
         run: |
@@ -185,18 +268,25 @@ jobs:
           retention-days: 1
 
   publish:
-    needs: stage
+    needs: [sign-production, verify]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v6
         with:
           name: signed-release
           path: release-artifacts
-      - uses: softprops/action-gh-release@v2
-        with:
-          name: Alfred ${{ github.ref_name }}
-          generate_release_notes: true
-          files: release-artifacts/*
+      - name: Publish complete release after all assets are staged
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            --verify-tag --draft --generate-notes \
+            --title "Alfred ${GITHUB_REF_NAME}" \
+            release-artifacts/*
+          gh release edit "${GITHUB_REF_NAME}" --draft=false --latest
