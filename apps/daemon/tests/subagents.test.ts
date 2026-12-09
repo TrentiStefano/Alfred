@@ -421,6 +421,152 @@ describe("Subagents a Profile talks to directly", () => {
     expect(daemon.store.shoppingListItems("shared")).toEqual([]);
   });
 
+  /** A daemon whose Owner has the Shopping Subagent and whose member has the Garden Subagent. */
+  async function startWithMember(dir: string) {
+    writeAgent(join(dir, "agents"), "shopping.md", SHOPPING_FILE);
+    const first = await startDaemon(dir);
+    await first.request("/auth/profiles", first.ownerToken, {
+      username: MEMBER,
+      password: "a-temporary-member-password",
+    });
+    const temporary = await first.signIn(MEMBER, "a-temporary-member-password");
+    const member = (await first.request("/auth/password", temporary, { password: MEMBER_PASSWORD }))
+      .body as { token: string };
+    await (await first.open(member.token)).next(isSnapshot);
+    await stopDaemon();
+    const [memberId] = readdirSync(join(dir, "profiles"));
+    writeAgent(
+      join(dir, "profiles", memberId ?? "", "agents"),
+      "garden.md",
+      agentFile(
+        { name: "Garden", description: "Knows the garden.", model: "faux-shopping/shopping" },
+        "You know the garden.",
+      ),
+    );
+    const daemon = await startDaemon(dir, {}, { firstStart: false });
+    return { daemon, memberToken: await daemon.signIn(MEMBER, MEMBER_PASSWORD) };
+  }
+
+  it("keeps a Subagent's edited appearance across a restart, in its list entry and Thread", async () => {
+    const dir = newDir();
+    writeAgent(join(dir, "agents"), "shopping.md", SHOPPING_FILE);
+    writeAgent(
+      join(dir, "agents"),
+      "pantry.md",
+      agentFile(
+        { name: "Pantry", description: "Knows the pantry.", model: "faux-shopping/shopping" },
+        "You know the pantry.",
+      ),
+    );
+    const daemon = await startDaemon(dir);
+    const before = await daemon.agents(daemon.ownerToken);
+    const pantryDefault = before.find((agent) => agent.id === "pantry")?.appearance;
+
+    const groceries = { name: "Groceries", avatarId: "solo", ink: "rust" };
+    const saved = await daemon.request("/auth/agents/shopping/appearance", daemon.ownerToken, {
+      ...groceries,
+      name: "  Groceries  ",
+    });
+    expect(saved).toEqual({ status: 200, body: groceries });
+    await stopDaemon();
+
+    const restarted = await startDaemon(dir, {}, { firstStart: false });
+    const token = await restarted.signIn("owner", OWNER_PASSWORD);
+    expect(await restarted.request("/auth/agents/shopping/appearance", token)).toEqual({
+      status: 200,
+      body: groceries,
+    });
+    const agents = await restarted.agents(token);
+    expect(agents.map((agent) => [agent.id, agent.appearance])).toEqual([
+      ["main", { name: "Alfred", avatarId: "solo", ink: "black" }],
+      ["pantry", pantryDefault],
+      ["shopping", groceries],
+    ]);
+    // A Subagent left alone keeps a default that differs from the Main Agent's.
+    expect(pantryDefault?.avatarId).not.toBe("solo");
+    expect(pantryDefault?.ink).not.toBe("black");
+
+    const direct = await restarted.open(token, SHOPPING_THREAD);
+    expect(threadOf(await direct.next(isSnapshot))).toMatchObject({
+      id: SHOPPING_THREAD,
+      agentName: "Groceries",
+    });
+  });
+
+  it("refuses an Agent name another Agent of the Profile goes by, saved or by default", async () => {
+    const dir = newDir();
+    writeAgent(join(dir, "agents"), "shopping.md", SHOPPING_FILE);
+    const daemon = await startDaemon(dir);
+    const save = (agentId: string, name: string) =>
+      daemon.request(`/auth/agents/${agentId}/appearance`, daemon.ownerToken, {
+        name,
+        avatarId: "pair-left",
+        ink: "blue",
+      });
+
+    expect(await save("shopping", " ALFRED ")).toEqual({
+      status: 409,
+      body: { error: "duplicate_agent_name" },
+    });
+    expect((await save("main", "shopping")).status).toBe(409);
+    expect((await save("shopping", "Groceries")).status).toBe(200);
+    expect((await save("main", "groceries")).status).toBe(409);
+    // The Shopping name is free again once the Subagent goes by another.
+    expect((await save("main", "Shopping")).status).toBe(200);
+    expect((await save("shopping", "Shopping Helper")).status).toBe(200);
+    expect((await save("nobody", "Nobody")).status).toBe(404);
+    expect((await daemon.request("/auth/agents/nobody/appearance", daemon.ownerToken)).status).toBe(
+      404,
+    );
+  });
+
+  it("lets a Profile edit only its own Subagents, while the Owner manages any Profile's", async () => {
+    const { daemon, memberToken } = await startWithMember(newDir());
+    const look = { name: "Greenhouse", avatarId: "pair-right", ink: "green" };
+
+    // The Owner's Shopping Subagent is not the member's to read or change.
+    expect(
+      (await daemon.request("/auth/agents/shopping/appearance", memberToken, look)).status,
+    ).toBe(404);
+    expect(
+      (await daemon.request("/auth/profiles/owner/agents/shopping/appearance", memberToken, look))
+        .status,
+    ).toBe(401);
+    expect(
+      (await daemon.request("/auth/profiles/owner/agents/shopping/appearance", memberToken)).status,
+    ).toBe(401);
+    expect((await daemon.agents(daemon.ownerToken)).map((agent) => agent.appearance.name)).toEqual([
+      "Alfred",
+      "Shopping",
+    ]);
+
+    expect(await daemon.request("/auth/agents/garden/appearance", memberToken, look)).toEqual({
+      status: 200,
+      body: look,
+    });
+    const ownerLook = { ...look, name: "Orchard" };
+    expect(
+      await daemon.request(
+        `/auth/profiles/${MEMBER}/agents/garden/appearance`,
+        daemon.ownerToken,
+        ownerLook,
+      ),
+    ).toEqual({ status: 200, body: ownerLook });
+    expect(
+      (
+        await daemon.request(
+          `/auth/profiles/${MEMBER}/agents/shopping/appearance`,
+          daemon.ownerToken,
+          ownerLook,
+        )
+      ).status,
+    ).toBe(404);
+    expect((await daemon.agents(memberToken)).map((agent) => agent.appearance.name)).toEqual([
+      "Alfred",
+      "Orchard",
+    ]);
+  });
+
   it("tracks only example Subagent definitions in the repository", () => {
     const agentsDir = fileURLToPath(new URL("../agents", import.meta.url));
     const tracked = execFileSync("git", ["ls-files", "--", "."], {

@@ -1,6 +1,5 @@
 import type { IncomingMessage } from "node:http";
 import {
-  AgentAppearanceSchema,
   ProfileCredentialsSchema,
   ProfilePasswordSchema,
   ProfileSessionTokenSchema,
@@ -401,27 +400,6 @@ export function profileHttp(store: ProfileStore) {
         return;
       }
       reply(accepted ? 200 : 409, { resolved: accepted });
-      return;
-    }
-
-    const managedAgent =
-      /^\/auth\/profiles\/([a-zA-Z0-9._-]{1,64})\/agents\/main\/appearance$/.exec(path);
-    if (
-      (path === "/auth/agents/main/appearance" || managedAgent !== null) &&
-      (method === "GET" || method === "POST")
-    ) {
-      const body = method === "POST" ? await readJson(req) : undefined;
-      const target = store.appearanceProfile(bearer, managedAgent?.[1]);
-      if (target === "unauthorized") unauthorized();
-      else if (target === "not_found") reply(404, { error: target });
-      else if (method === "GET") reply(200, store.mainAgentAppearance(target.id));
-      else {
-        const appearance = AgentAppearanceSchema.safeParse(body);
-        if (!appearance.success) reply(400, { error: "invalid_agent_appearance" });
-        else if (!store.saveMainAgentAppearance(target.id, appearance.data)) {
-          reply(409, { error: "duplicate_agent_name" });
-        } else reply(200, appearance.data);
-      }
       return;
     }
 
