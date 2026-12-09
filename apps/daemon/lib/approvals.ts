@@ -7,11 +7,10 @@ import type {
   ApprovalStatus,
   ProtocolErrorCode,
 } from "@alfred/protocol";
-import { MAIN_AGENT_ID } from "./agent-config.ts";
+import { MAIN_AGENT_ID, OWNER_ID } from "./agent-config.ts";
 import { SHOPPING_BATCH_TOOL } from "./tool-catalog.ts";
 import { delegatedFromOf } from "./delegation.ts";
 import {
-  OWNER_ID,
   RISK_ORDER,
   RuleChangeRefusal,
   createApprovalRules,

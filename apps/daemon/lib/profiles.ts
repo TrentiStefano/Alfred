@@ -19,7 +19,7 @@ import {
   type ShoppingListItem,
 } from "@alfred/protocol";
 import type { AgentRuntime } from "./agent-runtime.ts";
-import { MAIN_AGENT_ID } from "./agent-config.ts";
+import { MAIN_AGENT_ID, OWNER_ID } from "./agent-config.ts";
 
 /** Which Agent of a Profile acted, in which Thread: what its Approvals name. */
 export interface AgentOrigin {
@@ -53,7 +53,7 @@ interface Account {
 function publicProfile(account: Account): Profile {
   return {
     username: account.username,
-    owner: account.id === "owner",
+    owner: account.id === OWNER_ID,
     passwordChangeRequired: account.temporary === 1,
   };
 }
@@ -242,13 +242,13 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
       const account = authenticate(token);
       return account === undefined || account.temporary !== 0
         ? undefined
-        : { id: account.id, owner: account.id === "owner" };
+        : { id: account.id, owner: account.id === OWNER_ID };
     },
     appearanceProfile(token: string, username: string | undefined) {
       const account = authenticate(token);
       if (account === undefined || account.temporary !== 0) return "unauthorized";
       if (username === undefined || username === account.username) return { id: account.id };
-      if (account.id !== "owner") return "unauthorized";
+      if (account.id !== OWNER_ID) return "unauthorized";
       const target = byUsername(username);
       return target === undefined ? "not_found" : { id: target.id };
     },
@@ -321,7 +321,7 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
     },
     setShoppingListAccess(username: string, access: ShoppingListAccess): boolean {
       const account = byUsername(username);
-      if (account === undefined || account.id === "owner") return false;
+      if (account === undefined || account.id === OWNER_ID) return false;
       if (access === "none")
         db.prepare("DELETE FROM shopping_list_access WHERE profile_id = ?").run(account.id);
       else
@@ -359,7 +359,7 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
         .get(listId) as { kind: "shared" | "private"; owner_profile_id: string | null } | undefined;
       if (list === undefined) return "none";
       if (list.kind === "private") return list.owner_profile_id === profileId ? "edit" : "none";
-      return profileId === "owner" ? "edit" : this.shoppingListAccess(profileId);
+      return profileId === OWNER_ID ? "edit" : this.shoppingListAccess(profileId);
     },
     createPrivateShoppingList(profileId: string, name: string): string {
       const id = randomUUID();
@@ -460,7 +460,7 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
       if (!this.shoppingListEnabled()) return [];
       return this.shoppingListSummaries(
         profileId,
-        profileId === "owner" ? "edit" : this.shoppingListAccess(profileId),
+        profileId === OWNER_ID ? "edit" : this.shoppingListAccess(profileId),
       ).filter((list) => this.shoppingListAccessFor(profileId, list.id) === "edit");
     },
     createShoppingListDraft(
@@ -936,7 +936,7 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
     },
     async create(ownerToken: string, username: string, password: string) {
       const hash = await passwordHash(password);
-      if (authenticate(ownerToken)?.id !== "owner") {
+      if (authenticate(ownerToken)?.id !== OWNER_ID) {
         return false;
       }
       return (
@@ -947,11 +947,11 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
     },
     async reset(ownerToken: string, username: string, password: string) {
       const hash = await passwordHash(password);
-      if (authenticate(ownerToken)?.id !== "owner") {
+      if (authenticate(ownerToken)?.id !== OWNER_ID) {
         return false;
       }
       const account = byUsername(username);
-      if (account === undefined || account.id === "owner") {
+      if (account === undefined || account.id === OWNER_ID) {
         return false;
       }
       replacePassword(account.id, hash, 1);

@@ -11,6 +11,7 @@ import type {
   ToolRules,
 } from "@alfred/protocol";
 import { TOOL_CATALOG, catalogTool, isGoverned, isInstalled } from "./tool-catalog.ts";
+import { OWNER_ID } from "./agent-config.ts";
 
 /**
  * What a Tool call needs before it runs, decided when the call reaches its gate: nothing, or an
@@ -46,9 +47,6 @@ function stricter(a: RiskLevel, b: RiskLevel): RiskLevel {
 
 /** Where the Owner's baseline for a Tool is kept, beside each Profile's own raises. */
 const OWNER_BASELINE = "";
-
-/** The Owner's Profile id. */
-export const OWNER_ID = "owner";
 
 /** Who changes a rule: a signed-in Profile, or Alfred itself (a migration or system change). */
 export type RuleActor = { id: string; owner: boolean } | "alfred";

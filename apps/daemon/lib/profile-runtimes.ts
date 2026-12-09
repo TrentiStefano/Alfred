@@ -3,8 +3,9 @@ import { DEFAULT_MAIN_THREAD_ID } from "@alfred/protocol";
 import type { AgentRuntime } from "./agent-runtime.ts";
 import {
   MAIN_AGENT_ID,
+  OWNER_ID,
+  agentSqlitePath,
   openAgentDefinitions,
-  subagentsDir,
   type AgentDefinitionsOptions,
   type ProfileAgent,
 } from "./agent-config.ts";
@@ -50,14 +51,6 @@ function delegateTargets(agents: readonly ProfileAgent[]): DelegateTarget[] {
       },
     ];
   });
-}
-
-/** Where an Agent's Harness keeps its SQLite file. The Owner's Main Agent keeps the legacy path. */
-function sqlitePathOf(dataDir: string, profileId: string, agentId: string): string {
-  if (agentId !== MAIN_AGENT_ID) return join(subagentsDir(dataDir, profileId), `${agentId}.sqlite`);
-  return profileId === "owner"
-    ? join(dataDir, "main.sqlite")
-    : join(dataDir, "profiles", profileId, "main.sqlite");
 }
 
 /**
@@ -155,8 +148,8 @@ export function openProfileRuntimes(
       const environment = openEnvironment(profileId, agent);
       if (environment !== undefined) environments.set(key, environment);
       pending = createRuntime(
-        sqlitePathOf(dataDir, profileId, agentId),
-        profileId === "owner",
+        agentSqlitePath(dataDir, profileId, agentId),
+        profileId === OWNER_ID,
         profileId,
         store,
         agent.kind === "main" ? { ...agent, delegation: delegationOf(profileId, agents) } : agent,

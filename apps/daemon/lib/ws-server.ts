@@ -21,7 +21,7 @@ import {
 import { AgentRuntimeError, type AgentRuntime, type ThreadDeltaEvent } from "./agent-runtime.ts";
 import { askingLabel } from "./activity.ts";
 import { answerApproval as answerProfileApproval } from "./approval-answers.ts";
-import { OWNER_ID } from "./approval-rules.ts";
+import { OWNER_ID } from "./agent-config.ts";
 import { ApprovalRefusal } from "./approvals.ts";
 import type { AgentListing, ProfileAccess } from "./profiles.ts";
 import type { createVoiceEndpoint } from "./voice.ts";

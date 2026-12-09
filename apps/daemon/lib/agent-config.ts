@@ -43,6 +43,9 @@ export interface ProfileAgent {
 /** The Agent id of every Profile's Main Agent. */
 export const MAIN_AGENT_ID = "main";
 
+/** The Owner's Profile id. */
+export const OWNER_ID = "owner";
+
 const AGENT_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 /** The id of a Subagent's single direct Thread with its Profile. */
@@ -221,11 +224,27 @@ export interface AgentDefinitionsOptions {
   mainAgentPath?: (profileId: string) => string;
 }
 
+/**
+ * A Profile's directory in the data directory. The Owner's is the data directory itself, where its
+ * files were before other Profiles existed.
+ */
+function profileDir(dataDir: string, profileId: string): string {
+  return profileId === OWNER_ID ? dataDir : join(dataDir, "profiles", profileId);
+}
+
 /** Where a Profile's Subagent definitions live in the data directory. */
 export function subagentsDir(dataDir: string, profileId: string): string {
-  return profileId === "owner"
-    ? join(dataDir, "agents")
-    : join(dataDir, "profiles", profileId, "agents");
+  return join(profileDir(dataDir, profileId), "agents");
+}
+
+/**
+ * Where an Agent's Harness keeps its SQLite file: the Main Agent's beside its Profile's files, as
+ * before Subagents, and each Subagent's beside its definition.
+ */
+export function agentSqlitePath(dataDir: string, profileId: string, agentId: string): string {
+  return agentId === MAIN_AGENT_ID
+    ? join(profileDir(dataDir, profileId), "main.sqlite")
+    : join(subagentsDir(dataDir, profileId), `${agentId}.sqlite`);
 }
 
 /**
@@ -235,8 +254,8 @@ export function subagentsDir(dataDir: string, profileId: string): string {
  */
 export function openAgentDefinitions(dataDir: string, options: AgentDefinitionsOptions = {}) {
   const subagents = new Map<string, { id: string; definition: AgentDefinition }[]>();
-  const owned = loadSubagentDefinitions(subagentsDir(dataDir, "owner"));
-  if (owned.length > 0) subagents.set("owner", owned);
+  const owned = loadSubagentDefinitions(subagentsDir(dataDir, OWNER_ID));
+  if (owned.length > 0) subagents.set(OWNER_ID, owned);
   const profilesDir = join(dataDir, "profiles");
   if (existsSync(profilesDir)) {
     for (const profileId of readdirSync(profilesDir).sort()) {
@@ -254,14 +273,14 @@ export function openAgentDefinitions(dataDir: string, options: AgentDefinitionsO
       definition = loadAgentDefinition(
         options.mainAgentPath(profileId),
         "Main Agent",
-        profileId === "owner",
+        profileId === OWNER_ID,
       );
-    } else if (profileId === "owner") {
+    } else if (profileId === OWNER_ID) {
       definition = loadMainAgentDefinition();
     } else {
       // Other Profiles' Main Agents share one example definition and the Owner's model.
       const profileMain = loadAgentDefinition(PROFILE_MAIN_AGENT_PATH, "Main Agent");
-      const model = profileMain.model ?? mainAgent("owner").model;
+      const model = profileMain.model ?? mainAgent(OWNER_ID).model;
       definition = { ...profileMain, ...(model !== undefined ? { model } : {}) };
     }
     mains.set(profileId, definition);

@@ -40,6 +40,8 @@ export {
 } from "./lib/delegation.ts";
 export {
   MAIN_AGENT_ID,
+  OWNER_ID,
+  agentSqlitePath,
   directThreadId,
   type AgentDefinition,
   type ProfileAgent,

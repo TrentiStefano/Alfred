@@ -3,6 +3,8 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ProfileCredentialsSchema } from "@alfred/protocol";
 import {
+  OWNER_ID,
+  agentSqlitePath,
   createPiDurableAgentRuntime,
   createPodmanEnvironmentHost,
   installSignalShutdown,
@@ -136,10 +138,9 @@ async function serve() {
     ...(searxngEnabled ? { environments: environmentHost() } : {}),
   });
   // The Owner's Agents resume interrupted work at once; other runtimes open on first use.
-  if (existsSync(join(dataDir, "main.sqlite"))) await profiles.runtimeFor("owner");
-  for (const agent of profiles.agentsOf("owner")) {
-    if (agent.kind === "sub" && existsSync(join(dataDir, "agents", `${agent.id}.sqlite`))) {
-      await profiles.runtimeFor("owner", agent.id);
+  for (const agent of profiles.agentsOf(OWNER_ID)) {
+    if (existsSync(agentSqlitePath(dataDir, OWNER_ID, agent.id))) {
+      await profiles.runtimeFor(OWNER_ID, agent.id);
     }
   }
   const serveWeb = existsSync(join(webRoot, "index.html"));
