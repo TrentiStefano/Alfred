@@ -682,7 +682,37 @@ class _ThreadScreenState extends State<ThreadScreen>
         final TargetPlatform? menuPlatform = desktopMenuPlatform;
         final ColorScheme appBarColors = Theme.of(context).colorScheme;
         final bool highContrast = MediaQuery.highContrastOf(context);
+        final bool delegated = thread?.kind == ThreadKind.delegated;
+        final List<Widget> banners = <Widget>[
+          if (_client.errorMessage != null)
+            _ErrorBanner(message: _client.errorMessage!),
+          if (_hostUpdateSettings case final HostUpdateSettings settings
+              when settings.showNotice && settings.availableVersion != null)
+            HostUpdateNotice(
+              version: settings.availableVersion!,
+              onDismiss: () =>
+                  unawaited(_dismissHostUpdate(settings.availableVersion!)),
+            ),
+          if (_client.turnErrorMessage != null)
+            _ErrorBanner(
+              message:
+                  '$agentName could not finish the last reply: ${_client.turnErrorMessage!}',
+            ),
+          if (delegated) _DelegatedHeader(mainAgentName: mainAgent.name),
+        ];
+        final List<Widget> turnStatus = <Widget>[
+          if (thread?.activity case final AgentActivity activity)
+            _buildActivity(activity, thread!, agent, mainAgent),
+          if (_client.approvalErrorMessage != null)
+            _ErrorBanner(
+              message:
+                  'Your answer was not accepted: ${_client.approvalErrorMessage!}',
+            ),
+          _buildWaiting(),
+        ];
         final Widget threadView = Scaffold(
+          // The transcript scrolls beneath the floating header.
+          extendBodyBehindAppBar: true,
           appBar: AppBar(
             backgroundColor: Colors.transparent,
             centerTitle: !wide,
@@ -779,44 +809,71 @@ class _ThreadScreenState extends State<ThreadScreen>
                 child: Center(
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 880),
-                    child: Column(
-                      children: <Widget>[
-                        if (_client.errorMessage != null)
-                          _ErrorBanner(message: _client.errorMessage!),
-                        if (_hostUpdateSettings
-                            case final HostUpdateSettings settings
-                            when settings.showNotice &&
-                                settings.availableVersion != null)
-                          HostUpdateNotice(
-                            version: settings.availableVersion!,
-                            onDismiss: () => unawaited(
-                              _dismissHostUpdate(settings.availableVersion!),
+                    child: Builder(
+                      builder: (BuildContext body) {
+                        // The floating header's height, which Scaffold passes
+                        // down as top padding.
+                        final double header = MediaQuery.paddingOf(body).top;
+                        final double transcriptTop = banners.isEmpty
+                            ? header
+                            : 0;
+                        return Column(
+                          children: <Widget>[
+                            if (banners.isNotEmpty)
+                              Padding(
+                                padding: EdgeInsets.only(top: header),
+                                child: Column(children: banners),
+                              ),
+                            Expanded(
+                              child: delegated
+                                  ? Column(
+                                      children: <Widget>[
+                                        Expanded(
+                                          child: _buildMessages(
+                                            thread,
+                                            status,
+                                            agent,
+                                            padding: EdgeInsets.only(
+                                              top: transcriptTop,
+                                            ),
+                                          ),
+                                        ),
+                                        ...turnStatus,
+                                        _DelegatedNote(
+                                          agentName: agentName,
+                                          mainAgentName: mainAgent.name,
+                                        ),
+                                      ],
+                                    )
+                                  : _FloatingBottom(
+                                      overlay: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: <Widget>[
+                                          // Opaque, so status text never
+                                          // sits on top of the transcript.
+                                          ColoredBox(
+                                            color: Theme.of(body)
+                                                .scaffoldBackgroundColor,
+                                            child: Column(children: turnStatus),
+                                          ),
+                                          _buildComposer(agentName),
+                                        ],
+                                      ),
+                                      builder: (double overlayHeight) =>
+                                          _buildMessages(
+                                            thread,
+                                            status,
+                                            agent,
+                                            padding: EdgeInsets.only(
+                                              top: transcriptTop,
+                                              bottom: overlayHeight,
+                                            ),
+                                          ),
+                                    ),
                             ),
-                          ),
-                        if (_client.turnErrorMessage != null)
-                          _ErrorBanner(
-                            message:
-                                '$agentName could not finish the last reply: ${_client.turnErrorMessage!}',
-                          ),
-                        if (thread?.kind == ThreadKind.delegated)
-                          _DelegatedHeader(mainAgentName: mainAgent.name),
-                        Expanded(child: _buildMessages(thread, status, agent)),
-                        if (thread?.activity case final AgentActivity activity)
-                          _buildActivity(activity, thread!, agent, mainAgent),
-                        if (_client.approvalErrorMessage != null)
-                          _ErrorBanner(
-                            message:
-                                'Your answer was not accepted: ${_client.approvalErrorMessage!}',
-                          ),
-                        _buildWaiting(),
-                        if (thread?.kind == ThreadKind.delegated)
-                          _DelegatedNote(
-                            agentName: agentName,
-                            mainAgentName: mainAgent.name,
-                          )
-                        else
-                          _buildComposer(agentName),
-                      ],
+                          ],
+                        );
+                      },
                     ),
                   ),
                 ),
@@ -922,11 +979,14 @@ class _ThreadScreenState extends State<ThreadScreen>
     );
   }
 
+  /// The transcript, with [padding] added top and bottom to clear the
+  /// floating layers around it.
   Widget _buildMessages(
     ThreadSnapshot? thread,
     ThreadConnectionStatus status,
-    AgentAppearance agent,
-  ) {
+    AgentAppearance agent, {
+    required EdgeInsets padding,
+  }) {
     final String agentName = agent.name;
     final List<ThreadMessage> messages =
         thread?.messages ?? const <ThreadMessage>[];
@@ -944,7 +1004,7 @@ class _ThreadScreenState extends State<ThreadScreen>
       final ThemeData theme = Theme.of(context);
       return Center(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
+          padding: const EdgeInsets.all(24).add(padding),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
@@ -972,7 +1032,7 @@ class _ThreadScreenState extends State<ThreadScreen>
     }
 
     return ListView.separated(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(16).add(padding),
       itemCount: messages.length + _shoppingDrafts.length,
       separatorBuilder: (BuildContext _, int _) => const SizedBox(height: 12),
       itemBuilder: (BuildContext context, int index) {
@@ -1984,6 +2044,63 @@ class _StatusChip extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Floats [overlay] over the bottom of what [builder] builds, and tells
+/// [builder] the overlay's height so its content can scroll clear of it as the
+/// overlay grows and shrinks (a longer draft, an Approval card).
+class _FloatingBottom extends StatefulWidget {
+  const _FloatingBottom({required this.overlay, required this.builder});
+
+  final Widget overlay;
+  final Widget Function(double overlayHeight) builder;
+
+  @override
+  State<_FloatingBottom> createState() => _FloatingBottomState();
+}
+
+class _FloatingBottomState extends State<_FloatingBottom> {
+  final GlobalKey _overlayKey = GlobalKey();
+  double _overlayHeight = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _measureAfterLayout();
+  }
+
+  void _measureAfterLayout() {
+    WidgetsBinding.instance.addPostFrameCallback((Duration _) {
+      if (!mounted) return;
+      final RenderObject? overlay = _overlayKey.currentContext
+          ?.findRenderObject();
+      if (overlay is! RenderBox || !overlay.hasSize) return;
+      final double height = overlay.size.height;
+      if (height != _overlayHeight) setState(() => _overlayHeight = height);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => Stack(
+    children: <Widget>[
+      Positioned.fill(child: widget.builder(_overlayHeight)),
+      Positioned(
+        left: 0,
+        right: 0,
+        bottom: 0,
+        child: NotificationListener<SizeChangedLayoutNotification>(
+          onNotification: (SizeChangedLayoutNotification _) {
+            _measureAfterLayout();
+            return true;
+          },
+          child: SizeChangedLayoutNotifier(
+            key: _overlayKey,
+            child: widget.overlay,
+          ),
+        ),
+      ),
+    ],
+  );
 }
 
 class _ErrorBanner extends StatelessWidget {

@@ -5248,6 +5248,75 @@ void main() {
         expect(find.text('Streaming'), findsOneWidget);
       },
     );
+
+    testWidgets(
+      'the transcript scrolls beneath the floating header and composer island',
+      (WidgetTester tester) async {
+        _setViewport(tester, const Size(390, 844));
+        tester.view.padding = const FakeViewPadding(top: 47, bottom: 34);
+        final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: ThreadScreen(
+              daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+              webSocketChannelFactory: (Uri _) => channel,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(await channel.nextClientMessage(), isA<ClientHelloMessage>());
+        channel.sendFromServer(
+          DaemonSnapshotMessage(
+            protocolVersion: 1,
+            seq: 0,
+            thread: ThreadSnapshot(
+              id: kDefaultMainThreadId,
+              agentName: kDefaultMainAgentName,
+              status: ThreadStatus.idle,
+              messages: <ThreadMessage>[
+                for (int i = 0; i < 24; i++)
+                  ThreadMessage(
+                    id: 'm-$i',
+                    role: i.isEven
+                        ? ThreadMessageRole.owner
+                        : ThreadMessageRole.agent,
+                    text: 'Transcript line $i',
+                    status: ThreadMessageStatus.complete,
+                    createdAt: '2026-12-09T10:00:00.000Z',
+                  ),
+              ],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        // A three-line draft grows the island; the transcript must clear it.
+        await tester.enterText(find.byType(TextField), 'One\nTwo\nThree');
+        await tester.pumpAndSettle();
+
+        final Rect header = tester.getRect(find.byType(AppBar));
+        final Finder transcript = find.byType(ListView);
+        final Rect island = tester.getRect(
+          find.ancestor(
+            of: find.byType(TextField),
+            matching: find.byType(FloatingSurface),
+          ),
+        );
+        // The list runs under both floating layers, edge to edge.
+        expect(tester.getRect(transcript).top, 0);
+        expect(tester.getRect(transcript).bottom, 844);
+        expect(
+          tester.getRect(find.text('Transcript line 0')).top,
+          greaterThan(header.bottom),
+        );
+
+        await tester.drag(transcript, const Offset(0, -5000));
+        await tester.pumpAndSettle();
+        expect(
+          tester.getRect(find.text('Transcript line 23')).bottom,
+          lessThan(island.top),
+        );
+      },
+    );
   });
 
   group('Thread transcript refresh', () {
