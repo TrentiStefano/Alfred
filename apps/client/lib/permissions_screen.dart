@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:phosphor_icons/phosphor_icons.dart';
 
+import 'alfred_theme.dart';
 import 'profile_client.dart';
 import 'ws_client.dart';
 import 'ws_protocol.dart' show RuleChange, kRiskLevels;
@@ -317,6 +318,7 @@ class _RuleHistory extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
     final TextTheme text = Theme.of(context).textTheme;
     final List<RuleChange>? changes = history;
     return Column(
@@ -326,40 +328,66 @@ class _RuleHistory extends StatelessWidget {
           padding: const EdgeInsets.only(top: 24, bottom: 8),
           child: Text('Change history', style: text.titleMedium),
         ),
-        if (changes == null)
-          Text(
-            failed
-                ? 'The change history could not be loaded.'
-                : 'Loading the change history…',
-          )
-        else if (changes.isEmpty)
-          const Text('No rule changes yet.')
-        else
-          for (final RuleChange change in changes.reversed)
-            Padding(
-              key: ValueKey<String>('rule-change-${change.id}'),
-              padding: const EdgeInsets.symmetric(vertical: 6),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
+        Card(
+          margin: EdgeInsets.zero,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AlfredRadii.card),
+            side: BorderSide(color: colors.outlineVariant),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                if (changes == null)
                   Text(
-                    '${labels[change.tool] ?? change.tool}: '
-                    '${_ruleKindLabel(change.kind)}',
-                    style: text.titleSmall,
-                  ),
-                  Text(
-                    '${_ruleValueText(change.from)} → '
-                    '${_ruleValueText(change.to)}',
-                  ),
-                  Text(
-                    'For ${change.profile ?? 'every Profile'}'
-                    ' · by ${change.actor ?? 'Alfred'}'
-                    ' · ${_changeTime(change.at)}',
-                    style: text.bodySmall,
-                  ),
-                ],
-              ),
+                    failed
+                        ? 'The change history could not be loaded.'
+                        : 'Loading the change history…',
+                  )
+                else if (changes.isEmpty)
+                  const Text('No rule changes yet.')
+                else
+                  for (final (int index, RuleChange change)
+                      in changes.reversed.indexed) ...<Widget>[
+                    if (index > 0) const SizedBox(height: 8),
+                    Container(
+                      key: ValueKey<String>('rule-change-${change.id}'),
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: colors.surfaceContainerLow,
+                        borderRadius: BorderRadius.circular(
+                          AlfredRadii.innerBlock,
+                        ),
+                        border: Border.all(color: colors.outlineVariant),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            '${labels[change.tool] ?? change.tool}: '
+                            '${_ruleKindLabel(change.kind)}',
+                            style: text.titleSmall,
+                          ),
+                          Text(
+                            '${_ruleValueText(change.from)} → '
+                            '${_ruleValueText(change.to)}',
+                          ),
+                          Text(
+                            'For ${change.profile ?? 'every Profile'}'
+                            ' · by ${change.actor ?? 'Alfred'}'
+                            ' · ${_changeTime(change.at)}',
+                            style: text.bodySmall,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+              ],
             ),
+          ),
+        ),
       ],
     );
   }
@@ -428,6 +456,7 @@ class _ToolRulesCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
     final TextTheme text = Theme.of(context).textTheme;
     final bool editable = owner && !saving && rules.governed;
     final String? builtIn = rules.builtInRisk;
@@ -435,8 +464,14 @@ class _ToolRulesCard extends StatelessWidget {
     // ask; one already on can still be turned off.
     final bool readTool =
         (rules.baseline ?? builtIn ?? rules.effectiveRisk) == 'read';
+    final bool hasStandingSection =
+        (owner && rules.standingApprovals.isNotEmpty) || rules.available;
     return Card(
-      margin: const EdgeInsets.only(bottom: 8),
+      margin: const EdgeInsets.only(bottom: 12),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AlfredRadii.card),
+        side: BorderSide(color: colors.outlineVariant),
+      ),
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
@@ -464,113 +499,160 @@ class _ToolRulesCard extends StatelessWidget {
             if (!rules.governed)
               Text(_notGovernedText(rules), style: text.bodySmall),
             const SizedBox(height: 12),
-            _RuleRow(
-              label: 'Risk level for every Profile',
-              stacked: true,
-              control: Wrap(
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 8,
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: colors.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(AlfredRadii.innerBlock),
+                border: Border.all(color: colors.outlineVariant),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  DropdownButton<String>(
-                    value: rules.baseline ?? builtIn ?? rules.effectiveRisk,
-                    items: <DropdownMenuItem<String>>[
-                      for (final String level in kRiskLevels)
-                        DropdownMenuItem<String>(
-                          value: level,
-                          child: Text(level),
+                  _RuleRow(
+                    label: 'Risk level for every Profile',
+                    stacked: true,
+                    control: Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 8,
+                      children: <Widget>[
+                        DropdownButton<String>(
+                          borderRadius: BorderRadius.circular(
+                            AlfredRadii.control,
+                          ),
+                          value:
+                              rules.baseline ?? builtIn ?? rules.effectiveRisk,
+                          items: <DropdownMenuItem<String>>[
+                            for (final String level in kRiskLevels)
+                              DropdownMenuItem<String>(
+                                value: level,
+                                child: Text(level),
+                              ),
+                          ],
+                          onChanged: editable
+                              ? (String? level) {
+                                  if (level != null &&
+                                      level != rules.baseline) {
+                                    onChange(<String, Object?>{
+                                      'kind': 'risk_level',
+                                      'risk': level,
+                                    });
+                                  }
+                                }
+                              : null,
                         ),
-                    ],
-                    onChanged: editable
-                        ? (String? level) {
-                            if (level != null && level != rules.baseline) {
-                              onChange(<String, Object?>{
-                                'kind': 'risk_level',
-                                'risk': level,
-                              });
-                            }
-                          }
-                        : null,
+                        if (owner && rules.baseline != null)
+                          TextButton(
+                            onPressed: editable
+                                ? () => onChange(<String, Object?>{
+                                    'kind': 'risk_level',
+                                    'risk': null,
+                                  })
+                                : null,
+                            child: const Text('Reset to built-in'),
+                          ),
+                      ],
+                    ),
                   ),
-                  if (owner && rules.baseline != null)
-                    TextButton(
-                      onPressed: editable
-                          ? () => onChange(<String, Object?>{
-                              'kind': 'risk_level',
-                              'risk': null,
+                  _RuleRow(
+                    label: 'Owner explicit Approval',
+                    detail: owner && readTool
+                        ? _readNeverAsks
+                        : 'Every call to this Tool asks the Owner.',
+                    control: Switch(
+                      key: ValueKey<String>('owner-explicit-${rules.tool}'),
+                      value: rules.ownerExplicit,
+                      onChanged: editable && (!readTool || rules.ownerExplicit)
+                          ? (bool required) => onChange(<String, Object?>{
+                              'kind': 'owner_explicit',
+                              'required': required,
                             })
                           : null,
-                      child: const Text('Reset to built-in'),
+                    ),
+                  ),
+                  if (owner)
+                    for (final ProfileRisk level in rules.profileRisks)
+                      Text(
+                        'Stricter for ${level.profile}: ${level.risk}',
+                        style: text.bodySmall,
+                      ),
+                  if (!owner && rules.available)
+                    _OwnRiskRow(
+                      rules: rules,
+                      saving: saving,
+                      onChange: onChange,
+                    ),
+                  if (owner)
+                    _RuleRow(
+                      label: 'Profiles may grant Standing Approval',
+                      detail: readTool ? _readNeverAsks : "Where on, a Profile can let its Agents' write calls to this Tool run without asking it.",
+                      control: Semantics(
+                        label:
+                            'Profiles may grant Standing Approval for ${rules.label}',
+                        child: Switch(
+                          key: ValueKey<String>(
+                            'standing-allowed-${rules.tool}',
+                          ),
+                          value: rules.standingAllowed,
+                          onChanged:
+                              editable && (!readTool || rules.standingAllowed)
+                              ? (bool allowed) => onChange(<String, Object?>{
+                                  'kind': 'standing_allowed',
+                                  'allowed': allowed,
+                                })
+                              : null,
+                        ),
+                      ),
                     ),
                 ],
               ),
             ),
-            _RuleRow(
-              label: 'Owner explicit Approval',
-              detail: owner && readTool
-                  ? _readNeverAsks
-                  : 'Every call to this Tool asks the Owner.',
-              control: Switch(
-                key: ValueKey<String>('owner-explicit-${rules.tool}'),
-                value: rules.ownerExplicit,
-                onChanged: editable && (!readTool || rules.ownerExplicit)
-                    ? (bool required) => onChange(<String, Object?>{
-                        'kind': 'owner_explicit',
-                        'required': required,
-                      })
-                    : null,
+            if (hasStandingSection) ...<Widget>[
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: colors.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(AlfredRadii.innerBlock),
+                  border: Border.all(color: colors.outlineVariant),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    if (owner)
+                      for (final String profile in rules.standingApprovals)
+                        _RuleRow(
+                          label: profile,
+                          detail: rules.standingAllowed
+                              ? 'Has a Standing Approval for this Tool.'
+                              : 'Has a Standing Approval for this Tool, not applied while Profiles may not grant one.',
+                          control: TextButton(
+                            key: ValueKey<String>(
+                              'revoke-standing-${rules.tool}-$profile',
+                            ),
+                            onPressed: saving || !rules.governed
+                                ? null
+                                : () => onChange(<String, Object?>{
+                                    'kind': 'standing_approval',
+                                    'profile': profile,
+                                    'granted': false,
+                                  }),
+                            child: const Text('Revoke'),
+                          ),
+                        ),
+                    if (rules.available)
+                      _OwnStandingRow(
+                        rules: rules,
+                        saving: saving,
+                        onChange: onChange,
+                      ),
+                  ],
+                ),
               ),
-            ),
-            if (owner)
-              for (final ProfileRisk level in rules.profileRisks)
-                Text(
-                  'Stricter for ${level.profile}: ${level.risk}',
-                  style: text.bodySmall,
-                ),
-            if (!owner && rules.available)
-              _OwnRiskRow(rules: rules, saving: saving, onChange: onChange),
-            if (owner)
-              _RuleRow(
-                label: 'Profiles may grant Standing Approval',
-                detail: readTool ? _readNeverAsks : "Where on, a Profile can let its Agents' write calls to this Tool run without asking it.",
-                control: Semantics(
-                  label:
-                      'Profiles may grant Standing Approval for ${rules.label}',
-                  child: Switch(
-                    key: ValueKey<String>('standing-allowed-${rules.tool}'),
-                    value: rules.standingAllowed,
-                    onChanged: editable && (!readTool || rules.standingAllowed)
-                        ? (bool allowed) => onChange(<String, Object?>{
-                            'kind': 'standing_allowed',
-                            'allowed': allowed,
-                          })
-                        : null,
-                  ),
-                ),
-              ),
-            if (owner)
-              for (final String profile in rules.standingApprovals)
-                _RuleRow(
-                  label: profile,
-                  detail: rules.standingAllowed
-                      ? 'Has a Standing Approval for this Tool.'
-                      : 'Has a Standing Approval for this Tool, not applied while Profiles may not grant one.',
-                  control: TextButton(
-                    key: ValueKey<String>(
-                      'revoke-standing-${rules.tool}-$profile',
-                    ),
-                    onPressed: saving || !rules.governed
-                        ? null
-                        : () => onChange(<String, Object?>{
-                            'kind': 'standing_approval',
-                            'profile': profile,
-                            'granted': false,
-                          }),
-                    child: const Text('Revoke'),
-                  ),
-                ),
-            if (rules.available)
-              _OwnStandingRow(rules: rules, saving: saving, onChange: onChange),
-            const SizedBox(height: 4),
+            ],
+            const SizedBox(height: 8),
             Text(
               owner
                   ? 'Applies now: ${rules.effectiveRisk}'
@@ -619,6 +701,7 @@ class _OwnRiskRow extends StatelessWidget {
         children: <Widget>[
           DropdownButton<String>(
             key: const ValueKey<String>('own-risk'),
+            borderRadius: BorderRadius.circular(AlfredRadii.control),
             value: shown,
             items: <DropdownMenuItem<String>>[
               for (final String level in kRiskLevels)

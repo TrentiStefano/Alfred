@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'agent_appearance.dart';
+import 'alfred_theme.dart';
 
 class AgentEditor extends StatefulWidget {
   const AgentEditor({super.key, required this.appearance, this.onSave});
@@ -56,13 +57,15 @@ class _AgentEditorState extends State<AgentEditor> {
     final String name = _name.text.trim();
     final ThemeData theme = Theme.of(context);
     final RoundedRectangleBorder chipShape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(4),
+      borderRadius: BorderRadius.circular(AlfredRadii.innerBlock),
     );
     return PopScope(
       canPop: !_saving,
       child: AlertDialog(
         title: const Text('Edit Agent'),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AlfredRadii.dialog),
+        ),
         scrollable: true,
         content: SizedBox(
           width: 360,
@@ -70,18 +73,26 @@ class _AgentEditorState extends State<AgentEditor> {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              Row(
-                children: <Widget>[
-                  AgentAvatarImage(avatar: _avatar, ink: _ink, size: 44),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      name.isEmpty ? 'Agent preview' : name,
-                      style: theme.textTheme.titleMedium,
-                      overflow: TextOverflow.ellipsis,
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(AlfredRadii.innerBlock),
+                  border: Border.all(color: theme.colorScheme.outlineVariant),
+                ),
+                child: Row(
+                  children: <Widget>[
+                    AgentAvatarImage(avatar: _avatar, ink: _ink, size: 44),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        name.isEmpty ? 'Agent preview' : name,
+                        style: theme.textTheme.titleMedium,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
               const SizedBox(height: 16),
               TextField(
@@ -100,6 +111,7 @@ class _AgentEditorState extends State<AgentEditor> {
               const SizedBox(height: 8),
               Wrap(
                 spacing: 8,
+                runSpacing: 8,
                 children: <Widget>[
                   for (final AgentAvatar avatar in AgentAvatar.values)
                     Semantics(
@@ -107,6 +119,7 @@ class _AgentEditorState extends State<AgentEditor> {
                       child: IconButton.outlined(
                         tooltip: avatar.label,
                         style: IconButton.styleFrom(
+                          shape: chipShape,
                           side: BorderSide(
                             color: avatar == _avatar
                                 ? theme.colorScheme.primary
@@ -127,9 +140,10 @@ class _AgentEditorState extends State<AgentEditor> {
               ),
               const SizedBox(height: 16),
               Text('Color', style: theme.textTheme.labelLarge),
-              const SizedBox(height: 4),
+              const SizedBox(height: 8),
               Wrap(
                 spacing: 8,
+                runSpacing: 8,
                 children: <Widget>[
                   for (final AgentInk ink in AgentInk.values)
                     ChoiceChip(
@@ -145,7 +159,7 @@ class _AgentEditorState extends State<AgentEditor> {
                             border: Border.all(
                               color: theme.colorScheme.outline,
                             ),
-                            borderRadius: BorderRadius.circular(2),
+                            borderRadius: BorderRadius.circular(3),
                           ),
                         ),
                       ),
