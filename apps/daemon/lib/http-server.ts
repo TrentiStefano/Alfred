@@ -7,7 +7,7 @@ import { createVoiceEndpoint, type VoiceOptions } from "./voice.ts";
 import { createVoiceReply } from "./voice-reply.ts";
 import { profileHttp } from "./profile-http.ts";
 import type { ProfileAccess } from "./profiles.ts";
-import { agentsHttp } from "./agents-http.ts";
+import { agentsHttp, isAgentsPath } from "./agents-http.ts";
 import { startApprovalExpiry } from "./approval-answers.ts";
 import { webAppHandler } from "./web-app.ts";
 import { pushHttp, type PushEndpointPolicy } from "./push-http.ts";
@@ -167,9 +167,11 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       });
       return;
     }
-    if (path === "/auth/agents" && agents !== undefined) {
-      agents(req, (status, payload) => {
+    if (agents !== undefined && isAgentsPath(path)) {
+      void agents(req, path, (status, payload) => {
         sendJson(res, status, payload);
+      }).catch(() => {
+        sendFailure(res);
       });
       return;
     }

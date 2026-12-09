@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { PROTOCOL_VERSION } from "./version.ts";
-import { ProfileSessionTokenSchema } from "./profile.ts";
+import { AgentIdSchema, ProfileSessionTokenSchema } from "./profile.ts";
 import {
   ApprovalDecisionMessageSchema,
   ApprovalSchema,
@@ -70,12 +70,29 @@ export const ClientMessageSchema = z.discriminatedUnion("type", [
 ]);
 export type ClientMessage = z.infer<typeof ClientMessageSchema>;
 
+/**
+ * The Main Agent's suggestion to continue with one of the Profile's Subagents, carrying a brief the
+ * Main Agent wrote. Nothing is sent: the Profile may send the brief, edited or not, in that
+ * Subagent's direct Thread.
+ */
+export const HandoffSuggestionSchema = z.strictObject({
+  /** The Subagent, as `GET /auth/agents` lists it. */
+  agentId: AgentIdSchema,
+  brief: z
+    .string()
+    .min(1)
+    .refine((value) => value.trim().length > 0, "brief must not be blank"),
+});
+export type HandoffSuggestion = z.infer<typeof HandoffSuggestionSchema>;
+
 export const ThreadMessageSchema = z.strictObject({
   id: z.string().min(1),
   role: ThreadMessageRoleSchema,
   text: z.string(),
   status: ThreadMessageStatusSchema,
   requestId: z.string().min(1).exactOptional(),
+  /** Set on an Agent item that is a Handoff suggestion rather than a reply. */
+  handoff: HandoffSuggestionSchema.exactOptional(),
   createdAt: z.iso.datetime(),
 });
 export type ThreadMessage = z.infer<typeof ThreadMessageSchema>;
@@ -170,6 +187,15 @@ export const DeltaQueuedEventSchema = z.strictObject({
 });
 export type DeltaQueuedEvent = z.infer<typeof DeltaQueuedEventSchema>;
 
+/** The Agent suggested a Handoff: a complete Agent item carrying it joins the Thread. */
+export const DeltaHandoffEventSchema = z.strictObject({
+  kind: z.literal("handoff"),
+  messageId: z.string().min(1),
+  handoff: HandoffSuggestionSchema,
+  createdAt: z.iso.datetime(),
+});
+export type DeltaHandoffEvent = z.infer<typeof DeltaHandoffEventSchema>;
+
 export const DeltaEventSchema = z.discriminatedUnion("kind", [
   DeltaTurnStartEventSchema,
   DeltaTextDeltaEventSchema,
@@ -177,6 +203,7 @@ export const DeltaEventSchema = z.discriminatedUnion("kind", [
   DeltaTurnErrorEventSchema,
   DeltaApprovalEventSchema,
   DeltaQueuedEventSchema,
+  DeltaHandoffEventSchema,
 ]);
 export type DeltaEvent = z.infer<typeof DeltaEventSchema>;
 

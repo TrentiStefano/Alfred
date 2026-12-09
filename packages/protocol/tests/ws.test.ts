@@ -242,6 +242,24 @@ describe("WebSocket wire protocol contract", () => {
     );
   });
 
+  it("parses a Handoff suggestion in a snapshot and as a delta", () => {
+    expect(parseDaemonMessage(validFixture.daemon.snapshotWithHandoff)).toEqual(
+      validFixture.daemon.snapshotWithHandoff,
+    );
+    expect(parseDaemonMessage(validFixture.daemon.deltaHandoff)).toEqual(
+      createDeltaMessage({
+        threadId: "main",
+        seq: 9,
+        event: {
+          kind: "handoff",
+          messageId: "entry-7",
+          handoff: { agentId: "shopping", brief: "Plan the weekly shop: tea, oats and apples." },
+          createdAt: "2026-04-16T09:30:04.000Z",
+        },
+      }),
+    );
+  });
+
   it("parses live Approval rule changes", () => {
     expect(parseDaemonMessage(validFixture.daemon.rulesChangedEveryProfile)).toEqual(
       createRulesChangedMessage({
