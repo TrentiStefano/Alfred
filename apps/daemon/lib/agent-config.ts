@@ -2,7 +2,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
-import { DEFAULT_MAIN_THREAD_ID } from "@alfred/protocol";
+import { AgentIdSchema, DEFAULT_MAIN_THREAD_ID } from "@alfred/protocol";
 
 /** How much of a Subagent's work it passes back to its Main Agent when asked. */
 export type ShareWithMainAgent = "full" | "summary" | "never";
@@ -45,8 +45,6 @@ export const MAIN_AGENT_ID = "main";
 
 /** The Owner's Profile id. */
 export const OWNER_ID = "owner";
-
-const AGENT_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 /** The id of a Subagent's single direct Thread with its Profile. */
 export function directThreadId(agentId: string): string {
@@ -210,7 +208,7 @@ export function loadSubagentDefinitions(
     .map((file) => {
       const sourcePath = join(dir, file);
       const id = basename(file, ".md");
-      if (!AGENT_ID.test(id) || id === MAIN_AGENT_ID) {
+      if (!AgentIdSchema.safeParse(id).success || id === MAIN_AGENT_ID) {
         throw new Error(
           `Subagent definition "${sourcePath}" needs a file name of lowercase letters, digits and dashes, other than "main.md".`,
         );

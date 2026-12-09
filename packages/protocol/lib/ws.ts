@@ -151,7 +151,7 @@ export const ThreadSnapshotSchema = z.strictObject({
   id: z.string().min(1),
   agentName: z.string().min(1),
   /** The Agent this Thread belongs to, as listed by `GET /auth/agents`. */
-  agentId: z.string().min(1).exactOptional(),
+  agentId: AgentIdSchema.exactOptional(),
   kind: ThreadKindSchema.exactOptional(),
   /** For a delegated Thread: the Main Agent Thread whose questions it answers. */
   delegatedFrom: z.string().min(1).exactOptional(),

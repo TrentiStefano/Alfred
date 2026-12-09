@@ -1,5 +1,10 @@
 import type { IncomingMessage } from "node:http";
-import { AgentAppearanceSchema, type AgentAppearance, type AgentList } from "@alfred/protocol";
+import {
+  AgentAppearanceSchema,
+  AgentIdSchema,
+  type AgentAppearance,
+  type AgentList,
+} from "@alfred/protocol";
 import { bearerToken, readJson } from "./profile-http.ts";
 import type { AgentListing, ProfileAccess } from "./profiles.ts";
 
@@ -8,13 +13,22 @@ type Reply = (status: number, payload: unknown) => void;
 const SUBAGENT_AVATARS = ["pair-left", "pair-right"] as const;
 const SUBAGENT_INKS = ["blue", "green", "plum", "rust", "ochre"] as const;
 
-/** `/auth/agents/<id>/appearance`, or the Owner's `/auth/profiles/<username>/agents/<id>/appearance`. */
-const APPEARANCE_ROUTE =
-  /^\/auth\/(?:profiles\/([a-zA-Z0-9._-]{1,64})\/)?agents\/([a-z0-9][a-z0-9-]{0,63})\/appearance$/;
+/**
+ * `/auth/agents/<id>/appearance`, or the Owner's `/auth/profiles/<username>/agents/<id>/appearance`:
+ * the username, if any, and the Agent id.
+ */
+function appearanceRoute(path: string): { username?: string; agentId: string } | undefined {
+  const match = /^\/auth\/(?:profiles\/([a-zA-Z0-9._-]{1,64})\/)?agents\/([^/]+)\/appearance$/.exec(
+    path,
+  );
+  const agentId = AgentIdSchema.safeParse(match?.[2]);
+  if (match === null || !agentId.success) return undefined;
+  return { ...(match[1] !== undefined ? { username: match[1] } : {}), agentId: agentId.data };
+}
 
 /** Whether `path` is one of the routes {@link agentsHttp} serves. */
 export function isAgentsPath(path: string): boolean {
-  return path === "/auth/agents" || APPEARANCE_ROUTE.test(path);
+  return path === "/auth/agents" || appearanceRoute(path) !== undefined;
 }
 
 /**
@@ -38,9 +52,9 @@ export function defaultAppearance(agent: AgentListing, subagentIndex: number): A
 export function agentsHttp(profiles: Pick<ProfileAccess, "store" | "agentsOf">) {
   const { store } = profiles;
   return async (req: IncomingMessage, path: string, reply: Reply): Promise<void> => {
-    const appearanceRoute = APPEARANCE_ROUTE.exec(path);
-    if (appearanceRoute !== null) {
-      await appearance(req, appearanceRoute[1], appearanceRoute[2] ?? "", reply);
+    const route = appearanceRoute(path);
+    if (route !== undefined) {
+      await appearance(req, route.username, route.agentId, reply);
       return;
     }
     const identity = store.identity(bearerToken(req));

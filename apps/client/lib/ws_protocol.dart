@@ -481,10 +481,9 @@ class Approval {
     return Approval(
       id: _expectNonEmptyString(map['id'], 'Approval.id'),
       agentName: _expectNonEmptyString(map['agentName'], 'Approval.agentName'),
-      agentId: _expectOptionalNonEmptyString(
-        map['agentId'],
-        'Approval.agentId',
-      ),
+      agentId: map['agentId'] == null
+          ? null
+          : _expectAgentId(map['agentId'], 'Approval.agentId'),
       threadId: _expectNonEmptyString(map['threadId'], 'Approval.threadId'),
       delegatedFrom: _expectOptionalNonEmptyString(
         map['delegatedFrom'],
@@ -844,10 +843,9 @@ class ThreadSnapshot {
         map['agentName'],
         'ThreadSnapshot.agentName',
       ),
-      agentId: _expectOptionalNonEmptyString(
-        map['agentId'],
-        'ThreadSnapshot.agentId',
-      ),
+      agentId: map['agentId'] == null
+          ? null
+          : _expectAgentId(map['agentId'], 'ThreadSnapshot.agentId'),
       kind: map['kind'] == null ? null : ThreadKind.parse(map['kind']),
       delegatedFrom: _expectOptionalNonEmptyString(
         map['delegatedFrom'],

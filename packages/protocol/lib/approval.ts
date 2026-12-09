@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AgentIdSchema } from "./profile.ts";
 
 /** Only `write` and `destructive` Tool calls wait for an Approval. */
 export const ApprovalRiskSchema = z.enum(["write", "destructive"]);
@@ -27,7 +28,7 @@ export const ApprovalSchema = z.strictObject({
   id: z.string().min(1),
   agentName: z.string().min(1),
   /** The requesting Agent, as listed by `GET /auth/agents`. */
-  agentId: z.string().min(1).exactOptional(),
+  agentId: AgentIdSchema.exactOptional(),
   /** The Thread the call was made in. */
   threadId: z.string().min(1),
   /**
