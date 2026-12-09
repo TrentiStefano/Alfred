@@ -101,6 +101,12 @@ export function openProfileRuntimes(
     const subagents = delegateTargets(agents);
     return {
       subagents,
+      subagentName(agentId) {
+        return (
+          store.agentAppearance(profileId, agentId)?.name ??
+          subagents.find((candidate) => candidate.id === agentId)?.name
+        );
+      },
       async ask(request) {
         const target = subagents.find((candidate) => candidate.id === request.agentId);
         if (target === undefined) throw new Error(`There is no Subagent "${request.agentId}".`);

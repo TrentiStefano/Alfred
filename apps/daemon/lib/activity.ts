@@ -2,31 +2,19 @@ import type { LiveState } from "@earendil-works/pi-durable";
 import type { AgentActivity } from "@alfred/protocol";
 import { DELEGATE_TOOL_NAME, delegateCallDetails } from "./delegation.ts";
 import { HANDOFF_TOOL_NAME } from "./handoff-tool.ts";
-import {
-  DELETE_NOTE_TOOL,
-  SAVE_NOTE_TOOL,
-  SEARXNG_SEARCH_TOOL,
-  SHOPPING_BATCH_TOOL,
-} from "./tool-catalog.ts";
+import { catalogTool } from "./tool-catalog.ts";
 
 export const THINKING_LABEL = "Thinking…";
 export const WORKING_LABEL = "Working…";
 export const WAITING_FOR_APPROVAL_LABEL = "Waiting for your Approval…";
 
-const TOOL_LABELS: ReadonlyMap<string, string> = new Map([
-  [SEARXNG_SEARCH_TOOL.name, "Searching the web…"],
-  ["shopping_list_find", "Checking the Shopping Lists…"],
-  [SHOPPING_BATCH_TOOL.name, "Updating a Shopping List…"],
-  ["shopping_list_propose_batch", "Drafting Shopping List items…"],
-  ["shopping_list_suggest_pin", "Suggesting a Shopping List to pin…"],
-  [SAVE_NOTE_TOOL.name, "Saving a note…"],
-  [DELETE_NOTE_TOOL.name, "Deleting a note…"],
+const NON_CATALOG_LABELS: ReadonlyMap<string, string> = new Map([
   [HANDOFF_TOOL_NAME, "Suggesting a Handoff…"],
 ]);
 
 /** The status line's action label for a running Tool; a Tool without one gets a generic label. */
 export function toolActivityLabel(tool: string): string {
-  return TOOL_LABELS.get(tool) ?? WORKING_LABEL;
+  return catalogTool(tool)?.activityLabel ?? NON_CATALOG_LABELS.get(tool) ?? WORKING_LABEL;
 }
 
 /** The status line's label while the Main Agent waits for a Subagent's answer. */

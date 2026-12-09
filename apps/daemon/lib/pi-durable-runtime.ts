@@ -457,12 +457,14 @@ export async function createPiDurableAgentRuntime(
     stop(): Promise<void>;
   }
 
-  /** What this Agent is doing in a conversation, naming its Subagents as its definitions do. */
+  /** What this Agent is doing in a conversation, naming its Subagents as the Profile does. */
   function activityOf(live: LiveState | undefined): AgentActivity | undefined {
     return agentActivity(
       agentId,
       live,
-      (id) => delegation?.subagents.find((subagent) => subagent.id === id)?.name,
+      (id) =>
+        delegation?.subagentName?.(id) ??
+        delegation?.subagents.find((subagent) => subagent.id === id)?.name,
     );
   }
 
@@ -757,6 +759,7 @@ export async function createPiDurableAgentRuntime(
     });
 
     function snapshot(): ThreadSnapshot {
+      const activity = activityOf(cachedLive);
       return {
         id: threadId,
         agentName: agentDef.name,
@@ -768,7 +771,7 @@ export async function createPiDurableAgentRuntime(
             }
           : {}),
         ...(cachedQueued.length > 0 ? { queued: cachedQueued } : {}),
-        ...(cachedActivity !== undefined ? { activity: cachedActivity } : {}),
+        ...(activity !== undefined ? { activity } : {}),
       };
     }
 

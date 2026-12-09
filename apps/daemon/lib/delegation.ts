@@ -53,6 +53,8 @@ export interface DelegateRequest {
  */
 export interface Delegation {
   subagents: readonly DelegateTarget[];
+  /** How the Profile currently names `agentId`, falling back to its definition name. */
+  subagentName?(agentId: string): string | undefined;
   /**
    * Hand the question to the Subagent's delegated Thread. Resolves once it is admitted; the answer
    * arrives later as `DelegationSettled` on `request.taskId`. Rejects when the Subagent is unreachable.
