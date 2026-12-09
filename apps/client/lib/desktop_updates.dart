@@ -83,8 +83,31 @@ final class GitHubDesktopReleaseChecker implements DesktopReleaseChecker {
     if (_ownsClient) _client.close();
   }
 
+  /// Every failure becomes a [DesktopUpdateException] whose message Settings
+  /// can show as it is.
   @override
   Future<DesktopRelease> check() async {
+    try {
+      return await _checkRelease();
+    } on DesktopUpdateException {
+      rethrow;
+    } on TimeoutException {
+      throw const DesktopUpdateException(_unreachable);
+    } on http.ClientException {
+      throw const DesktopUpdateException(_unreachable);
+    } on SocketException {
+      throw const DesktopUpdateException(_unreachable);
+    } on Object {
+      throw const DesktopUpdateException(
+        'The Alfred release response is invalid.',
+      );
+    }
+  }
+
+  static const String _unreachable =
+      'Alfred could not reach GitHub to check for updates. Check your connection and try again.';
+
+  Future<DesktopRelease> _checkRelease() async {
     if (platform == 'unsupported') {
       throw const DesktopUpdateException(
         'Updates are unavailable on this platform.',
@@ -239,9 +262,14 @@ final class GitHubDesktopReleaseChecker implements DesktopReleaseChecker {
       await _downloadVerified(release, installer);
       verified = true;
       await _launcher.launch(installer.path);
-    } on Object {
+    } on Object catch (error) {
       if (!verified) await uniqueDirectory.delete(recursive: true);
-      rethrow;
+      if (error is DesktopUpdateException) rethrow;
+      throw DesktopUpdateException(
+        verified
+            ? 'Alfred could not open the installer. Open ${installer.path} to update Alfred.'
+            : 'Alfred could not download the installer. Check your connection and try again.',
+      );
     }
   }
 
@@ -352,9 +380,14 @@ final class FileDesktopUpdateStorage implements DesktopUpdateStorage {
 
 /// Owns the one persisted schedule and current verified release for this device.
 final class DesktopUpdateController extends ChangeNotifier {
-  DesktopUpdateController({required this.checker, required this.storage});
+  DesktopUpdateController({
+    required this.checker,
+    required this.storage,
+    DateTime Function()? now,
+  }) : _now = now ?? DateTime.now;
   final DesktopReleaseChecker checker;
   final DesktopUpdateStorage storage;
+  final DateTime Function() _now;
   bool enabled = false;
   bool loading = false;
   String? message;
@@ -411,8 +444,7 @@ final class DesktopUpdateController extends ChangeNotifier {
     if (!enabled || _checking) return;
     try {
       final DateTime? last = await storage.lastCheck();
-      if (last == null ||
-          DateTime.now().difference(last) >= const Duration(days: 7)) {
+      if (last == null || _now().difference(last) >= const Duration(days: 7)) {
         await _check();
       }
     } on Object {
@@ -432,7 +464,7 @@ final class DesktopUpdateController extends ChangeNotifier {
     try {
       release = await checker.check();
       try {
-        await storage.setLastCheck(DateTime.now());
+        await storage.setLastCheck(_now());
       } on Object {
         message =
             'Updates were checked, but Alfred could not save the check time.';
@@ -609,12 +641,49 @@ class _DesktopUpdateMonitorState extends State<DesktopUpdateMonitor> {
             child: const Text('Dismiss'),
           ),
           TextButton(
-            onPressed: widget.controller.install,
-            child: const Text('Install'),
+            onPressed: () => unawaited(_showReleaseNotes(release)),
+            child: const Text('Release notes'),
           ),
         ],
       ),
     );
+  }
+
+  /// The person reads the release notes before choosing to download.
+  Future<void> _showReleaseNotes(DesktopRelease release) async {
+    final bool? install = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        title: Text('Alfred ${release.version}'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              const Text(
+                'Release notes',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 8),
+              SelectableText(release.notes),
+            ],
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Not now'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Download and install'),
+          ),
+        ],
+      ),
+    );
+    if (install != true || !mounted) return;
+    ScaffoldMessenger.maybeOf(context)?.hideCurrentMaterialBanner();
+    await widget.controller.install();
   }
 
   Future<void> _dismissNotice(String version) async {

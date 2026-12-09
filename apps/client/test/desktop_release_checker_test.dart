@@ -174,4 +174,167 @@ Future<void> main() async {
     await expectLater(checker.check(), throwsA(isA<DesktopUpdateException>()));
     expect(launcher.launched, isNull);
   });
+
+  Future<String> failureOf(
+    Future<http.Response> Function(http.Request request) handler, {
+    String platform = 'windows',
+    String architecture = 'x64',
+  }) async {
+    final _Launcher launcher = _Launcher();
+    final GitHubDesktopReleaseChecker checker = GitHubDesktopReleaseChecker(
+      client: MockClient(handler),
+      launcher: launcher,
+      applicationSupportDirectory: Directory.systemTemp,
+      platform: platform,
+      architecture: architecture,
+      publicKey: publicKeyDer,
+    );
+    try {
+      await checker.check();
+    } on DesktopUpdateException catch (error) {
+      expect(launcher.launched, isNull);
+      return error.message;
+    }
+    fail('The release check should have failed.');
+  }
+
+  test(
+    'explains network, missing release and malformed release errors',
+    () async {
+      expect(
+        await failureOf(
+          (http.Request request) async =>
+              throw http.ClientException('Failed host lookup', request.url),
+        ),
+        'Alfred could not reach GitHub to check for updates. Check your connection and try again.',
+      );
+      expect(
+        await failureOf(
+          (http.Request request) async => http.Response('Not Found', 404),
+        ),
+        'Could not find a stable Alfred release. Check your connection and try again.',
+      );
+      expect(
+        await failureOf(
+          (http.Request request) async => http.Response('{"tag_name":7}', 200),
+        ),
+        'The Alfred release response is invalid.',
+      );
+    },
+  );
+
+  test('rejects a changed signature or manifest', () async {
+    expect(
+      await failureOf((http.Request request) async {
+        if (request.url.toString() == _manifestUrl) {
+          return http.Response(manifest.replaceFirst('2.0.0', '2.0.0 '), 200);
+        }
+        return response(request);
+      }),
+      'The Alfred release signature is invalid.',
+    );
+    expect(
+      await failureOf((http.Request request) async {
+        if (request.url.toString() == _signatureUrl) {
+          return http.Response(base64Encode(List<int>.filled(64, 1)), 200);
+        }
+        return response(request);
+      }),
+      'The Alfred release signature is invalid.',
+    );
+  });
+
+  test(
+    'rejects a package for another role, platform or architecture',
+    () async {
+      Future<String> signedWith(Map<String, Object> artifact) async {
+        final String changed = jsonEncode(<String, Object>{
+          'schemaVersion': 1,
+          'version': '2.0.0',
+          'artifacts': <Object>[artifact],
+        });
+        final Signature changedSignature = await algorithm.sign(
+          utf8.encode(changed),
+          keyPair: pair,
+        );
+        return failureOf((http.Request request) async {
+          if (request.url.toString() == _manifestUrl) {
+            return http.Response(changed, 200);
+          }
+          if (request.url.toString() == _signatureUrl) {
+            return http.Response(base64Encode(changedSignature.bytes), 200);
+          }
+          return response(request);
+        });
+      }
+
+      final Map<String, Object> desktop = <String, Object>{
+        'kind': 'desktop',
+        'platform': 'windows',
+        'architecture': 'x64',
+        'fileName': _fileName,
+        'size': packageBytes.length,
+        'sha256': digest,
+      };
+      for (final Map<String, Object> artifact in <Map<String, Object>>[
+        <String, Object>{...desktop, 'kind': 'host'},
+        <String, Object>{...desktop, 'platform': 'linux'},
+        <String, Object>{...desktop, 'architecture': 'arm64'},
+      ]) {
+        expect(
+          await signedWith(artifact),
+          'The stable release has no verified installer for this device.',
+        );
+      }
+      expect(
+        await failureOf(
+          (http.Request request) async => response(request),
+          platform: 'macos',
+          architecture: 'arm64',
+        ),
+        'The signed release has a missing or ambiguous installer for this device.',
+      );
+      expect(
+        await failureOf(
+          (http.Request request) async => response(request),
+          platform: 'unsupported',
+          architecture: 'unsupported',
+        ),
+        'Updates are unavailable on this platform.',
+      );
+    },
+  );
+
+  test('explains an interrupted download without launching it', () async {
+    final Directory directory = await Directory.systemTemp.createTemp(
+      'alfred-update-test-',
+    );
+    addTearDown(() => directory.delete(recursive: true));
+    final _Launcher launcher = _Launcher();
+    final GitHubDesktopReleaseChecker checker = GitHubDesktopReleaseChecker(
+      client: MockClient((http.Request request) async {
+        if (request.url.toString() == _packageUrl) {
+          throw http.ClientException('Connection reset', request.url);
+        }
+        return response(request);
+      }),
+      launcher: launcher,
+      applicationSupportDirectory: directory,
+      platform: 'windows',
+      architecture: 'x64',
+      publicKey: publicKeyDer,
+    );
+    final DesktopRelease release = await checker.check();
+    await expectLater(
+      checker.downloadAndLaunch(release),
+      throwsA(
+        isA<DesktopUpdateException>().having(
+          (DesktopUpdateException error) => error.message,
+          'message',
+          'Alfred could not download the installer. Check your connection and try again.',
+        ),
+      ),
+    );
+    expect(launcher.launched, isNull);
+  });
 }
