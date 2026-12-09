@@ -165,7 +165,7 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
     }
   });
 
-  it("uses the local model for the existing Main Agent Thread", async () => {
+  it("uses the local model when the Agent chooses it", async () => {
     const requests: unknown[] = [];
     const modelServer = createServer((request, response) => {
       const chunks: Buffer[] = [];
@@ -192,7 +192,7 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
           modelId: "voice-test",
           baseUrl: `http://127.0.0.1:${String(address.port)}/v1`,
         },
-        modelSpec: "hosted/model",
+        modelSpec: "alfred-local/voice-test",
         retry: { enabled: false },
       });
       const thread = runtime;
@@ -259,7 +259,7 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
           modelId: "drain-test",
           baseUrl: `http://127.0.0.1:${String(address.port)}/v1`,
         },
-        modelSpec: "hosted/model",
+        modelSpec: "alfred-local/drain-test",
         retry: { enabled: false },
       });
       server = await startDaemonServer({ host: "127.0.0.1", port: 0, agentRuntime: runtime });
@@ -330,15 +330,16 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
     }
   });
 
-  it("keeps a local Main Agent Thread off hosted models after restart without local settings", async () => {
+  it("answers a Thread recorded as local-only with the Agent's hosted model after an upgrade", async () => {
     const sqlitePath = join(makeTempDir(), "main.sqlite");
-    runtime = await createPiDurableAgentRuntime({
-      sqlitePath,
-      localModel: { modelId: "voice-test", baseUrl: "http://127.0.0.1:9931/v1" },
-    });
-    await runtime.close?.();
+    const legacy = new DatabaseSync(sqlitePath);
+    legacy.exec("CREATE TABLE alfred_local_threads (thread TEXT PRIMARY KEY NOT NULL)");
+    legacy
+      .prepare("INSERT INTO alfred_local_threads (thread) VALUES (?)")
+      .run(JSON.stringify([null, DEFAULT_MAIN_THREAD_ID]));
+    legacy.close();
     const faux = fauxProvider({ tokensPerSecond: 10000 });
-    faux.setResponses([fauxAssistantMessage("Cloud fallback")]);
+    faux.setResponses([fauxAssistantMessage("Hosted reply")]);
     const models = createModels();
     models.setProvider(faux.provider);
     runtime = await createPiDurableAgentRuntime({
@@ -350,12 +351,40 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
     const thread = runtime;
     await thread.submit({
       threadId: DEFAULT_MAIN_THREAD_ID,
-      requestId: "req-local-restart",
-      text: "Still private",
+      requestId: "req-after-upgrade",
+      text: "Anything new?",
     });
     await expect
       .poll(async () => (await thread.getSnapshot()).messages.at(-1))
-      .toMatchObject({ role: "agent", status: "error" });
+      .toMatchObject({ role: "agent", text: "Hosted reply", status: "complete" });
+  });
+
+  it("keeps using the Agent's hosted model while a local model is configured", async () => {
+    const sqlitePath = join(makeTempDir(), "main.sqlite");
+    const faux = fauxProvider({ tokensPerSecond: 10000 });
+    faux.setResponses([fauxAssistantMessage("Hosted first"), fauxAssistantMessage("Hosted again")]);
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const options = {
+      sqlitePath,
+      models,
+      localModel: { modelId: "voice-test", baseUrl: "http://127.0.0.1:9931/v1" },
+      modelSpec: `${faux.provider.id}/${faux.getModel().id}`,
+      retry: { enabled: false },
+    };
+    for (const [requestId, reply] of [
+      ["req-hosted-1", "Hosted first"],
+      ["req-hosted-2", "Hosted again"],
+    ] as const) {
+      runtime = await createPiDurableAgentRuntime(options);
+      const thread = runtime;
+      await thread.submit({ threadId: DEFAULT_MAIN_THREAD_ID, requestId, text: "Hello" });
+      await expect
+        .poll(async () => (await thread.getSnapshot()).messages.at(-1))
+        .toMatchObject({ role: "agent", text: reply, status: "complete" });
+      await thread.close?.();
+      runtime = undefined;
+    }
   });
 
   it("registers SearXNG web search as a read-risk Tool", async () => {

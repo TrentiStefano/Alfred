@@ -1,7 +1,12 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { createModels, type Models } from "@earendil-works/pi-ai";
+import {
+  createModels,
+  type Models,
+  type MutableModels,
+  type Provider,
+} from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import {
   Harness,
@@ -26,8 +31,7 @@ import {
   type ThreadStatus,
 } from "@alfred/protocol";
 import { loadMainAgentDefinition } from "./agent-config.ts";
-import { createLocalAgentModel, type LocalAgentModel } from "./local-agent-model.ts";
-import { pinLocalThread } from "./local-thread.ts";
+import { createLocalAgentProvider, type LocalAgentModel } from "./local-agent-model.ts";
 import {
   AgentRuntimeError,
   type AgentRuntime,
@@ -90,6 +94,17 @@ export interface PiDurableAgentRuntimeOptions {
   shoppingLists?: { store: ProfileStore; profileId: string };
   /** Park gated Tool calls for this Profile's Approval, and give the Main Agent the fake `write` Tool. */
   approvals?: { store: ApprovalStore; notes: DemoNoteStore; profileId: string };
+}
+
+/** Offer the local model next to the hosted ones; the Agent's model spec chooses between them. */
+function addProvider(models: Models, provider: Provider): void {
+  if (models instanceof ModelRuntime) models.registerNativeProvider(provider);
+  else if (isMutable(models)) models.setProvider(provider);
+  else throw new Error("The local Agent model needs a Models collection that accepts providers.");
+}
+
+function isMutable(models: Models): models is MutableModels {
+  return "setProvider" in models;
 }
 
 function resolveModelRef(spec: string | undefined, models: Models): ModelRef | undefined {
@@ -265,35 +280,28 @@ export async function createPiDurableAgentRuntime(
   if (options.sqlitePath !== ":memory:") {
     mkdirSync(dirname(options.sqlitePath), { recursive: true });
   }
-  const localModel =
-    options.localModel === undefined ? undefined : createLocalAgentModel(options.localModel);
-  const localOnly = pinLocalThread(
-    options.sqlitePath,
-    options.sqlitePrefix,
-    mainThreadId,
-    localModel !== undefined,
-  );
-  const localConfigMissing = localOnly && localModel === undefined;
+  const localProvider =
+    options.localModel === undefined ? undefined : createLocalAgentProvider(options.localModel);
   let currentModels: Models = createModels();
-  let modelsInitialized = localConfigMissing;
-  let modelsInitError = localConfigMissing
-    ? "Configure the local model to continue this Thread."
-    : undefined;
-  const modelsSource = localModel?.models ?? options.models ?? (() => ModelRuntime.create());
+  let modelsInitialized = false;
+  let modelsInitError: string | undefined;
+  const modelsSource = options.models ?? (() => ModelRuntime.create());
+  function useModels(models: Models): void {
+    if (localProvider !== undefined) addProvider(models, localProvider);
+    currentModels = models;
+    modelsInitialized = true;
+    modelsInitError = undefined;
+  }
   async function ensureModelsLoaded(): Promise<void> {
     if (modelsInitialized) {
       return;
     }
     if (typeof modelsSource !== "function") {
-      currentModels = modelsSource;
-      modelsInitialized = true;
-      modelsInitError = undefined;
+      useModels(modelsSource);
       return;
     }
     try {
-      currentModels = await modelsSource();
-      modelsInitialized = true;
-      modelsInitError = undefined;
+      useModels(await modelsSource());
     } catch (error) {
       modelsInitError = sanitizeErrorMessage(
         error instanceof Error ? error.message : String(error),
@@ -350,10 +358,7 @@ export async function createPiDurableAgentRuntime(
   const conversation = await harness.root(BACKGROUND_CONTEXT);
 
   const configuredModel =
-    localModel?.ref ??
-    (localOnly
-      ? undefined
-      : (options.model ?? resolveModelRef(options.modelSpec ?? agentDef.model, currentModels)));
+    options.model ?? resolveModelRef(options.modelSpec ?? agentDef.model, currentModels);
 
   const agentChange: AgentChange = {
     instructions: agentDef.instructions.length > 0 ? agentDef.instructions : null,

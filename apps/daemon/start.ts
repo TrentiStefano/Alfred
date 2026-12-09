@@ -146,7 +146,7 @@ async function serve() {
   const recognitionUrl = process.env.ALFRED_SPEECH_RECOGNITION_URL?.trim();
   const synthesisUrl = process.env.ALFRED_SPEECH_SYNTHESIS_URL?.trim();
   const server = await startDaemonServer({
-    ...(localAgentModel === undefined || !recognitionUrl
+    ...(!recognitionUrl
       ? {}
       : { voice: { recognitionUrl, ...(synthesisUrl ? { synthesisUrl } : {}) } }),
     host,

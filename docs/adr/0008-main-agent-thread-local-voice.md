@@ -1,3 +1,0 @@
-# The Main Agent Thread uses local inference for voice and typing
-
-The iPhone Home Screen app captures and plays audio over Alfred's authenticated connection. Speech recognition and synthesis run on the daemon host, and the same Main Agent Thread handles typed and spoken turns through an Owner-configured local model. Pinning the Thread to local inference prevents earlier voice transcripts from reaching a hosted model through later typed turns or delegation. If local inference is unavailable, the Thread reports the failure and keeps its history. Configured Tools can still reach their Systems of record under Alfred's existing Approval rules.
