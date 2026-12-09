@@ -1,5 +1,6 @@
 import type { RiskLevel } from "@alfred/plugin-sdk";
 import type { ToolSource } from "@alfred/protocol";
+import type { AgentDefinition, AgentModule } from "./agent-config.ts";
 
 /** A Tool Alfred registers for an Agent: its name, plain label, built-in Risk level and source. */
 export interface CatalogTool {
@@ -105,4 +106,21 @@ export function isGoverned(name: string): boolean {
  */
 export function isInstalled(tool: CatalogTool, enabledConnectors: readonly string[]): boolean {
   return tool.source.kind === "module" || enabledConnectors.includes(tool.source.name);
+}
+
+/** The Module each Agent-definition Module name stands for. */
+const MODULE_SOURCES: Readonly<Record<AgentModule, ToolSource>> = {
+  "shopping-list": SHOPPING_LIST,
+  "demo-notes": NOTES_DEMO,
+};
+
+/** Whether an Agent with `definition` has `tool`: one of its Modules' or Connectors' Tools. */
+export function agentHasTool(
+  definition: Pick<AgentDefinition, "modules" | "connectors">,
+  tool: CatalogTool,
+): boolean {
+  if (tool.source.kind === "connector") {
+    return definition.connectors.some((name) => name === tool.source.name);
+  }
+  return definition.modules.some((name) => MODULE_SOURCES[name].name === tool.source.name);
 }

@@ -270,6 +270,7 @@ describe("Approval rules on the Permissions page", () => {
       standingAllowed: false,
       standingApproval: false,
       standingApprovals: [],
+      agents: [{ id: "main", name: "Alfred" }],
     });
     expect(tools.find((tool) => tool.tool === "searxng_web_search")).toMatchObject({
       available: false,
@@ -598,6 +599,7 @@ describe("Approval rules on the Permissions page", () => {
       standingAllowed: false,
       standingApproval: false,
       standingApprovals: [],
+      agents: [],
     });
     const reset = await daemon.request("/auth/permissions/rules", daemon.ownerToken, {
       kind: "owner_explicit",

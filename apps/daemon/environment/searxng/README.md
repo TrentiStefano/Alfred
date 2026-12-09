@@ -12,12 +12,15 @@ The first command must print `true`. In the Owner’s local configuration, set `
 
 The image runs a synthetic SearXNG endpoint on container loopback. Alfred starts it with the network disabled and invokes the MCP server over private stdio. The synthetic endpoint returns fixed data and has no upstream search engines.
 
-On restart, Alfred checks that an existing labeled container still uses the configured pinned image and has network mode `none`. If the pin changes, retire the previous local Environment container or choose a new container name before enabling the new pin.
+Every Agent whose definition names the SearXNG Connector gets its own Environment: a container named `alfred-<profile id>-<agent id>`, labelled `io.alfred.environment=environment:<profile id>:<agent id>`, started on the Agent's first use. Two Agents never share one, and an Agent without Connectors gets none. A container that cannot start fails only that Agent's searches, with the reason, and the daemon logs which Agent it was.
+
+On restart, Alfred checks that an existing labelled container still uses the configured pinned image and has network mode `none`. If the pin changes, remove the previous Environment containers before enabling the new pin. Containers named `alfred-searxng` from earlier versions are no longer used and can be removed.
 
 The deterministic Thread test runs in required CI. To also run the real rootless Podman path, set `ALFRED_SEARXNG_PODMAN=1`, `ALFRED_SEARXNG_IMAGE=sha256:<id>`, and any needed `ALFRED_PODMAN_PATH` / `ALFRED_PODMAN_CONNECTION`, then run:
 
 ```sh
 pnpm exec vitest run apps/daemon/tests/pi-durable-runtime.test.ts -t "pinned rootless Podman image"
+pnpm exec vitest run apps/daemon/tests/environments.test.ts -t "real rootless container per Agent"
 ```
 
 ## Pin review and rollback

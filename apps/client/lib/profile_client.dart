@@ -123,6 +123,7 @@ class ToolRules {
     this.standingApprovals = const <String>[],
     this.ownRisk,
     this.profileRisks = const <ProfileRisk>[],
+    this.agents = const <ToolAgent>[],
   });
 
   factory ToolRules.fromJson(Object? value) {
@@ -151,6 +152,11 @@ class ToolRules {
         for (final Object? entry
             in data['profileRisks'] as List<Object?>? ?? const <Object?>[])
           ProfileRisk.fromJson(entry),
+      ],
+      agents: <ToolAgent>[
+        for (final Object? entry
+            in data['agents'] as List<Object?>? ?? const <Object?>[])
+          ToolAgent.fromJson(entry),
       ],
     );
   }
@@ -187,6 +193,23 @@ class ToolRules {
 
   /// Each other Profile's stricter Risk level; only the Owner sees these.
   final List<ProfileRisk> profileRisks;
+
+  /// The signed-in Profile's Agents that have the Tool, by the names it gave
+  /// them. A Connector's Tools run in each one's own Environment.
+  final List<ToolAgent> agents;
+}
+
+/// One of the signed-in Profile's Agents that has a Tool.
+class ToolAgent {
+  const ToolAgent(this.id, this.name);
+
+  factory ToolAgent.fromJson(Object? value) {
+    final Map<String, Object?> data = value as Map<String, Object?>;
+    return ToolAgent(data['id'] as String, data['name'] as String);
+  }
+
+  final String id;
+  final String name;
 }
 
 /// A stricter Risk level one Profile set for its own calls to a Tool.

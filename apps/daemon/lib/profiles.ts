@@ -1099,6 +1099,8 @@ export interface AgentListing {
   description: string;
   /** The Main Agent Thread, or the Subagent's direct Thread. */
   threadId: string;
+  /** The catalog Tools the Agent has, from the Modules and Connectors its definition names. */
+  tools: readonly string[];
 }
 
 export interface ProfileAccess {
