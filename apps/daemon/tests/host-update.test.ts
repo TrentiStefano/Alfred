@@ -67,6 +67,24 @@ describe("Owner-only host update settings", () => {
       body: JSON.stringify({ enabled: true }),
     });
     expect(forbidden.status).toBe(403);
+    const profileNotice = await getSettings(profile?.token ?? "");
+    expect(profileNotice.status).toBe(403);
+    expect(await profileNotice.json()).toEqual({ error: "owner_required" });
+    for (const [path, body] of [
+      ["/auth/host-updates/check", {}],
+      ["/auth/host-updates/dismiss", { version: "1.2.3" }],
+    ] as const) {
+      const response = await fetch(`${origin}${path}`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${profile?.token ?? ""}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(body),
+      });
+      expect(response.status).toBe(403);
+    }
+    expect((await fetch(`${origin}/auth/host-updates`)).status).toBe(401);
 
     const enabled = await fetch(`${origin}/auth/host-updates`, {
       method: "PUT",
@@ -145,10 +163,25 @@ describe("Owner-only host update settings", () => {
       fetcher,
     });
 
+    const otherKey = generateKeyPairSync("ed25519").publicKey;
+    const untrusted = createHostReleaseChecker({
+      store,
+      publicKey: otherKey.export({ format: "der", type: "spki" }).toString("base64"),
+      installedVersion: "1.0.0",
+      fetcher,
+    });
+    await untrusted.check();
+    expect(untrusted.settings()).toMatchObject({
+      availableVersion: null,
+      checkError: "Release manifest signature is invalid.",
+      showNotice: false,
+    });
+
     await checker.check();
     expect(checker.settings()).toMatchObject({
       availableVersion: "1.2.3",
       releaseNotes: "Host update notes",
+      checkError: null,
       showNotice: true,
     });
     store.close();

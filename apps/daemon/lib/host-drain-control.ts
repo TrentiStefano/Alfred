@@ -7,9 +7,33 @@ export interface HostDrainControlOptions {
   server: DaemonServer;
   beforeClose(): void;
   onError(error: unknown): void;
+  /** Runs `poll` repeatedly and returns how to stop. Defaults to every 100 ms. */
+  schedule?: (poll: () => Promise<void>) => () => void;
 }
 
-/** Watches private, same-account IPC used by the local Windows updater. */
+function everyTenthOfASecond(poll: () => Promise<void>): () => void {
+  const timer = setInterval(() => void poll(), 100);
+  timer.unref();
+  void poll();
+  return () => {
+    clearInterval(timer);
+  };
+}
+
+/** Finished work stays unseen until I/O callbacks run, so a busy drain never blocks a poll. */
+function settledNow(promise: Promise<void>): Promise<boolean> {
+  return Promise.race([
+    promise.then(() => true),
+    new Promise<boolean>((resolve) => setImmediate(resolve, false)),
+  ]);
+}
+
+/**
+ * Watches private, same-account IPC used by the local Windows updater: a
+ * `drain.request` holding a request id stops new Agent work; once active work
+ * finishes the daemon closes and writes the id to `drain.ack`. Withdrawing the
+ * request before then reopens Alfred.
+ */
 export function watchHostDrainControl(options: HostDrainControlOptions): () => void {
   let stopped = false;
   let handledRequest: string | undefined;
@@ -18,6 +42,12 @@ export function watchHostDrainControl(options: HostDrainControlOptions): () => v
   const isStopped = (): boolean => stopped;
   const requestPath = join(options.directory, "drain.request");
   const ackPath = join(options.directory, "drain.ack");
+
+  const resume = (): void => {
+    options.server.resumeWork();
+    handledRequest = undefined;
+    drain = undefined;
+  };
 
   const poll = async (): Promise<void> => {
     if (stopped || polling) return;
@@ -31,11 +61,7 @@ export function watchHostDrainControl(options: HostDrainControlOptions): () => v
       }
 
       if (request === undefined || !/^[a-f0-9-]{16,80}$/i.test(request)) {
-        if (handledRequest !== undefined && drain !== undefined) {
-          options.server.resumeWork();
-          handledRequest = undefined;
-          drain = undefined;
-        }
+        if (handledRequest !== undefined && drain !== undefined) resume();
         return;
       }
       if (handledRequest !== request) {
@@ -45,17 +71,11 @@ export function watchHostDrainControl(options: HostDrainControlOptions): () => v
       }
       const activeDrain = drain ?? options.server.drainWork();
       drain = activeDrain;
-      const completed = await Promise.race([
-        activeDrain.then(() => true),
-        delay(100).then(() => false),
-      ]);
-      if (!completed) return;
+      if (!(await settledNow(activeDrain))) return;
 
       const current = (await readFile(requestPath, "utf8")).trim();
       if (current !== request || isStopped()) {
-        options.server.resumeWork();
-        handledRequest = undefined;
-        drain = undefined;
+        resume();
         return;
       }
       stopped = true;
@@ -68,30 +88,16 @@ export function watchHostDrainControl(options: HostDrainControlOptions): () => v
       await rename(temporaryPath, ackPath);
     } catch (error) {
       options.onError(error);
-      if (!stopped) {
-        options.server.resumeWork();
-        handledRequest = undefined;
-        drain = undefined;
-      }
+      if (!stopped) resume();
     } finally {
       polling = false;
     }
   };
 
-  const timer = setInterval(() => void poll(), 100);
-  timer.unref();
-  void mkdir(options.directory, { recursive: true })
-    .then(() => poll())
-    .catch((error: unknown) => {
-      options.onError(error);
-    });
+  const stopSchedule = (options.schedule ?? everyTenthOfASecond)(poll);
   return () => {
-    clearInterval(timer);
+    stopSchedule();
     if (!stopped && drain !== undefined) options.server.resumeWork();
     stopped = true;
   };
-}
-
-function delay(milliseconds: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
