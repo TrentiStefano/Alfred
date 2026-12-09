@@ -119,6 +119,9 @@ class _FakeRules {
     'standingAllowed': true,
     'standingApproval': false,
     if (owner) 'standingApprovals': <String>[],
+    'agents': <Object?>[
+      <String, Object?>{'id': 'main', 'name': 'Alfred'},
+    ],
   };
 
   /// The signed-in Profile's own stricter level for "Save a note".
@@ -155,6 +158,9 @@ class _FakeRules {
       'standingAllowed': saveNoteStandingAllowed,
       'standingApproval': saveNoteStanding,
       if (owner) 'standingApprovals': saveNoteStandingProfiles,
+      'agents': <Object?>[
+        <String, Object?>{'id': 'main', 'name': 'Alfred'},
+      ],
     };
   }
 
@@ -165,6 +171,10 @@ class _FakeRules {
     'governed': true,
     'builtInRisk': 'read',
     'source': <String, Object?>{'kind': 'connector', 'name': 'SearXNG'},
+    'agents': <Object?>[
+      <String, Object?>{'id': 'main', 'name': 'Alfred'},
+      <String, Object?>{'id': 'research', 'name': 'Research'},
+    ],
     'baseline': null,
     'ownerExplicit': false,
     'effectiveRisk': 'read',
@@ -183,6 +193,7 @@ class _FakeRules {
     'governed': false,
     'builtInRisk': 'read',
     'source': <String, Object?>{'kind': 'module', 'name': 'Shopping List'},
+    'agents': <Object?>[],
     'baseline': null,
     'ownerExplicit': false,
     'effectiveRisk': 'read',
@@ -197,6 +208,7 @@ class _FakeRules {
     'tool': 'example_retired_tool',
     'label': 'example_retired_tool',
     'available': false,
+    'agents': <Object?>[],
     'governed': true,
     'baseline': null,
     'ownerExplicit': true,
@@ -599,6 +611,50 @@ void main() {
     );
   }
 
+  testWidgets('each Tool names the Agents that have it', (
+    WidgetTester tester,
+  ) async {
+    await _pumpSignedIn(
+      tester,
+      _FakeRules(owner: false),
+      _viewports['desktop']!,
+    );
+    await _openPermissions(tester, 'desktop');
+
+    expect(
+      find.descendant(
+        of: _toolCard('Save a note'),
+        matching: find.text('Available to Alfred'),
+      ),
+      findsOneWidget,
+    );
+    await _scrollTo(tester, 'Find Shopping Lists');
+    expect(
+      find.descendant(
+        of: _toolCard('Find Shopping Lists'),
+        matching: find.text('None of your Agents has this Tool.'),
+      ),
+      findsOneWidget,
+    );
+    await _scrollTo(tester, 'Search the web');
+    expect(
+      find.descendant(
+        of: _toolCard('Search the web'),
+        matching: find.text('Available to Alfred and Research'),
+      ),
+      findsOneWidget,
+    );
+    // A Tool the daemon doesn't install names no Agent.
+    await _scrollTo(tester, 'example_retired_tool');
+    expect(
+      find.descendant(
+        of: _toolCard('example_retired_tool'),
+        matching: find.textContaining('Agent'),
+      ),
+      findsNothing,
+    );
+  });
+
   testWidgets('the page shows a rule another device changed, live', (
     WidgetTester tester,
   ) async {
@@ -848,6 +904,9 @@ void main() {
         final Finder searchSwitch = find.byKey(
           const ValueKey<String>('standing-approval-searxng_web_search'),
         );
+        debugPrint(
+          'found: ${find.text('Search the web').evaluate().length} ${find.text('SearXNG').evaluate().length} ${find.textContaining('Available').evaluate().map((e) => (e.widget as Text).data).toList()}',
+        );
         await _scrollTo(tester, 'Search the web');
         await tester.ensureVisible(searchSwitch);
         await tester.pumpAndSettle();
@@ -898,6 +957,9 @@ void main() {
       await _pumpSignedIn(tester, rules, viewport.value);
       await _openPermissions(tester, viewport.key);
 
+      debugPrint(
+        'found: ${find.text('Search the web').evaluate().length} ${find.text('SearXNG').evaluate().length} ${find.textContaining('Available').evaluate().map((e) => (e.widget as Text).data).toList()}',
+      );
       await _scrollTo(tester, 'Search the web');
       for (final String key in <String>[
         'owner-explicit-searxng_web_search',

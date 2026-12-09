@@ -393,6 +393,16 @@ List<_ToolGroup> _groups(List<ToolRules> tools) {
   ];
 }
 
+/// Which of the Profile's Agents have a Tool, in words for the page.
+String _agentsText(List<ToolAgent> agents) {
+  final List<String> names = <String>[
+    for (final ToolAgent agent in agents) agent.name,
+  ];
+  if (names.isEmpty) return 'None of your Agents has this Tool.';
+  if (names.length == 1) return 'Available to ${names.single}';
+  return 'Available to ${names.sublist(0, names.length - 1).join(', ')} and ${names.last}';
+}
+
 /// Why the rules don't apply to a Tool they never route, in words for the
 /// page.
 String _notGovernedText(ToolRules rules) =>
@@ -449,6 +459,8 @@ class _ToolRulesCard extends StatelessWidget {
                   : 'Built-in Risk level: $builtIn',
               style: text.bodySmall,
             ),
+            if (rules.available)
+              Text(_agentsText(rules.agents), style: text.bodySmall),
             if (!rules.governed)
               Text(_notGovernedText(rules), style: text.bodySmall),
             const SizedBox(height: 12),

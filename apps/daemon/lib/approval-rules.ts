@@ -23,6 +23,9 @@ export type ApprovalRoute =
 /**
  * A Tool call a Standing Approval let run, recorded against the history entry that granted it.
  */
+/** A Tool's rules as the store keeps them; the Permissions routes add which Agents have it. */
+export type StoredToolRules = Omit<ToolRules, "agents">;
+
 export interface StandingCallRecord {
   callKey: string;
   profileId: string;
@@ -260,7 +263,7 @@ export function createApprovalRules(
       .all(tool, OWNER_BASELINE, viewerId) as unknown as { profile: string; risk: RiskLevel }[];
   }
 
-  function rulesOf(tool: string, viewerId: string): ToolRules {
+  function rulesOf(tool: string, viewerId: string): StoredToolRules {
     const entry = catalogTool(tool);
     return {
       tool,
@@ -476,7 +479,7 @@ export function createApprovalRules(
 
   return {
     /** Every Tool Alfred knows, then Tools that keep rules but are no longer registered. */
-    toolRules(viewerId: string): ToolRules[] {
+    toolRules(viewerId: string): StoredToolRules[] {
       const registered = TOOL_CATALOG.map((tool) => tool.name);
       const unavailable = toolsWithRules().filter((tool) => catalogTool(tool) === undefined);
       return [...registered, ...unavailable].map((tool) => rulesOf(tool, viewerId));
@@ -487,7 +490,7 @@ export function createApprovalRules(
      * rule as it was records nothing. Never settles a waiting Approval: the gate reads the rules in
      * force when each call runs. Returns the Tool's rules as `actor` now sees them.
      */
-    change(actor: RuleActor, request: RuleChangeRequest): ToolRules {
+    change(actor: RuleActor, request: RuleChangeRequest): StoredToolRules {
       db.exec("BEGIN IMMEDIATE");
       let recorded: number | undefined;
       try {

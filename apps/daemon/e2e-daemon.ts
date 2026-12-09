@@ -354,6 +354,7 @@ const server = await startDaemonServer({
               name: DEFAULT_MAIN_AGENT_NAME,
               description: "The fixture's Main Agent.",
               threadId: DEFAULT_MAIN_THREAD_ID,
+              tools: [],
             },
           ],
           close: () => {

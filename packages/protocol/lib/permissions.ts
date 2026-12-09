@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AgentIdSchema } from "./profile.ts";
 
 /** A Tool call's consequence: `read`, `write` or `destructive`. */
 export const RiskLevelSchema = z.enum(["read", "write", "destructive"]);
@@ -48,6 +49,11 @@ export const ToolRulesSchema = z.strictObject({
    * which the Owner may revoke.
    */
   standingApprovals: z.array(z.string().min(1)).exactOptional(),
+  /**
+   * The viewer's Agents that have the Tool, by their Modules and Connectors, with the names the
+   * viewer gave them. A Connector's Tools run in each such Agent's own Environment.
+   */
+  agents: z.array(z.strictObject({ id: AgentIdSchema, name: z.string().min(1) })),
 });
 export type ToolRules = z.infer<typeof ToolRulesSchema>;
 

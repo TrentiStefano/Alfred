@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { ProfileCredentialsSchema } from "@alfred/protocol";
 import {
   createPiDurableAgentRuntime,
+  createPodmanEnvironmentHost,
   installSignalShutdown,
   openProfileRuntimes,
   openProfiles,
@@ -11,6 +12,7 @@ import {
   startApprovalNotifications,
   startDaemonServer,
   vapidKeySource,
+  type AgentEnvironment,
   type ProfileAgent,
 } from "./index.ts";
 import { SEARXNG_SEARCH_TOOL } from "./lib/tool-catalog.ts";
@@ -81,17 +83,18 @@ if (process.argv[2] === "rotate-push-keys") {
 }
 
 /**
- * One Agent's runtime, with the Modules and Connectors its definition names. SearXNG runs only for
- * the Owner's Main Agent until each Agent gets its own Environment.
+ * One Agent's runtime, with the Modules its definition names. Its Connectors run in its own
+ * Environment, which the daemon opens only for an Agent with Connectors it installs.
  */
 function createAgentRuntime(
   sqlitePath: string,
-  owner: boolean,
+  _owner: boolean,
   profileId: string,
   store: ReturnType<typeof openProfiles>,
   agent: ProfileAgent,
+  environment: AgentEnvironment | undefined,
 ) {
-  const { modules, connectors } = agent.definition;
+  const { modules } = agent.definition;
   return createPiDurableAgentRuntime({
     sqlitePath,
     agent,
@@ -102,28 +105,27 @@ function createAgentRuntime(
       ...(modules.includes("demo-notes") ? { notes: store.demoNotes } : {}),
       profileId,
     },
-    ...(owner && agent.kind === "main" && connectors.includes("SearXNG")
-      ? { searxng: searxngConfig() }
-      : {}),
+    ...(environment === undefined ? {} : { environment }),
   });
 }
 
-function searxngConfig() {
-  return {
-    enabled: searxngEnabled,
-    ...(process.env.ALFRED_SEARXNG_IMAGE !== undefined
-      ? { image: process.env.ALFRED_SEARXNG_IMAGE }
-      : {}),
-    ...(process.env.ALFRED_SEARXNG_CONTAINER !== undefined
-      ? { containerName: process.env.ALFRED_SEARXNG_CONTAINER }
-      : {}),
+/** One rootless Podman container per Agent with Connectors, from the pinned Environment image. */
+function environmentHost() {
+  return createPodmanEnvironmentHost({
+    image: process.env.ALFRED_SEARXNG_IMAGE,
     ...(process.env.ALFRED_PODMAN_PATH !== undefined
       ? { podmanPath: process.env.ALFRED_PODMAN_PATH }
       : {}),
     ...(process.env.ALFRED_PODMAN_CONNECTION !== undefined
       ? { podmanConnection: process.env.ALFRED_PODMAN_CONNECTION }
       : {}),
-  };
+    // A container that cannot start fails only its own Agent's Tool calls; the log says which.
+    onError: (spec, error) => {
+      process.stderr.write(
+        `alfred-daemon could not start the Environment of Agent ${spec.agentId} of Profile ${spec.profileId}: ${error.message}\n`,
+      );
+    },
+  });
 }
 
 async function serve() {
@@ -131,6 +133,7 @@ async function serve() {
   const profiles = openProfileRuntimes(dataDir, createAgentRuntime, {
     // The Permissions page shows a Connector's Tools as available only while it is installed.
     enabledConnectors: searxngEnabled ? [SEARXNG_SEARCH_TOOL.source.name] : [],
+    ...(searxngEnabled ? { environments: environmentHost() } : {}),
   });
   // The Owner's Agents resume interrupted work at once; other runtimes open on first use.
   if (existsSync(join(dataDir, "main.sqlite"))) await profiles.runtimeFor("owner");
