@@ -25,6 +25,7 @@ import 'shopping_list_screen.dart';
 import 'ws_client.dart';
 import 'web_install.dart';
 import 'voice_input.dart';
+import 'voice_mode_screen.dart';
 import 'voice_audio.dart';
 import 'ws_protocol.dart';
 
@@ -708,7 +709,7 @@ class _ThreadScreenState extends State<ThreadScreen>
             ),
           _buildWaiting(),
         ];
-        final Widget threadView = Scaffold(
+        final Widget threadScaffold = Scaffold(
           // The transcript scrolls beneath the floating header.
           extendBodyBehindAppBar: true,
           appBar: AppBar(
@@ -882,6 +883,31 @@ class _ThreadScreenState extends State<ThreadScreen>
             ],
           ),
         );
+        final VoiceInput? voice = _voice;
+        // Voice mode covers the Thread, which keeps its state beneath.
+        final Widget threadView =
+            voice != null && voice.handsFree && voice.active
+            ? Stack(
+                children: <Widget>[
+                  threadScaffold,
+                  Positioned.fill(
+                    child: VoiceModeScreen(
+                      voice: voice,
+                      agent: agent,
+                      onEnd: voice.cancel,
+                      activity: thread?.activity == null
+                          ? null
+                          : _buildActivity(
+                              thread!.activity!,
+                              thread,
+                              agent,
+                              mainAgent,
+                            ),
+                    ),
+                  ),
+                ],
+              )
+            : threadScaffold;
         final String? token = widget.sessionToken;
         final Widget? shoppingListPage = _showShoppingList && token != null
             ? ShoppingListScreen(

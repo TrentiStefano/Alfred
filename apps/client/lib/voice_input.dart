@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -18,7 +19,7 @@ enum VoiceLanguage {
   final String label;
 }
 
-enum _Stage { idle, opening, listening, finalizing, waiting, speaking }
+enum _Stage { idle, opening, listening, finalizing, waiting, speaking, paused }
 
 class VoiceInput extends ChangeNotifier {
   VoiceInput._({
@@ -73,6 +74,13 @@ class VoiceInput extends ChangeNotifier {
   String preview = '';
   String? error;
 
+  /// Whether the Profile muted Voice mode: listening stays paused, and the
+  /// screen stays open, until [unmute].
+  bool muted = false;
+
+  /// The microphone input level from 0 to 1 while listening, else 0.
+  final ValueNotifier<double> level = ValueNotifier<double>(0);
+
   _Stage _stage = _Stage.idle;
   WebSocketChannel? _socket;
   StreamSubscription<Object?>? _subscription;
@@ -84,6 +92,12 @@ class VoiceInput extends ChangeNotifier {
   bool get listening => _stage == _Stage.listening;
   bool get microphoneOpen => _stage == _Stage.opening || listening;
   bool get speaking => _stage == _Stage.speaking;
+
+  /// Whether Voice mode is paused by [mute], with the microphone closed.
+  bool get paused => _stage == _Stage.paused;
+
+  /// Whether a turn was sent and the reply is not yet heard.
+  bool get thinking => _stage == _Stage.finalizing || _stage == _Stage.waiting;
   String? get statusText => switch (_stage) {
     _Stage.idle => null,
     _Stage.opening => 'Opening microphone…',
@@ -91,6 +105,7 @@ class VoiceInput extends ChangeNotifier {
     _Stage.finalizing => 'Finishing transcription…',
     _Stage.waiting => 'Waiting for Alfred…',
     _Stage.speaking => 'Alfred is speaking',
+    _Stage.paused => 'Muted',
   };
 
   Future<void> checkAvailability() async {
@@ -121,6 +136,7 @@ class VoiceInput extends ChangeNotifier {
       return;
     }
     this.handsFree = handsFree;
+    muted = false;
     await _openRecording();
   }
 
@@ -133,7 +149,10 @@ class VoiceInput extends ChangeNotifier {
     try {
       await _audio.start(
         (Uint8List chunk) {
-          if (_run == run && listening) _socket?.sink.add(chunk);
+          if (_run == run && listening) {
+            _socket?.sink.add(chunk);
+            level.value = _pcmLevel(chunk);
+          }
         },
         () {
           if (_run == run) _fail('Microphone capture stopped.');
@@ -264,16 +283,22 @@ class VoiceInput extends ChangeNotifier {
           notifyListeners();
           await _audio.play(response.bodyBytes);
         } else if (response.statusCode != 204) {
-          _fail(
+          _replyFailed(
             'Alfred could not play the reply. Check the Thread for details.',
           );
           return;
         }
-        if (_run == run) await _openRecording();
+        if (_run != run) return;
+        if (muted) {
+          _stage = _Stage.paused;
+          notifyListeners();
+        } else {
+          await _openRecording();
+        }
         return;
       }
     } on Object {
-      if (_run == run) _fail('Alfred could not play the reply.');
+      if (_run == run) _replyFailed('Alfred could not play the reply.');
     } finally {
       if (identical(_replyAbort, abort)) _replyAbort = null;
     }
@@ -290,7 +315,39 @@ class VoiceInput extends ChangeNotifier {
   void interrupt() {
     if (!speaking) return;
     _audio.interrupt();
-    unawaited(_openRecording());
+    if (muted) {
+      _run++;
+      _replyAbort?.complete();
+      _replyAbort = null;
+      _stage = _Stage.paused;
+      notifyListeners();
+    } else {
+      unawaited(_openRecording());
+    }
+  }
+
+  /// Pauses listening in Voice mode without leaving it. A reply being
+  /// fetched or played carries on, and listening stays paused after it.
+  void mute() {
+    if (!handsFree || !active || muted) return;
+    muted = true;
+    if (microphoneOpen) {
+      _run++;
+      _closeRecording();
+      _stage = _Stage.paused;
+    }
+    notifyListeners();
+  }
+
+  /// Resumes listening after [mute].
+  void unmute() {
+    if (!muted) return;
+    muted = false;
+    if (paused) {
+      unawaited(_openRecording());
+    } else {
+      notifyListeners();
+    }
   }
 
   void cancel() {
@@ -305,8 +362,19 @@ class VoiceInput extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// A reply that could not be played: Voice mode stays open, paused, so the
+  /// screen can say so while the reply's text remains in the Thread.
+  void _replyFailed(String message) {
+    _audio.interrupt();
+    muted = true;
+    _stage = _Stage.paused;
+    error = message;
+    notifyListeners();
+  }
+
   void _closeRecording() {
     preview = '';
+    level.value = 0;
     _audio.stop();
     unawaited(_subscription?.cancel());
     unawaited(_socket?.sink.close());
@@ -318,6 +386,7 @@ class VoiceInput extends ChangeNotifier {
     _run++;
     _stage = _Stage.idle;
     handsFree = false;
+    muted = false;
     _closeRecording();
     _audio.interrupt();
     _replyAbort?.complete();
@@ -329,6 +398,21 @@ class VoiceInput extends ChangeNotifier {
     _disposed = true;
     _end();
     _audio.dispose();
+    level.dispose();
     super.dispose();
   }
+}
+
+/// The level from 0 to 1 of a chunk of little-endian PCM16 audio.
+double _pcmLevel(Uint8List chunk) {
+  final int samples = chunk.lengthInBytes ~/ 2;
+  if (samples == 0) return 0;
+  final ByteData data = ByteData.sublistView(chunk);
+  double sum = 0;
+  for (int i = 0; i < samples; i++) {
+    final int value = data.getInt16(i * 2, Endian.little);
+    sum += value * value;
+  }
+  // Speech rarely nears full scale, so scale it up to fill the range.
+  return (math.sqrt(sum / samples) / 8000).clamp(0.0, 1.0);
 }
