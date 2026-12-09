@@ -125,9 +125,14 @@ function nameList<T extends string>(
 
 /**
  * Load and validate one Agent definition file. A Main Agent without `modules` or `connectors` keeps
- * every Module and Connector it always had; a Subagent gets only what it names.
+ * what Main Agents always had: every Module, and every Connector only when `allConnectors` says it
+ * is the Owner's. A Subagent gets only what it names.
  */
-function loadAgentDefinition(sourcePath: string, role: "Main Agent" | "Subagent"): AgentDefinition {
+function loadAgentDefinition(
+  sourcePath: string,
+  role: "Main Agent" | "Subagent",
+  allConnectors = false,
+): AgentDefinition {
   const fail = (problem: string): never => {
     throw new Error(`${role} definition "${sourcePath}" ${problem}.`);
   };
@@ -175,14 +180,17 @@ function loadAgentDefinition(sourcePath: string, role: "Main Agent" | "Subagent"
     instructions: body.trim(),
     sourcePath,
     modules: modules ?? (main ? AGENT_MODULES : []),
-    connectors: connectors ?? (main ? AGENT_CONNECTORS : []),
+    connectors: connectors ?? (main && allConnectors ? AGENT_CONNECTORS : []),
     shareWithMainAgent: share as ShareWithMainAgent,
   };
 }
 
-/** Load and validate a pi-subagents-style Markdown agent definition with YAML frontmatter. */
+/**
+ * Load and validate the Owner's Main Agent definition, a pi-subagents-style Markdown file with YAML
+ * frontmatter.
+ */
 export function loadMainAgentDefinition(options: ResolveMainAgentOptions = {}): AgentDefinition {
-  return loadAgentDefinition(resolveMainAgentDefinitionPath(options), "Main Agent");
+  return loadAgentDefinition(resolveMainAgentDefinitionPath(options), "Main Agent", true);
 }
 
 /**
@@ -243,7 +251,11 @@ export function openAgentDefinitions(dataDir: string, options: AgentDefinitionsO
     if (cached !== undefined) return cached;
     let definition: AgentDefinition;
     if (options.mainAgentPath !== undefined) {
-      definition = loadAgentDefinition(options.mainAgentPath(profileId), "Main Agent");
+      definition = loadAgentDefinition(
+        options.mainAgentPath(profileId),
+        "Main Agent",
+        profileId === "owner",
+      );
     } else if (profileId === "owner") {
       definition = loadMainAgentDefinition();
     } else {

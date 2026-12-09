@@ -217,7 +217,8 @@ describe("Each Agent's Connectors run in its own Environment", () => {
   async function startDaemon(
     dir: string,
     setup: {
-      mainConnectors: string;
+      /** The Main Agent file's `connectors` value; without it, the file has no such key. */
+      mainConnectors?: string;
       environments: EnvironmentHost;
       script?: { main?: FauxResponseStep[]; research?: FauxResponseStep[] };
       shopping?: FauxResponseStep[];
@@ -247,7 +248,7 @@ describe("Each Agent's Connectors run in its own Environment", () => {
           description: "The Main Agent.",
           model: "faux-main/main",
           modules: "[demo-notes]",
-          connectors: setup.mainConnectors,
+          ...(setup.mainConnectors === undefined ? {} : { connectors: setup.mainConnectors }),
         },
         "You are the Main Agent.",
       ),
@@ -357,6 +358,36 @@ describe("Each Agent's Connectors run in its own Environment", () => {
     expect(mainReply).toBe(`Search said: ${SEARCH} for "owner main" ran in ${names[0] ?? ""}`);
     expect(researchReply).toBe(`Search said: ${SEARCH} for "research" ran in ${names[1] ?? ""}`);
     expect(memberReply).toBe(`Search said: ${SEARCH} for "member main" ran in ${names[2] ?? ""}`);
+  });
+
+  it("gives only the Owner's Main Agent SearXNG when its file names no Connectors", async () => {
+    const dir = newDir();
+    const environments = fakeEnvironments();
+    const daemon = await startDaemon(dir, {
+      environments: environments.host,
+      script: {
+        main: [...searchesFor("owner main", "main-1"), ...searchesFor("member main", "main-2")],
+      },
+    });
+
+    const ownerReply = await daemon.ask(daemon.ownerToken, DEFAULT_MAIN_THREAD_ID, "Search");
+    await daemon.request("/auth/profiles", daemon.ownerToken, {
+      username: MEMBER,
+      password: "a-temporary-member-password",
+    });
+    const temporary = await daemon.signIn(MEMBER, "a-temporary-member-password");
+    const member = (
+      await daemon.request("/auth/password", temporary, { password: MEMBER_PASSWORD })
+    ).body as { token: string };
+
+    // The member's Main Agent has no such Tool, so its call fails without reaching a container.
+    expect(await daemon.ask(member.token, DEFAULT_MAIN_THREAD_ID, "Search")).not.toContain(
+      "ran in",
+    );
+    expect(ownerReply).toBe(`Search said: ${SEARCH} for "owner main" ran in fake-owner-main`);
+    expect(environments.opened.map((spec) => [spec.profileId, spec.agentId])).toEqual([
+      ["owner", "main"],
+    ]);
   });
 
   it("runs SearXNG only in the Subagent that has it, and lists that Agent on the Permissions page", async () => {
