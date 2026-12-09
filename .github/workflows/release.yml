@@ -1,0 +1,292 @@
+name: release
+
+on:
+  pull_request:
+    paths:
+      - "apps/client/**"
+      - "apps/daemon/**"
+      - "packages/plugin-sdk/**"
+      - "packages/protocol/**"
+      - "tools/release/**"
+      - "packaging/windows/**"
+      - ".github/workflows/release.yml"
+      - "docs/releases.md"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  metadata:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        if: github.event_name == 'push'
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Prepare pull request version and test key
+        if: github.event_name == 'pull_request'
+        id: metadata
+        shell: bash
+        run: |
+          pair=$(node --input-type=module -e 'import { generateKeyPairSync } from "node:crypto"; const { privateKey, publicKey } = generateKeyPairSync("ed25519"); process.stdout.write(JSON.stringify({ privateKey: privateKey.export({ format: "der", type: "pkcs8" }).toString("base64"), publicKey: publicKey.export({ format: "der", type: "spki" }).toString("base64") }));')
+          echo "version=0.0.0" >> "$GITHUB_OUTPUT"
+          echo "public_key=$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).publicKey)' "$pair")" >> "$GITHUB_OUTPUT"
+          echo "private_key=$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).privateKey)' "$pair")" >> "$GITHUB_OUTPUT"
+      - name: Validate release tag and use configured public key
+        if: github.event_name == 'push'
+        id: release-metadata
+        shell: bash
+        env:
+          ALFRED_RELEASE_PUBLIC_KEY: ${{ vars.ALFRED_RELEASE_PUBLIC_KEY }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          git fetch origin main --quiet
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          test -n "$ALFRED_RELEASE_PUBLIC_KEY"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "public_key=$ALFRED_RELEASE_PUBLIC_KEY" >> "$GITHUB_OUTPUT"
+    # `metadata` uses one output step for PRs and another for tag builds.
+    outputs:
+      version: ${{ steps.metadata.outputs.version || steps.release-metadata.outputs.version }}
+      public_key: ${{ steps.metadata.outputs.public_key || steps.release-metadata.outputs.public_key }}
+      private_key: ${{ steps.metadata.outputs.private_key }}
+
+  build:
+    needs: metadata
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: windows-x64
+            runner: windows-latest
+          - target: macos-arm64
+            runner: macos-15
+          - target: macos-x64
+            runner: macos-15-intel
+          - target: linux-amd64
+            runner: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        if: runner.os == 'Windows'
+      - uses: actions/setup-node@v7
+        if: runner.os == 'Windows'
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.1"
+          channel: stable
+          cache: true
+      - if: runner.os == 'Windows'
+        run: pnpm install --frozen-lockfile
+      - run: cd apps/client && flutter pub get --enforce-lockfile
+        shell: bash
+      - name: Build Windows installers
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          ALFRED_RELEASE_PUBLIC_KEY: ${{ needs.metadata.outputs.public_key }}
+          ALFRED_RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+        run: |
+          $version = $env:ALFRED_RELEASE_VERSION
+          $arguments = @('--release', "--build-name=$version", "--dart-define=ALFRED_RELEASE_VERSION=$version", "--dart-define=ALFRED_RELEASE_PUBLIC_KEY=$env:ALFRED_RELEASE_PUBLIC_KEY")
+          Push-Location apps/client
+          try {
+            flutter build windows @arguments
+            flutter build web @arguments
+          } finally { Pop-Location }
+          choco install innosetup --no-progress -y
+          $redist = Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\Microsoft.VC143.CRT" -Directory | Select-Object -First 1
+          if (-not $redist) { throw 'The Visual C++ x64 runtime was not found.' }
+          $out = Join-Path $env:RUNNER_TEMP 'release-artifacts'
+          ./tools/release/package-windows-desktop.ps1 -Version $version -Bundle apps/client/build/windows/x64/runner/Release -Runtime $redist.FullName -Output $out
+          ./tools/release/package-windows-host.ps1 -Version $version -WebBundle apps/client/build/web -NodeExecutable (Get-Command node.exe).Source -ReleasePublicKey $env:ALFRED_RELEASE_PUBLIC_KEY -Output $out
+      - name: Build macOS installer
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          ALFRED_RELEASE_PUBLIC_KEY: ${{ needs.metadata.outputs.public_key }}
+          ALFRED_RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+        run: |
+          version=$ALFRED_RELEASE_VERSION
+          architecture=$(uname -m)
+          [[ "$architecture" == arm64 ]] && target=arm64 || target=x64
+          cd apps/client
+          flutter build macos --release --build-name "$version" \
+            --dart-define="ALFRED_RELEASE_VERSION=$version" \
+            --dart-define="ALFRED_RELEASE_PUBLIC_KEY=$ALFRED_RELEASE_PUBLIC_KEY"
+          cd ../..
+          ./tools/release/package-macos-desktop.sh "$version" "$target" apps/client/build/macos/Build/Products/Release "$RUNNER_TEMP/release-artifacts"
+      - name: Build Linux installer
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          ALFRED_RELEASE_PUBLIC_KEY: ${{ needs.metadata.outputs.public_key }}
+          ALFRED_RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+        run: |
+          version=$ALFRED_RELEASE_VERSION
+          cd apps/client
+          flutter build linux --release --build-name "$version" \
+            --dart-define="ALFRED_RELEASE_VERSION=$version" \
+            --dart-define="ALFRED_RELEASE_PUBLIC_KEY=$ALFRED_RELEASE_PUBLIC_KEY"
+          cd ../..
+          ./tools/release/package-linux-desktop.sh "$version" apps/client/build/linux/x64/release/bundle "$RUNNER_TEMP/release-artifacts"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release-${{ matrix.target }}
+          path: ${{ runner.temp }}/release-artifacts/*
+          if-no-files-found: error
+          retention-days: 1
+
+  verify:
+    needs: metadata
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.1"
+          channel: stable
+          cache: true
+      - run: pnpm install --frozen-lockfile
+      - run: cd apps/client && flutter pub get --enforce-lockfile
+        shell: bash
+      - run: pnpm --filter @alfred/e2e exec playwright install --with-deps chromium
+      - run: pnpm verify --web-e2e
+
+  stage:
+    needs: [metadata, build, verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: release-*
+          path: release-artifacts
+          merge-multiple: true
+      - uses: actions/upload-artifact@v6
+        with:
+          name: staged-release
+          path: release-artifacts/*
+          if-no-files-found: error
+          retention-days: 1
+
+  sign-pr:
+    needs: [metadata, stage]
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v6
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v6
+        with:
+          name: staged-release
+          path: release-artifacts
+      - name: Sign and verify with an ephemeral pull request key
+        shell: bash
+        env:
+          ALFRED_RELEASE_PRIVATE_KEY: ${{ needs.metadata.outputs.private_key }}
+          ALFRED_RELEASE_PUBLIC_KEY: ${{ needs.metadata.outputs.public_key }}
+          ALFRED_RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+        run: |
+          version=$ALFRED_RELEASE_VERSION
+          node tools/release/manifest.ts sign "$version" release-artifacts
+          node tools/release/manifest.ts verify "$version" release-artifacts
+      - uses: actions/upload-artifact@v6
+        with:
+          name: signed-release
+          path: release-artifacts/*
+          if-no-files-found: error
+          retention-days: 1
+
+  sign-production:
+    needs: [metadata, stage]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v6
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v6
+        with:
+          name: staged-release
+          path: release-artifacts
+      - name: Sign and verify the complete production artifact set
+        shell: bash
+        env:
+          ALFRED_RELEASE_PRIVATE_KEY: ${{ secrets.ALFRED_RELEASE_PRIVATE_KEY }}
+          ALFRED_RELEASE_PUBLIC_KEY: ${{ needs.metadata.outputs.public_key }}
+          ALFRED_RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+        run: |
+          version=$ALFRED_RELEASE_VERSION
+          node tools/release/manifest.ts sign "$version" release-artifacts
+          node tools/release/manifest.ts verify "$version" release-artifacts
+      - uses: actions/upload-artifact@v6
+        with:
+          name: signed-release
+          path: release-artifacts/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: [sign-production, verify]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v6
+        with:
+          name: signed-release
+          path: release-artifacts
+      - name: Publish complete release after all assets are staged
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            --verify-tag --draft --generate-notes \
+            --title "Alfred ${GITHUB_REF_NAME}" \
+            release-artifacts/*
+          gh release edit "${GITHUB_REF_NAME}" --draft=false --latest

@@ -74,6 +74,12 @@ test("a signed Alfred release detects changed metadata, installers, and missing 
       stderr: "Release artifacts do not match the signed manifest\n",
     });
 
+    writeFileSync(join(directory, "Alfred-Host-1.2.3-windows-arm64.exe"), "abc");
+    const duplicated = check("verify");
+    expect(duplicated.status).toBe(1);
+    expect(duplicated.stderr).toContain("Unexpected release artifact");
+    unlinkSync(join(directory, "Alfred-Host-1.2.3-windows-arm64.exe"));
+
     unlinkSync(join(directory, "Alfred-1.2.3-macos-x64.dmg"));
     const incomplete = check("sign");
     expect(incomplete.status).toBe(1);
