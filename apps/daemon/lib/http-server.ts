@@ -225,6 +225,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     port: address.port,
     drainWork: async () => {
       await admission.drain();
+      await runtime.waitForIdle?.();
       await options.profiles?.waitForIdle?.();
     },
     resumeWork: () => {

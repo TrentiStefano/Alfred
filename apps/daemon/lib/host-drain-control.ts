@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { DaemonServer } from "./http-server.ts";
 
@@ -63,6 +63,7 @@ export function watchHostDrainControl(options: HostDrainControlOptions): () => v
       await options.server.close();
       await mkdir(options.directory, { recursive: true });
       const temporaryPath = `${ackPath}.${request}.tmp`;
+      await rm(ackPath, { force: true });
       await writeFile(temporaryPath, request, { encoding: "utf8", flag: "wx" });
       await rename(temporaryPath, ackPath);
     } catch (error) {
