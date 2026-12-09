@@ -17,14 +17,20 @@ export function shoppingRequestKey(agentId: string, taskId: unknown, callId: str
 
 /**
  * The Shopping List Tools for `profileId`'s Agent `origin`, whose batches' Approvals name it. Without
- * an origin they act for the Main Agent in its Thread.
+ * an origin they act for the Main Agent in its Thread. `threadOf` names the Thread a call's
+ * conversation serves when it is not the Agent's own, such as a Subagent's delegated Thread.
  */
 export function createShoppingListTools(
   store: ProfileStore,
   profileId: string,
   origin?: AgentOrigin,
+  threadOf?: (conversationId: string) => string | undefined,
 ) {
   const agentId = origin?.agentId ?? MAIN_AGENT_ID;
+  const originOf = (api: { conversationId: unknown }): AgentOrigin | undefined => {
+    const threadId = threadOf?.(String(api.conversationId));
+    return origin === undefined || threadId === undefined ? origin : { ...origin, threadId };
+  };
   const find = {
     name: "shopping_list_find",
     description: "Find Shopping Lists this Profile can edit. Risk level: read.",
@@ -57,7 +63,7 @@ export function createShoppingListTools(
           items,
           listId,
           true,
-          origin,
+          originOf(api),
         );
         const text =
           draft === undefined
@@ -82,7 +88,7 @@ export function createShoppingListTools(
         listId,
         items,
         false,
-        origin,
+        originOf(api),
       );
       const message =
         operation === undefined
@@ -134,7 +140,7 @@ export function createShoppingListTools(
         items,
         listId,
         false,
-        origin,
+        originOf(api),
       );
       const text =
         draft === undefined

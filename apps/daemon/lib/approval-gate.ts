@@ -24,7 +24,10 @@ export interface ApprovalGateOptions {
   profileId: string;
   /** The Agent whose Harness runs the gate; its calls' Approvals name it. */
   agentId: string;
+  /** The Agent's own Thread: where its calls are made unless `threadOf` names another. */
   threadId: string;
+  /** The Thread a conversation of the Harness serves, such as a Subagent's delegated Thread. */
+  threadOf?: (conversationId: string) => string | undefined;
   agentName: string;
   tools: ReadonlyMap<string, GatedTool>;
 }
@@ -39,6 +42,16 @@ export const EXPIRED_TEXT =
 
 export const RULES_CHANGED_TEXT =
   "The Approval rules for this call changed after it was approved, so it was not run. Ask again if it is still needed.";
+
+/**
+ * Whether a Tool result is the gate refusing a call: rejected, expired, or outdated by the rules.
+ * Pi Durable wraps a blocked call's reason in its own text, so the reason is looked for inside it.
+ */
+export function isApprovalRefusal(text: string): boolean {
+  return [notApprovedText(undefined), EXPIRED_TEXT, RULES_CHANGED_TEXT].some((reason) =>
+    text.includes(reason),
+  );
+}
 
 type Arguments = ShownCall["arguments"];
 
@@ -58,6 +71,7 @@ export function createApprovalGate(options: ApprovalGateOptions) {
           if (tool === undefined) return undefined;
           const callKey = callKeyOf(options.profileId, api.taskId, call.id, options.agentId);
           const args = call.arguments as Arguments;
+          const threadId = options.threadOf?.(String(api.conversationId)) ?? options.threadId;
           let approval = options.store.forCall(callKey);
           if (approval === undefined) {
             const route = options.store.route(options.profileId, call.name, tool.risk);
@@ -68,7 +82,7 @@ export function createApprovalGate(options: ApprovalGateOptions) {
                   profileId: options.profileId,
                   tool: call.name,
                   agentName: options.agentName,
-                  threadId: options.threadId,
+                  threadId,
                   grantChangeId: route.standing,
                 });
               }
@@ -81,7 +95,7 @@ export function createApprovalGate(options: ApprovalGateOptions) {
               deciderId: route.deciderId,
               agentId: options.agentId,
               agentName: options.agentName,
-              threadId: options.threadId,
+              threadId,
               tool: call.name,
               toolLabel: tool.label,
               risk: route.risk,

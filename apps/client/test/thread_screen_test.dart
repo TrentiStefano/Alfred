@@ -3504,5 +3504,171 @@ void main() {
       expect(find.text('Delegated from Alfred'), findsOneWidget);
       expect(find.byType(TextField), findsNothing);
     });
+
+    /// A write call the Shopping Subagent made while answering Alfred.
+    const Approval delegatedNote = Approval(
+      id: 'apv-021',
+      agentName: 'Shopping',
+      agentId: 'shopping',
+      threadId: 'delegated:shopping:main',
+      delegatedFrom: kDefaultMainThreadId,
+      tool: 'alfred_save_note',
+      toolLabel: 'Save a note',
+      risk: ApprovalRisk.write,
+      arguments: <String, Object?>{'text': 'Buy tea'},
+      digest: _digest,
+      status: ApprovalStatus.pending,
+      createdAt: '2026-12-06T12:00:00.000Z',
+      expiresAt: '2026-12-13T12:00:00.000Z',
+    );
+
+    /// A call the Profile asked Shopping for directly, in its own Thread.
+    const Approval directNote = Approval(
+      id: 'apv-022',
+      agentName: 'Shopping',
+      agentId: 'shopping',
+      threadId: 'direct:shopping',
+      tool: 'alfred_save_note',
+      toolLabel: 'Save a note',
+      risk: ApprovalRisk.write,
+      arguments: <String, Object?>{'text': 'Buy milk'},
+      digest: _digest,
+      status: ApprovalStatus.pending,
+      createdAt: '2026-12-06T12:00:00.000Z',
+      expiresAt: '2026-12-13T12:00:00.000Z',
+    );
+
+    Finder approvalCard(Approval approval) =>
+        find.byKey(ValueKey<String>('approval-${approval.id}'));
+
+    /// The Subagent's avatar in its ink, on [approval]'s card.
+    Finder shoppingAvatarOn(Approval approval) => find.descendant(
+      of: approvalCard(approval),
+      matching: find.byWidgetPredicate(
+        (Widget widget) =>
+            widget is AgentAvatarImage &&
+            widget.avatar == AgentAvatar.pairLeft &&
+            widget.ink == AgentInk.blue,
+      ),
+    );
+
+    testWidgets(
+      'a delegated Approval waits in the Main Agent Thread and its delegated Thread only, labelled with the Subagent',
+      (WidgetTester tester) async {
+        final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
+          tester,
+        );
+        channels.last.sendFromServer(
+          const DaemonSnapshotMessage(
+            protocolVersion: 1,
+            seq: 3,
+            thread: ThreadSnapshot(
+              id: kDefaultMainThreadId,
+              agentName: kDefaultMainAgentName,
+              agentId: 'main',
+              kind: ThreadKind.main,
+              status: ThreadStatus.streaming,
+              messages: <ThreadMessage>[],
+              approvals: <Approval>[delegatedNote, directNote],
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(approvalCard(delegatedNote), findsOneWidget);
+        expect(approvalCard(directNote), findsNothing);
+        expect(shoppingAvatarOn(delegatedNote), findsOneWidget);
+        expect(
+          find.descendant(
+            of: approvalCard(delegatedNote),
+            matching: find.text('Shopping wants to: Save a note'),
+          ),
+          findsOneWidget,
+        );
+
+        await tester.tap(
+          find.widgetWithText(TextButton, 'Shopping: Delegated from Alfred'),
+        );
+        await openDelegatedThread(tester, channels);
+        channels.last.sendFromServer(
+          const DaemonDeltaMessage(
+            protocolVersion: 1,
+            threadId: 'delegated:shopping:main',
+            seq: 4,
+            event: DeltaApprovalEvent(approval: delegatedNote),
+          ),
+        );
+        await tester.pump();
+        expect(approvalCard(delegatedNote), findsOneWidget);
+        expect(shoppingAvatarOn(delegatedNote), findsOneWidget);
+
+        // Answering here settles it: the daemon confirms on every Thread.
+        await tester.tap(
+          find.descendant(
+            of: approvalCard(delegatedNote),
+            matching: find.widgetWithText(FilledButton, 'Approve'),
+          ),
+        );
+        await tester.pump();
+        final ClientMessage decision = await channels.last.nextClientMessage();
+        expect(decision, isA<ClientApprovalDecisionMessage>());
+        expect(
+          (decision as ClientApprovalDecisionMessage).approvalId,
+          delegatedNote.id,
+        );
+        channels.last.sendFromServer(
+          DaemonDeltaMessage(
+            protocolVersion: 1,
+            threadId: 'delegated:shopping:main',
+            seq: 5,
+            event: DeltaApprovalEvent(
+              approval: Approval(
+                id: delegatedNote.id,
+                agentName: delegatedNote.agentName,
+                agentId: delegatedNote.agentId,
+                threadId: delegatedNote.threadId,
+                delegatedFrom: delegatedNote.delegatedFrom,
+                tool: delegatedNote.tool,
+                toolLabel: delegatedNote.toolLabel,
+                risk: delegatedNote.risk,
+                arguments: delegatedNote.arguments,
+                digest: delegatedNote.digest,
+                status: ApprovalStatus.approved,
+                createdAt: delegatedNote.createdAt,
+                expiresAt: delegatedNote.expiresAt,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(approvalCard(delegatedNote), findsNothing);
+      },
+    );
+
+    testWidgets('the inbox labels a delegated Approval with its Subagent', (
+      WidgetTester tester,
+    ) async {
+      final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
+        tester,
+      );
+      channels.last.sendFromServer(
+        const DaemonDeltaMessage(
+          protocolVersion: 1,
+          threadId: kDefaultMainThreadId,
+          seq: 1,
+          event: DeltaApprovalEvent(approval: delegatedNote),
+        ),
+      );
+      await tester.pump();
+      await _openInbox(tester, 1);
+      expect(shoppingAvatarOn(delegatedNote), findsOneWidget);
+      expect(
+        find.descendant(
+          of: approvalCard(delegatedNote),
+          matching: find.text('Shopping wants to: Save a note'),
+        ),
+        findsOneWidget,
+      );
+    });
   });
 }

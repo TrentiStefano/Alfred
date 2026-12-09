@@ -276,6 +276,26 @@ class _ThreadScreenState extends State<ThreadScreen>
     }
   }
 
+  /// How the Agent that asked for [approval] looks to the Profile: one of its
+  /// own Agents, unless an Owner rule routed the Approval here from another
+  /// Profile.
+  AgentAppearance? _agentOf(Approval approval) {
+    if (approval.requestedBy != null) return null;
+    return _agents
+        .where((AgentSummary agent) => agent.id == approval.agentId)
+        .firstOrNull
+        ?.appearance;
+  }
+
+  /// Whether [approval] waits inline in the open Thread: a call made in it, or
+  /// one a Subagent made answering the questions this Thread delegated.
+  bool _waitsHere(Approval approval) {
+    final String? threadId = _client.thread?.id;
+    return threadId != null &&
+        approval.requestedBy == null &&
+        (approval.threadId == threadId || approval.delegatedFrom == threadId);
+  }
+
   /// Only a `write` call from this Profile's own Agent, where the rules allow a
   /// Standing Approval; an Approval routed here from another Profile never.
   bool _canAllowFromNowOn(Approval approval) =>
@@ -782,6 +802,7 @@ class _ThreadScreenState extends State<ThreadScreen>
                 }),
                 onShowAll: () => setState(() => _approvalsFocus = null),
                 canAllowFromNowOn: _canAllowFromNowOn,
+                agentOf: _agentOf,
               )
             : null;
         final ProfileClient? profiles = _profiles;
@@ -988,11 +1009,12 @@ class _ThreadScreenState extends State<ThreadScreen>
   /// Waiting Approvals sit above the composer, so the Thread shows what it is
   /// blocked on. Owner messages sent meanwhile queue under them until the
   /// Agent picks them up. The area scrolls when several wait on a small
-  /// screen. An Approval routed here from another Profile's Agent blocks that
-  /// Profile's Thread, not this one, so it waits in the inbox only.
+  /// screen. Only the Approvals this Thread waits for show here: an Approval
+  /// routed here from another Profile's Agent, or made in another Thread,
+  /// waits in the inbox only.
   Widget _buildWaiting() {
     final List<Approval> approvals = _client.pendingApprovals
-        .where((Approval approval) => approval.requestedBy == null)
+        .where(_waitsHere)
         .toList();
     final List<QueuedMessage> queued = _client.queuedMessages;
     if (approvals.isEmpty && queued.isEmpty) return const SizedBox.shrink();
@@ -1011,6 +1033,7 @@ class _ThreadScreenState extends State<ThreadScreen>
                   approval: approval,
                   answering: _client.isAnswering(approval.id),
                   canAllowFromNowOn: _canAllowFromNowOn(approval),
+                  agent: _agentOf(approval),
                   onAnswer:
                       (
                         ApprovalDecision decision, {

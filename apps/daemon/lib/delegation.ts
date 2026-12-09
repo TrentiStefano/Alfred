@@ -14,6 +14,14 @@ export function delegatedThreadId(agentId: string, fromThreadId: string): string
   return `delegated:${agentId}:${fromThreadId}`;
 }
 
+/** The Main Agent Thread that `agentId`'s Thread `threadId` answers, when it is a delegated Thread. */
+export function delegatedFromOf(agentId: string, threadId: string): string | undefined {
+  const prefix = delegatedThreadId(agentId, "");
+  return threadId.startsWith(prefix) && threadId.length > prefix.length
+    ? threadId.slice(prefix.length)
+    : undefined;
+}
+
 /** A Subagent the Main Agent may delegate to: one whose `shareWithMainAgent` is not `never`. */
 export interface DelegateTarget {
   id: string;
@@ -47,12 +55,21 @@ export interface Delegation {
   ask(request: DelegateRequest): Promise<void>;
 }
 
+/** One Tool result in a Subagent's answer. */
+export interface DelegatedToolResult {
+  tool: string;
+  text: string;
+  isError: boolean;
+  /** The call did not run because its Approval was rejected, expired or outdated by the rules. */
+  refused: boolean;
+}
+
 /** What a Subagent's delegated Thread produced for one question. */
 export type DelegatedAnswer =
   | {
       status: "answered";
       answer: string;
-      toolResults: { tool: string; text: string; isError: boolean }[];
+      toolResults: DelegatedToolResult[];
     }
   | { status: "failed"; reason: string };
 
@@ -81,13 +98,24 @@ export function delegationOutcome(
   if (answer.status === "failed") {
     return { text: `${target.name} could not answer: ${answer.reason}`, isError: true };
   }
-  if (target.share === "summary" || answer.toolResults.length === 0) {
-    return { text: answer.answer, isError: false };
+  const list = (results: readonly DelegatedToolResult[]) =>
+    results
+      .map((result) => `- ${result.tool}${result.isError ? " (error)" : ""}: ${result.text}`)
+      .join("\n");
+  if (target.share === "full" && answer.toolResults.length > 0) {
+    return {
+      text: `${answer.answer}\n\nTool results:\n${list(answer.toolResults)}`,
+      isError: false,
+    };
   }
-  const results = answer.toolResults
-    .map((result) => `- ${result.tool}${result.isError ? " (error)" : ""}: ${result.text}`)
-    .join("\n");
-  return { text: `${answer.answer}\n\nTool results:\n${results}`, isError: false };
+  // Even a summary names the calls that did not run for want of an Approval, so the Main Agent can
+  // tell the Profile, whatever the Subagent's answer says.
+  const refused = answer.toolResults.filter((result) => result.refused);
+  if (refused.length === 0) return { text: answer.answer, isError: false };
+  return {
+    text: `${answer.answer}\n\nNot run, as the Approval was not given:\n${list(refused)}`,
+    isError: false,
+  };
 }
 
 function describe(subagents: readonly DelegateTarget[]): string {

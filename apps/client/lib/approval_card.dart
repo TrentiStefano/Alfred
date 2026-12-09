@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
 import 'package:phosphor_icons/phosphor_icons.dart';
 
+import 'agent_appearance.dart';
 import 'ws_protocol.dart';
 
 /// A Thread's waiting Tool call: what will run, with Approve and Reject.
@@ -19,9 +20,15 @@ class ApprovalCard extends StatelessWidget {
     required this.answering,
     required this.onAnswer,
     this.canAllowFromNowOn = false,
+    this.agent,
   });
 
   final Approval approval;
+
+  /// How the requesting Agent looks to the Profile, when it is known: the card
+  /// names it so and shows its avatar in its ink, so a Subagent's call is
+  /// told apart from the Main Agent's at a glance.
+  final AgentAppearance? agent;
 
   /// True while an answer is on its way to the daemon.
   final bool answering;
@@ -39,17 +46,24 @@ class ApprovalCard extends StatelessWidget {
   final bool canAllowFromNowOn;
 
   /// What a screen reader announces for the card, ahead of its buttons.
-  static String spokenSummary(Approval approval, String arguments) =>
-      'Waiting for your Approval. ${_asker(approval)} wants to: '
+  static String spokenSummary(
+    Approval approval,
+    String arguments, {
+    AgentAppearance? agent,
+  }) =>
+      'Waiting for your Approval. ${_asker(approval, agent)} wants to: '
       '${approval.toolLabel}. Risk level: ${riskLabel(approval.risk)}. '
       'Details: $arguments';
 
   /// Who is asking: the Agent, and whose it is when the Approval was routed
   /// here from another Profile.
-  static String _asker(Approval approval) => switch (approval.requestedBy) {
-    final String requestedBy => '${approval.agentName} (for $requestedBy)',
-    null => approval.agentName,
-  };
+  static String _asker(Approval approval, AgentAppearance? agent) {
+    final String name = agent?.name ?? approval.agentName;
+    return switch (approval.requestedBy) {
+      final String requestedBy => '$name (for $requestedBy)',
+      null => name,
+    };
+  }
 
   static String riskLabel(ApprovalRisk risk) => switch (risk) {
     ApprovalRisk.write => 'Write: changes data',
@@ -60,7 +74,7 @@ class ApprovalCard extends StatelessWidget {
     final String? note = await showDialog<String>(
       context: context,
       builder: (BuildContext context) =>
-          _RejectDialog(agentName: approval.agentName),
+          _RejectDialog(agentName: agent?.name ?? approval.agentName),
     );
     if (note != null) onAnswer(ApprovalDecision.reject, note: note);
   }
@@ -105,7 +119,7 @@ class ApprovalCard extends StatelessWidget {
             // buttons, rather than fragments of the layout.
             Semantics(
               container: true,
-              label: spokenSummary(approval, arguments),
+              label: spokenSummary(approval, arguments, agent: agent),
               child: ExcludeSemantics(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -127,7 +141,24 @@ class ApprovalCard extends StatelessWidget {
                       ],
                     ),
                     const SizedBox(height: 8),
-                    Text('${_asker(approval)} wants to: ${approval.toolLabel}'),
+                    Row(
+                      children: <Widget>[
+                        if (agent case final AgentAppearance agent) ...<Widget>[
+                          AgentAvatarImage(
+                            avatar: agent.avatar,
+                            ink: agent.ink,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 8),
+                        ],
+                        Expanded(
+                          child: Text(
+                            '${_asker(approval, agent)} wants to: '
+                            '${approval.toolLabel}',
+                          ),
+                        ),
+                      ],
+                    ),
                     const SizedBox(height: 4),
                     Text(
                       'Risk level: ${riskLabel(approval.risk)}',

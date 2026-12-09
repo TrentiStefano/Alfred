@@ -392,6 +392,7 @@ class Approval {
     this.note,
     this.requestedBy,
     this.agentId,
+    this.delegatedFrom,
   });
 
   final String id;
@@ -399,7 +400,13 @@ class Approval {
 
   /// The requesting Agent, as the Agents list names it.
   final String? agentId;
+
+  /// The Thread the call was made in.
   final String threadId;
+
+  /// For a call a Subagent made while answering a delegated question: the
+  /// Main Agent Thread that delegated it, where the Approval also belongs.
+  final String? delegatedFrom;
   final String tool;
   final String toolLabel;
   final ApprovalRisk risk;
@@ -424,6 +431,7 @@ class Approval {
         'agentName',
         'agentId',
         'threadId',
+        'delegatedFrom',
         'tool',
         'toolLabel',
         'risk',
@@ -449,6 +457,10 @@ class Approval {
         'Approval.agentId',
       ),
       threadId: _expectNonEmptyString(map['threadId'], 'Approval.threadId'),
+      delegatedFrom: _expectOptionalNonEmptyString(
+        map['delegatedFrom'],
+        'Approval.delegatedFrom',
+      ),
       tool: _expectNonEmptyString(map['tool'], 'Approval.tool'),
       toolLabel: _expectNonEmptyString(map['toolLabel'], 'Approval.toolLabel'),
       risk: ApprovalRisk.parse(map['risk']),
@@ -471,6 +483,7 @@ class Approval {
       'agentName': agentName,
       if (agentId != null) 'agentId': agentId,
       'threadId': threadId,
+      if (delegatedFrom != null) 'delegatedFrom': delegatedFrom,
       'tool': tool,
       'toolLabel': toolLabel,
       'risk': risk.wireValue,

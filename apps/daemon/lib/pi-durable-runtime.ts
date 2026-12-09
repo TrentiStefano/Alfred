@@ -58,7 +58,7 @@ import { createSearxngConnector, type SearxngRuntimeConfig } from "./searxng.ts"
 import { createShoppingListTools } from "./shopping-list-tools.ts";
 import type { ProfileStore } from "./profiles.ts";
 import type { ApprovalStore } from "./approvals.ts";
-import { ApprovalAnswered, createApprovalGate } from "./approval-gate.ts";
+import { ApprovalAnswered, createApprovalGate, isApprovalRefusal } from "./approval-gate.ts";
 import { createSaveNoteTool, type DemoNoteStore } from "./demo-note-tool.ts";
 import { GATED_TOOLS } from "./tool-catalog.ts";
 import {
@@ -66,6 +66,7 @@ import {
   createDelegateTool,
   delegatedThreadId,
   type DelegatedAnswer,
+  type DelegatedToolResult,
   type Delegation,
   type DelegationOutcome,
 } from "./delegation.ts";
@@ -366,9 +367,17 @@ export async function createPiDurableAgentRuntime(
   const searxng =
     options.searxng?.enabled === true ? createSearxngConnector(options.searxng) : undefined;
   const registry = createRegistry();
+  /** The Thread each open conversation serves; calls in an unlisted one belong to the Agent's own. */
+  const conversationThreads = new Map<string, string>();
+  const threadOf = (conversationId: string) => conversationThreads.get(conversationId);
   if (options.shoppingLists !== undefined) {
     registry.install(
-      createShoppingListTools(options.shoppingLists.store, options.shoppingLists.profileId, origin),
+      createShoppingListTools(
+        options.shoppingLists.store,
+        options.shoppingLists.profileId,
+        origin,
+        threadOf,
+      ),
     );
   }
   if (searxng !== undefined) {
@@ -388,6 +397,7 @@ export async function createPiDurableAgentRuntime(
         profileId,
         agentId,
         threadId: mainThreadId,
+        threadOf,
         agentName: agentDef.name,
         tools: GATED_TOOLS,
       }),
@@ -440,6 +450,7 @@ export async function createPiDurableAgentRuntime(
       max: WATCH_WINDOW_MAX,
     });
 
+    conversationThreads.set(String(conversation.id), threadId);
     let cachedEntries: EntryRecord[] =
       watch.value.before !== undefined
         ? await readAllEntries(conversation)
@@ -836,7 +847,7 @@ export async function createPiDurableAgentRuntime(
         reason: sanitizeErrorMessage(`${reason}${detail}`, "The Subagent failed."),
       };
     }
-    const toolResults: { tool: string; text: string; isError: boolean }[] = [];
+    const toolResults: DelegatedToolResult[] = [];
     let answer = "";
     let cursor: Cursor | undefined;
     do {
@@ -849,10 +860,14 @@ export async function createPiDurableAgentRuntime(
       for (const entry of page.items) {
         const message = entry.model?.[0];
         if (ToolResultEntry.is(entry) && message?.role === "toolResult") {
+          const text = message.content
+            .map((part) => (part.type === "text" ? part.text : ""))
+            .join("");
           toolResults.push({
             tool: message.toolName,
-            text: message.content.map((part) => (part.type === "text" ? part.text : "")).join(""),
+            text,
             isError: message.isError,
+            refused: message.isError && isApprovalRefusal(text),
           });
         } else if (entry.id === record.answer) {
           const projected = projectEntry(entry);
