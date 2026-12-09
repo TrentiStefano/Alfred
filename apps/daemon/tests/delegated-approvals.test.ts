@@ -311,6 +311,25 @@ describe("A delegated Tool call that needs an Approval", () => {
     expect(daemon.store.demoNotes.list("owner")).toEqual(["Buy stamps"]);
   });
 
+  it("names the Subagent by the name the Profile gave it", async () => {
+    const daemon = await startDaemon({
+      main: mainAsksNotes,
+      notes: [
+        callTool("alfred_save_note", "Buy stamps", "n1"),
+        (context: AiContext) => fauxAssistantMessage(toolResultText(context, "n1")),
+      ],
+    });
+    daemon.store.saveAgentAppearance("owner", "notes", {
+      name: "Scribe",
+      avatarId: "pair-left",
+      ink: "blue",
+    });
+    daemon.ask("Note that I need stamps.");
+
+    const approval = approvalOf(await daemon.mainThread.next(approvalWithStatus("pending")));
+    expect(approval).toMatchObject({ agentId: "notes", agentName: "Scribe" });
+  });
+
   it("tells the Main Agent about a refusal answered in its own Thread, whatever the Subagent says", async () => {
     let told = "";
     const daemon = await startDaemon({

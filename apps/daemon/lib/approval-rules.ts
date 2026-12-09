@@ -30,6 +30,8 @@ export interface StandingCallRecord {
   callKey: string;
   profileId: string;
   tool: string;
+  agentId: string;
+  /** The name in the Agent's definition; the name the Profile saved for it overrides it. */
   agentName: string;
   threadId: string;
   /** The history entry that granted the Standing Approval. */
@@ -561,11 +563,18 @@ export function createApprovalRules(
      * The record outlives the Standing Approval.
      */
     recordStandingCall(call: StandingCallRecord): void {
-      db.prepare("INSERT OR IGNORE INTO standing_calls VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+      db.prepare(
+        `INSERT OR IGNORE INTO standing_calls
+           SELECT ?, ?, ?, ?, COALESCE(
+             (SELECT name FROM agent_appearances WHERE profile_id = ? AND agent_id = ?), ?
+           ), ?, ?`,
+      ).run(
         call.callKey,
         new Date(now()).toISOString(),
         call.profileId,
         call.tool,
+        call.profileId,
+        call.agentId,
         call.agentName,
         call.threadId,
         call.grantChangeId,

@@ -352,6 +352,30 @@ describe("iPhone notifications for Approvals", () => {
     );
   });
 
+  it("names the Agent by the name the Profile gave it", async () => {
+    const daemon = await startDaemon();
+    const device = newDevice();
+    const token = await daemon.signIn();
+    await daemon.call(token, "/auth/push/enable", {
+      endpoint: daemon.push.url("phone"),
+      keys: device.keys,
+      appOrigin: APP_ORIGIN,
+    });
+    const renamed = await daemon.call(token, "/auth/agents/main/appearance", {
+      name: "Jeeves",
+      avatarId: "solo",
+      ink: "black",
+    });
+    expect(renamed.status).toBe(200);
+
+    const { approval } = await daemon.parkApproval(token);
+    expect(approval.agentName).toBe("Jeeves");
+    const message = DeclarativePushSchema.parse(
+      JSON.parse(device.decrypt((await daemon.push.next()).body)),
+    );
+    expect(message.notification.body).toBe("Jeeves wants to: Save a note");
+  });
+
   it("notifies only sessions that enabled it, and not after sign-out", async () => {
     const daemon = await startDaemon();
     const phone = await daemon.signIn();

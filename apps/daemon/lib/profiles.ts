@@ -262,10 +262,6 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
         .get(profileId, agentId);
       return row === undefined ? null : AgentAppearanceSchema.parse(row);
     },
-    /** The name an Agent goes by for the Profile: the one it saved, or the definition's. */
-    agentName(profileId: string, origin: AgentOrigin): string {
-      return this.agentAppearance(profileId, origin.agentId)?.name ?? origin.agentName;
-    },
     /**
      * Saves how one of the Profile's Agents looks. False when another Agent of the Profile already
      * goes by the name: a saved one, or one of `otherNames` (the names other Agents go by without
@@ -701,7 +697,6 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
           status,
           new Date().toISOString(),
         );
-        const agentName = this.agentName(profileId, origin);
         if (!pending) {
           insertShoppingListItems(db, listId, items);
           if (!route.ask && route.standing !== undefined) {
@@ -709,7 +704,8 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
               callKey: shoppingBatchCallKey(id),
               profileId,
               tool: SHOPPING_BATCH_TOOL.name,
-              agentName,
+              agentId: origin.agentId,
+              agentName: origin.agentName,
               threadId: origin.threadId,
               grantChangeId: route.standing,
             });
@@ -724,7 +720,7 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
                 risk: ask.risk,
                 operationId: id,
                 agentId: origin.agentId,
-                agentName,
+                agentName: origin.agentName,
                 threadId: origin.threadId,
                 listName: this.shoppingListName(listId) ?? "Shopping List",
                 items,

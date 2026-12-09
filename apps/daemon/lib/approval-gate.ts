@@ -85,6 +85,7 @@ export function createApprovalGate(options: ApprovalGateOptions) {
                   callKey,
                   profileId: options.profileId,
                   tool: call.name,
+                  agentId: options.agentId,
                   agentName: options.agentName,
                   threadId,
                   grantChangeId: route.standing,

@@ -84,6 +84,7 @@ export interface ParkedCall extends ShownCall {
   deciderId: string;
   /** The Agent that made the call, whose Harness holds the parked task. */
   agentId: string;
+  /** The name in the Agent's definition; Approvals name the Agent as the Profile saved it, if it did. */
   agentName: string;
   threadId: string;
 }
@@ -135,6 +136,8 @@ interface Row {
   profile_id: string;
   decider_id: string;
   requested_by: string | null;
+  /** The name the Profile saved for the Agent, which overrides the one it asked with. */
+  saved_agent_name: string | null;
   task_id: number;
   agent_id: string;
   agent_name: string;
@@ -156,7 +159,7 @@ function toApproval(row: Row): Approval {
   const delegatedFrom = delegatedFromOf(row.agent_id, row.thread_id);
   return {
     id: row.id,
-    agentName: row.agent_name,
+    agentName: row.saved_agent_name ?? row.agent_name,
     agentId: row.agent_id,
     threadId: row.thread_id,
     ...(delegatedFrom !== undefined ? { delegatedFrom } : {}),
@@ -309,10 +312,13 @@ export function createApprovalStore(
   const allProfileListeners = new Set<(approval: Approval, profileId: string) => void>();
   const settlers = new Map<ApprovalSource, ApprovalSettler>();
 
-  // An Approval routed to someone else names the Profile whose Agent asked.
+  // An Approval routed to someone else names the Profile whose Agent asked. Every Approval names
+  // its Agent as the Profile now calls it: the saved name, else the definition's.
   const SELECT = `
-    SELECT a.*, CASE WHEN a.decider_id <> a.profile_id THEN p.username END AS requested_by
-    FROM approvals a LEFT JOIN profiles p ON p.id = a.profile_id`;
+    SELECT a.*, CASE WHEN a.decider_id <> a.profile_id THEN p.username END AS requested_by,
+      ap.name AS saved_agent_name
+    FROM approvals a LEFT JOIN profiles p ON p.id = a.profile_id
+      LEFT JOIN agent_appearances ap ON ap.profile_id = a.profile_id AND ap.agent_id = a.agent_id`;
 
   const byId = (id: string) =>
     db.prepare(`${SELECT} WHERE a.id = ?`).get(id) as unknown as Row | undefined;
