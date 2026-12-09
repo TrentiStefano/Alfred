@@ -18,7 +18,13 @@ export const ApprovalSchema = z.strictObject({
   agentName: z.string().min(1),
   /** The requesting Agent, as listed by `GET /auth/agents`. */
   agentId: z.string().min(1).exactOptional(),
+  /** The Thread the call was made in. */
   threadId: z.string().min(1),
+  /**
+   * For a call a Subagent made while answering a delegated question: the Main Agent Thread that
+   * delegated it. The Approval belongs inline there as well as in its delegated Thread.
+   */
+  delegatedFrom: z.string().min(1).exactOptional(),
   tool: z.string().min(1),
   toolLabel: z.string().min(1),
   risk: ApprovalRiskSchema,

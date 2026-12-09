@@ -607,6 +607,35 @@
           }
         }
       }
+    },
+    {
+      "name": "approval_empty_delegated_from",
+      "payload": {
+        "type": "delta",
+        "protocolVersion": 1,
+        "threadId": "main",
+        "seq": 5,
+        "event": {
+          "kind": "approval",
+          "approval": {
+            "id": "apv-011",
+            "agentName": "Shopping",
+            "agentId": "shopping",
+            "threadId": "delegated:shopping:main",
+            "delegatedFrom": "",
+            "tool": "alfred_save_note",
+            "toolLabel": "Save a note",
+            "risk": "write",
+            "arguments": {
+              "text": "Buy tea"
+            },
+            "digest": "3f1c9a2be4d07a6655c1d0b8e9f2a7c4d3b1e0f9a8c7b6d5e4f3a2b1c0d9e8f7",
+            "status": "pending",
+            "createdAt": "2026-12-06T12:00:00.000Z",
+            "expiresAt": "2026-12-13T12:00:00.000Z"
+          }
+        }
+      }
     }
   ]
 }

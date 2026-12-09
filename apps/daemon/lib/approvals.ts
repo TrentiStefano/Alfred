@@ -9,6 +9,7 @@ import type {
 } from "@alfred/protocol";
 import { MAIN_AGENT_ID } from "./agent-config.ts";
 import { SHOPPING_BATCH_TOOL } from "./tool-catalog.ts";
+import { delegatedFromOf } from "./delegation.ts";
 import {
   OWNER_ID,
   RISK_ORDER,
@@ -147,11 +148,13 @@ interface Row {
 }
 
 function toApproval(row: Row): Approval {
+  const delegatedFrom = delegatedFromOf(row.agent_id, row.thread_id);
   return {
     id: row.id,
     agentName: row.agent_name,
     agentId: row.agent_id,
     threadId: row.thread_id,
+    ...(delegatedFrom !== undefined ? { delegatedFrom } : {}),
     tool: row.tool,
     toolLabel: row.tool_label,
     risk: row.risk,

@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:phosphor_icons/phosphor_icons.dart';
 
+import 'agent_appearance.dart';
 import 'approval_card.dart';
 import 'ws_client.dart';
 import 'ws_protocol.dart';
@@ -16,9 +17,14 @@ class ApprovalsScreen extends StatelessWidget {
     required this.onShowAll,
     this.focusId,
     this.canAllowFromNowOn = _never,
+    this.agentOf = _unknown,
   });
 
   static bool _never(Approval _) => false;
+  static AgentAppearance? _unknown(Approval _) => null;
+
+  /// How the Agent that asked for [Approval] looks to the Profile, if known.
+  final AgentAppearance? Function(Approval approval) agentOf;
 
   final AlfredWsClient client;
   final VoidCallback onBack;
@@ -78,6 +84,7 @@ class ApprovalsScreen extends StatelessWidget {
                         approval: approval,
                         answering: client.isAnswering(approval.id),
                         canAllowFromNowOn: canAllowFromNowOn(approval),
+                        agent: agentOf(approval),
                         onAnswer:
                             (
                               ApprovalDecision decision, {

@@ -268,6 +268,15 @@ describe("WebSocket wire protocol contract", () => {
     );
   });
 
+  it("parses a delegated call's Approval with the Main Agent Thread that delegated it", () => {
+    expect(parseDaemonMessage(validFixture.daemon.deltaApprovalDelegated)).toMatchObject({
+      threadId: "main",
+      event: {
+        approval: { threadId: "delegated:shopping:main", delegatedFrom: "main" },
+      },
+    });
+  });
+
   it("parses a Handoff suggestion in a snapshot and as a delta", () => {
     expect(parseDaemonMessage(validFixture.daemon.snapshotWithHandoff)).toEqual(
       validFixture.daemon.snapshotWithHandoff,
