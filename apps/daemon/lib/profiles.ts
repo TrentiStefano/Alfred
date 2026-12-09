@@ -1111,12 +1111,20 @@ export interface AgentListing {
   delegatedThreadId?: string;
 }
 
+/** The Agent a Thread belongs to, and the Main Agent Thread it answers when delegated. */
+export interface ThreadAgent {
+  agent: AgentListing;
+  delegatedFrom?: string;
+}
+
 export interface ProfileAccess {
   store: ProfileStore;
   /** The runtime of one Agent of the Profile: its Main Agent unless `agentId` names a Subagent. */
   runtimeFor(profileId: string, agentId?: string): Promise<AgentRuntime>;
   /** The Profile's Agents, Main Agent first. A Profile never sees another Profile's Agents. */
   agentsOf(profileId: string): AgentListing[];
+  /** Which of the Profile's Agents owns `threadId`, and which Thread it answers when delegated. */
+  agentOfThread(profileId: string, threadId: string): ThreadAgent | undefined;
   waitForIdle?(): Promise<void>;
   close(): Promise<void>;
 }

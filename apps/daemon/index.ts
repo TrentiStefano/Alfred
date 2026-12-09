@@ -24,6 +24,7 @@ export {
   type AgentOrigin,
   type ProfileAccess,
   type ProfileStore,
+  type ThreadAgent,
 } from "./lib/profiles.ts";
 export {
   openProfileRuntimes,

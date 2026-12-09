@@ -15,7 +15,12 @@ import {
   type Delegation,
 } from "./delegation.ts";
 import { environmentSpec, type AgentEnvironment, type EnvironmentHost } from "./environment.ts";
-import { openProfiles, type ProfileAccess, type ProfileStoreOptions } from "./profiles.ts";
+import {
+  openProfiles,
+  type AgentListing,
+  type ProfileAccess,
+  type ProfileStoreOptions,
+} from "./profiles.ts";
 import { TOOL_CATALOG, agentHasTool } from "./tool-catalog.ts";
 
 export interface ProfileRuntimesOptions extends ProfileStoreOptions, AgentDefinitionsOptions {
@@ -170,24 +175,38 @@ export function openProfileRuntimes(
     return pending;
   }
 
+  function agentsOf(profileId: string): AgentListing[] {
+    const agents = definitions.agentsOf(profileId);
+    const delegable = new Set(delegateTargets(agents).map((target) => target.id));
+    return agents.map((agent) => ({
+      id: agent.id,
+      kind: agent.kind,
+      name: agent.definition.name,
+      description: agent.definition.description,
+      threadId: agent.threadId,
+      tools: agentToolsOf(agent),
+      // The Main Agent has one Thread, so each Subagent it may ask has one delegated Thread.
+      ...(delegable.has(agent.id)
+        ? { delegatedThreadId: delegatedThreadId(agent.id, DEFAULT_MAIN_THREAD_ID) }
+        : {}),
+    }));
+  }
+
   return {
     store,
     runtimeFor,
-    agentsOf: (profileId) => {
-      const agents = definitions.agentsOf(profileId);
-      const delegable = new Set(delegateTargets(agents).map((target) => target.id));
-      return agents.map((agent) => ({
-        id: agent.id,
-        kind: agent.kind,
-        name: agent.definition.name,
-        description: agent.definition.description,
-        threadId: agent.threadId,
-        tools: agentToolsOf(agent),
-        // The Main Agent has one Thread, so each Subagent it may ask has one delegated Thread.
-        ...(delegable.has(agent.id)
-          ? { delegatedThreadId: delegatedThreadId(agent.id, DEFAULT_MAIN_THREAD_ID) }
-          : {}),
-      }));
+    agentsOf,
+    agentOfThread: (profileId, threadId) => {
+      const agents = agentsOf(profileId);
+      const agent = agents.find(
+        (candidate) => candidate.threadId === threadId || candidate.delegatedThreadId === threadId,
+      );
+      if (agent === undefined) return undefined;
+      const delegatedFrom =
+        agent.delegatedThreadId === threadId
+          ? agents.find((candidate) => candidate.kind === "main")?.threadId
+          : undefined;
+      return { agent, ...(delegatedFrom !== undefined ? { delegatedFrom } : {}) };
     },
     waitForIdle: async () => {
       const current = [...runtimes.values()];

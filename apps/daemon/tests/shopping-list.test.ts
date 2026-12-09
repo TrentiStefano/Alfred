@@ -31,22 +31,23 @@ describe("shared Shopping List HTTP boundary", () => {
     const guestCredentials = { username: "guest", password: "a-secure-guest-password" };
     const start = async () => {
       const store = openProfiles(database);
+      const mainAgent = {
+        id: "main",
+        kind: "main" as const,
+        name: "Alfred",
+        description: "",
+        threadId: "main",
+        tools: [],
+      };
       server = await startDaemonServer({
         host: "127.0.0.1",
         port: 0,
         profiles: {
           store,
           runtimeFor: () => Promise.resolve(createStubAgentRuntime()),
-          agentsOf: () => [
-            {
-              id: "main",
-              kind: "main" as const,
-              name: "Alfred",
-              description: "",
-              threadId: "main",
-              tools: [],
-            },
-          ],
+          agentsOf: () => [mainAgent],
+          agentOfThread: (_profileId, threadId) =>
+            threadId === "main" ? { agent: mainAgent } : undefined,
           close: () => {
             store.close();
             return Promise.resolve();
@@ -275,22 +276,23 @@ describe("shared Shopping List HTTP boundary", () => {
     const ownerCredentials = { username: "owner", password: "a-secure-owner-password" };
     const profileCredentials = { username: "profile", password: "a-secure-profile-password" };
     const store = openProfiles(database);
+    const mainAgent = {
+      id: "main",
+      kind: "main" as const,
+      name: "Alfred",
+      description: "",
+      threadId: "main",
+      tools: [],
+    };
     server = await startDaemonServer({
       host: "127.0.0.1",
       port: 0,
       profiles: {
         store,
         runtimeFor: () => Promise.resolve(createStubAgentRuntime()),
-        agentsOf: () => [
-          {
-            id: "main",
-            kind: "main" as const,
-            name: "Alfred",
-            description: "",
-            threadId: "main",
-            tools: [],
-          },
-        ],
+        agentsOf: () => [mainAgent],
+        agentOfThread: (_profileId, threadId) =>
+          threadId === "main" ? { agent: mainAgent } : undefined,
         close: () => {
           store.close();
           return Promise.resolve();

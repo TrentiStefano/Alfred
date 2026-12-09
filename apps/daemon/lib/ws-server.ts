@@ -213,14 +213,9 @@ export function attachWebSocketServer(
       let delegatedFrom: string | undefined;
       if (profiles !== undefined && account !== undefined) {
         conn.profileId = account.id;
-        const agents = profiles.agentsOf(account.id);
-        agent = agents.find(
-          (candidate) =>
-            candidate.threadId === threadId || candidate.delegatedThreadId === threadId,
-        );
-        if (agent?.delegatedThreadId === threadId) {
-          delegatedFrom = agents.find((candidate) => candidate.kind === "main")?.threadId;
-        }
+        const found = profiles.agentOfThread(account.id, threadId);
+        agent = found?.agent;
+        delegatedFrom = found?.delegatedFrom;
         if (agent === undefined) {
           sendMessage(
             conn.socket,

@@ -362,6 +362,14 @@ async function serveMainAgent(sqlitePath: string) {
   };
 
   if (store !== undefined) await store.bootstrap("fixture-owner", "synthetic-password");
+  const mainAgent = {
+    id: "main",
+    kind: "main" as const,
+    name: DEFAULT_MAIN_AGENT_NAME,
+    description: "The fixture's Main Agent.",
+    threadId: DEFAULT_MAIN_THREAD_ID,
+    tools: [],
+  };
   return startDaemonServer({
     host,
     port,
@@ -378,16 +386,9 @@ async function serveMainAgent(sqlitePath: string) {
                 : Promise.reject(
                     new Error("The streaming fixture supports the Owner's Main Agent only."),
                   ),
-            agentsOf: () => [
-              {
-                id: "main",
-                kind: "main",
-                name: DEFAULT_MAIN_AGENT_NAME,
-                description: "The fixture's Main Agent.",
-                threadId: DEFAULT_MAIN_THREAD_ID,
-                tools: [],
-              },
-            ],
+            agentsOf: () => [mainAgent],
+            agentOfThread: (_profileId, threadId) =>
+              threadId === DEFAULT_MAIN_THREAD_ID ? { agent: mainAgent } : undefined,
             close: () => {
               store.close();
               return Promise.resolve();
