@@ -284,6 +284,7 @@ class AgentSummary {
     subagent: subagent,
     description: description,
     threadId: threadId,
+    delegatedThreadId: delegatedThreadId,
     appearance: appearance,
   );
 }

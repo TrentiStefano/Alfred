@@ -3536,6 +3536,51 @@ void main() {
       matching: find.byType(ShaderMask),
     );
 
+    testWidgets(
+      'a renamed Subagent keeps its delegated Thread, from the sidebar and the status line',
+      (WidgetTester tester) async {
+        final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
+          tester,
+        );
+        await tester.tap(
+          find.widgetWithText(TextButton, 'Shopping'),
+          buttons: kSecondaryMouseButton,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Edit Agent'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.widgetWithText(TextField, 'Name'),
+          'Groceries',
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.widgetWithText(TextButton, 'Groceries: Delegated from Alfred'),
+          findsOneWidget,
+        );
+        sendActivity(
+          channels.last,
+          1,
+          const AgentActivity(
+            agentId: 'main',
+            label: 'Asking Groceries…',
+            delegation: ActivityDelegation(
+              agentId: 'shopping',
+              threadId: 'delegated:shopping:main',
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.tap(find.text('Asking Groceries…'));
+        await openDelegatedThread(tester, channels);
+        expect(find.text('Delegated from Alfred'), findsOneWidget);
+        expect(find.byType(TextField), findsNothing);
+      },
+    );
+
     for (final (String layout, Size size) in <(String, Size)>[
       ('desktop', const Size(1280, 800)),
       ('iPhone', const Size(390, 844)),
