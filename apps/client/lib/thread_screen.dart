@@ -1728,7 +1728,6 @@ class _A2uiShoppingSurfaceState extends State<_A2uiShoppingSurface> {
       }
     }
     return Card(
-      margin: EdgeInsets.zero,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AlfredRadii.card),
         side: BorderSide(color: Theme.of(context).colorScheme.outlineVariant),
@@ -1846,7 +1845,6 @@ class _ThreadDetails extends StatelessWidget {
       child: SizedBox(
         width: 224,
         child: Card(
-          margin: EdgeInsets.zero,
           elevation: 0,
           color: theme.colorScheme.surfaceContainerLow,
           clipBehavior: Clip.antiAlias,

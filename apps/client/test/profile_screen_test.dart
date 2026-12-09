@@ -4,6 +4,9 @@ import 'package:alfred_client/alfred_theme.dart';
 import 'package:alfred_client/profile_client.dart';
 import 'package:alfred_client/profile_screen.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'rendered_shape.dart';
+
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
@@ -59,7 +62,7 @@ void main() {
         );
         expect(cardFinder, findsOneWidget);
         expect(
-          tester.widget<Card>(cardFinder).shape,
+          renderedShape(tester, cardFinder),
           isA<RoundedRectangleBorder>().having(
             (RoundedRectangleBorder s) => s.borderRadius,
             'borderRadius',
@@ -162,7 +165,7 @@ void main() {
         );
         expect(accountCard, findsOneWidget);
         expect(
-          tester.widget<Card>(accountCard).shape,
+          renderedShape(tester, accountCard),
           isA<RoundedRectangleBorder>().having(
             (RoundedRectangleBorder s) => s.borderRadius,
             'borderRadius',

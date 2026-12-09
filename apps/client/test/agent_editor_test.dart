@@ -2,6 +2,9 @@ import 'package:alfred_client/agent_appearance.dart';
 import 'package:alfred_client/agent_editor.dart';
 import 'package:alfred_client/alfred_theme.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'rendered_shape.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 void _setViewport(WidgetTester tester, Size size) {
@@ -50,12 +53,8 @@ void main() {
 
         await tester.tap(find.text('Open'));
         await tester.pumpAndSettle();
-
-        final AlertDialog dialog = tester.widget<AlertDialog>(
-          find.byType(AlertDialog),
-        );
         expect(
-          dialog.shape,
+          renderedShape(tester, find.byType(AlertDialog)),
           RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(AlfredRadii.dialog),
           ),

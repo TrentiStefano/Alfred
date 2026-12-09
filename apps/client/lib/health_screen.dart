@@ -165,7 +165,6 @@ class _HealthCheckScreenState extends State<HealthCheckScreen> {
                     case final Widget settings) ...<Widget>[
                   const SizedBox(height: 12),
                   Card(
-                    margin: EdgeInsets.zero,
                     shape: cardShape,
                     child: Padding(
                       padding: const EdgeInsets.symmetric(
@@ -184,7 +183,6 @@ class _HealthCheckScreenState extends State<HealthCheckScreen> {
                 if (widget.onPermissions != null) ...<Widget>[
                   const SizedBox(height: 12),
                   Card(
-                    margin: EdgeInsets.zero,
                     shape: cardShape,
                     child: ListTile(
                       shape: RoundedRectangleBorder(
@@ -224,7 +222,6 @@ class _HealthCheckScreenState extends State<HealthCheckScreen> {
   Widget _buildBody(BuildContext context, RoundedRectangleBorder cardShape) {
     final ColorScheme colors = Theme.of(context).colorScheme;
     return Card(
-      margin: EdgeInsets.zero,
       shape: cardShape,
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -249,11 +246,7 @@ class _HealthCheckScreenState extends State<HealthCheckScreen> {
               const SizedBox(height: 12),
               Container(
                 padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: colors.surfaceContainerLow,
-                  borderRadius: BorderRadius.circular(AlfredRadii.innerBlock),
-                  border: Border.all(color: colors.outlineVariant),
-                ),
+                decoration: AlfredDecorations.innerBlock(colors),
                 child: Text(message),
               ),
               const SizedBox(height: 12),
@@ -291,11 +284,7 @@ class _HealthCheckScreenState extends State<HealthCheckScreen> {
         const SizedBox(height: 12),
         Container(
           padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: colors.surfaceContainerLow,
-            borderRadius: BorderRadius.circular(AlfredRadii.innerBlock),
-            border: Border.all(color: colors.outlineVariant),
-          ),
+          decoration: AlfredDecorations.innerBlock(colors),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
@@ -327,11 +316,6 @@ class _AddToHomeScreenSteps extends StatelessWidget {
     final ColorScheme colors = Theme.of(context).colorScheme;
     final TextTheme text = Theme.of(context).textTheme;
     return Card(
-      margin: EdgeInsets.zero,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AlfredRadii.card),
-        side: BorderSide(color: colors.outlineVariant),
-      ),
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
@@ -358,11 +342,7 @@ class _AddToHomeScreenSteps extends StatelessWidget {
             Container(
               width: double.infinity,
               padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: colors.surfaceContainerLow,
-                borderRadius: BorderRadius.circular(AlfredRadii.innerBlock),
-                border: Border.all(color: colors.outlineVariant),
-              ),
+              decoration: AlfredDecorations.innerBlock(colors),
               child: const Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
@@ -396,11 +376,6 @@ class _NotificationsSection extends StatelessWidget {
       builder: (BuildContext context, Widget? _) {
         final NotificationsState state = controller.state;
         return Card(
-          margin: EdgeInsets.zero,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(AlfredRadii.card),
-            side: BorderSide(color: colors.outlineVariant),
-          ),
           child: Padding(
             padding: const EdgeInsets.all(16),
             child: Column(
@@ -419,11 +394,7 @@ class _NotificationsSection extends StatelessWidget {
                 Container(
                   width: double.infinity,
                   padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: colors.surfaceContainerLow,
-                    borderRadius: BorderRadius.circular(AlfredRadii.innerBlock),
-                    border: Border.all(color: colors.outlineVariant),
-                  ),
+                  decoration: AlfredDecorations.innerBlock(colors),
                   child: switch (state) {
                     NotificationsState.loading => const Text(
                       'Checking notifications...',

@@ -63,9 +63,6 @@ class _AgentEditorState extends State<AgentEditor> {
       canPop: !_saving,
       child: AlertDialog(
         title: const Text('Edit Agent'),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AlfredRadii.dialog),
-        ),
         scrollable: true,
         content: SizedBox(
           width: 360,

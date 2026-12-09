@@ -329,11 +329,6 @@ class _RuleHistory extends StatelessWidget {
           child: Text('Change history', style: text.titleMedium),
         ),
         Card(
-          margin: EdgeInsets.zero,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(AlfredRadii.card),
-            side: BorderSide(color: colors.outlineVariant),
-          ),
           child: Padding(
             padding: const EdgeInsets.all(16),
             child: Column(
@@ -355,13 +350,7 @@ class _RuleHistory extends StatelessWidget {
                       key: ValueKey<String>('rule-change-${change.id}'),
                       width: double.infinity,
                       padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: colors.surfaceContainerLow,
-                        borderRadius: BorderRadius.circular(
-                          AlfredRadii.innerBlock,
-                        ),
-                        border: Border.all(color: colors.outlineVariant),
-                      ),
+                      decoration: AlfredDecorations.innerBlock(colors),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: <Widget>[
@@ -468,10 +457,6 @@ class _ToolRulesCard extends StatelessWidget {
         (owner && rules.standingApprovals.isNotEmpty) || rules.available;
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AlfredRadii.card),
-        side: BorderSide(color: colors.outlineVariant),
-      ),
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
@@ -502,11 +487,7 @@ class _ToolRulesCard extends StatelessWidget {
             Container(
               width: double.infinity,
               padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: colors.surfaceContainerLow,
-                borderRadius: BorderRadius.circular(AlfredRadii.innerBlock),
-                border: Border.all(color: colors.outlineVariant),
-              ),
+              decoration: AlfredDecorations.innerBlock(colors),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
@@ -613,11 +594,7 @@ class _ToolRulesCard extends StatelessWidget {
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: colors.surfaceContainerLow,
-                  borderRadius: BorderRadius.circular(AlfredRadii.innerBlock),
-                  border: Border.all(color: colors.outlineVariant),
-                ),
+                decoration: AlfredDecorations.innerBlock(colors),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[

@@ -15,6 +15,17 @@ abstract final class AlfredRadii {
   static const double navRow = 10;
 }
 
+/// Shared decorations built on [AlfredRadii].
+abstract final class AlfredDecorations {
+  /// A 10px block nested inside a 16px card, such as arguments, release
+  /// notes or a rule history entry.
+  static BoxDecoration innerBlock(ColorScheme colors) => BoxDecoration(
+    color: colors.surfaceContainerLow,
+    borderRadius: BorderRadius.circular(AlfredRadii.innerBlock),
+    border: Border.all(color: colors.outlineVariant),
+  );
+}
+
 /// Alfred's client palette and concentric controls.
 ThemeData alfredTheme(Brightness brightness) {
   final bool dark = brightness == Brightness.dark;
@@ -76,6 +87,7 @@ ThemeData alfredTheme(Brightness brightness) {
     ),
     cardTheme: CardThemeData(
       color: raised,
+      margin: EdgeInsets.zero,
       elevation: 0,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AlfredRadii.card),

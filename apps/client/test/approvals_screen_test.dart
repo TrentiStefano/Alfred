@@ -4,6 +4,9 @@ import 'package:alfred_client/approvals_screen.dart';
 import 'package:alfred_client/ws_client.dart';
 import 'package:alfred_client/ws_protocol.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'rendered_shape.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 void _setViewport(WidgetTester tester, Size size) {
@@ -81,9 +84,8 @@ void main() {
           matching: find.byType(Card),
         );
         expect(emptyCardFinder, findsOneWidget);
-        final Card emptyCard = tester.widget<Card>(emptyCardFinder);
         expect(
-          emptyCard.shape,
+          renderedShape(tester, emptyCardFinder),
           isA<RoundedRectangleBorder>().having(
             (RoundedRectangleBorder s) => s.borderRadius,
             'borderRadius',
@@ -155,12 +157,8 @@ void main() {
         // Open Reject dialog on write approval.
         await tester.tap(find.widgetWithText(OutlinedButton, 'Reject').first);
         await tester.pumpAndSettle();
-
-        final AlertDialog rejectDialog = tester.widget<AlertDialog>(
-          find.byType(AlertDialog),
-        );
         expect(
-          rejectDialog.shape,
+          renderedShape(tester, find.byType(AlertDialog)),
           RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(AlfredRadii.dialog),
           ),
@@ -189,12 +187,8 @@ void main() {
         await tester.ensureVisible(approveDestructive);
         await tester.tap(approveDestructive);
         await tester.pumpAndSettle();
-
-        final AlertDialog passwordDialog = tester.widget<AlertDialog>(
-          find.byType(AlertDialog),
-        );
         expect(
-          passwordDialog.shape,
+          renderedShape(tester, find.byType(AlertDialog)),
           RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(AlfredRadii.dialog),
           ),

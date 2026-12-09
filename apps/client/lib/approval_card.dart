@@ -107,7 +107,6 @@ class ApprovalCard extends StatelessWidget {
     );
     return Card(
       key: ValueKey<String>('approval-${approval.id}'),
-      margin: EdgeInsets.zero,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AlfredRadii.card),
         side: BorderSide(
@@ -250,9 +249,6 @@ class _RejectDialogState extends State<_RejectDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AlfredRadii.dialog),
-      ),
       title: const Text('Reject this call?'),
       content: SizedBox(
         width: 400,
@@ -305,9 +301,6 @@ class _PasswordDialogState extends State<_PasswordDialog> {
   Widget build(BuildContext context) {
     final ColorScheme colors = Theme.of(context).colorScheme;
     return AlertDialog(
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AlfredRadii.dialog),
-      ),
       title: const Text('Approve a destructive call?'),
       content: SizedBox(
         width: 400,
@@ -318,11 +311,7 @@ class _PasswordDialogState extends State<_PasswordDialog> {
             Container(
               width: double.infinity,
               padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: colors.surfaceContainerLow,
-                borderRadius: BorderRadius.circular(AlfredRadii.innerBlock),
-                border: Border.all(color: colors.outlineVariant),
-              ),
+              decoration: AlfredDecorations.innerBlock(colors),
               child: Text(
                 '${widget.toolLabel} is hard to undo. Enter your password to '
                 'approve it.',

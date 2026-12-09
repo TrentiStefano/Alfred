@@ -6,6 +6,9 @@ import 'package:alfred_client/app.dart';
 import 'package:alfred_client/profile_client.dart';
 import 'package:alfred_client/ws_protocol.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'rendered_shape.dart';
+
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
@@ -1200,11 +1203,11 @@ void main() {
           const ValueKey<String>('tool-rules-alfred_save_note'),
         );
         expect(saveNoteCard, findsOneWidget);
-        final Card cardWidget = tester.widget<Card>(
-          find.descendant(of: saveNoteCard, matching: find.byType(Card)),
-        );
         expect(
-          cardWidget.shape,
+          renderedShape(
+            tester,
+            find.descendant(of: saveNoteCard, matching: find.byType(Card)),
+          ),
           isA<RoundedRectangleBorder>().having(
             (RoundedRectangleBorder s) => s.borderRadius,
             'borderRadius',

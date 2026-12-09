@@ -8,6 +8,9 @@ import 'package:alfred_client/notifications.dart';
 import 'package:alfred_client/push_bridge.dart';
 import 'package:alfred_client/web_install.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'rendered_shape.dart';
+
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
@@ -393,7 +396,7 @@ void main() {
         );
         expect(statusCard, findsOneWidget);
         expect(
-          tester.widget<Card>(statusCard).shape,
+          renderedShape(tester, statusCard),
           isA<RoundedRectangleBorder>().having(
             (RoundedRectangleBorder s) => s.borderRadius,
             'borderRadius',

@@ -244,7 +244,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 440),
                 child: Card(
-                  margin: EdgeInsets.zero,
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(AlfredRadii.dialog),
                     side: BorderSide(color: colors.outlineVariant),
@@ -349,11 +348,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       borderRadius: BorderRadius.circular(AlfredRadii.card),
       side: BorderSide(color: colors.outlineVariant),
     );
-    final BoxDecoration innerDecoration = BoxDecoration(
-      color: colors.surfaceContainerLow,
-      borderRadius: BorderRadius.circular(AlfredRadii.innerBlock),
-      border: Border.all(color: colors.outlineVariant),
-    );
+    final BoxDecoration innerDecoration = AlfredDecorations.innerBlock(colors);
     final List<AlfredProfile> members = _profiles
         .where((AlfredProfile value) => !value.owner)
         .toList();
@@ -378,7 +373,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   Padding(
                     padding: const EdgeInsets.only(bottom: 12),
                     child: Card(
-                      margin: EdgeInsets.zero,
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(AlfredRadii.card),
                         side: BorderSide(color: colors.error),
@@ -674,7 +668,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 440),
               child: Card(
-                margin: EdgeInsets.zero,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(AlfredRadii.dialog),
                   side: BorderSide(color: colors.outlineVariant),

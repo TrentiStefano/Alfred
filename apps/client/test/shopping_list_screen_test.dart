@@ -3,6 +3,9 @@ import 'dart:convert';
 import 'package:alfred_client/alfred_theme.dart';
 import 'package:alfred_client/shopping_list_screen.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'rendered_shape.dart';
+
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
@@ -335,7 +338,7 @@ void main() {
         );
         expect(controlsCard, findsOneWidget);
         expect(
-          tester.widget<Card>(controlsCard).shape,
+          renderedShape(tester, controlsCard),
           isA<RoundedRectangleBorder>().having(
             (RoundedRectangleBorder s) => s.borderRadius,
             'borderRadius',
@@ -355,7 +358,7 @@ void main() {
         );
         expect(itemCard, findsOneWidget);
         expect(
-          tester.widget<Card>(itemCard).shape,
+          renderedShape(tester, itemCard),
           isA<RoundedRectangleBorder>().having(
             (RoundedRectangleBorder s) => s.borderRadius,
             'borderRadius',
@@ -378,7 +381,7 @@ void main() {
         await tester.tap(find.byTooltip('Create private list'));
         await tester.pumpAndSettle();
         expect(
-          tester.widget<AlertDialog>(find.byType(AlertDialog)).shape,
+          renderedShape(tester, find.byType(AlertDialog)),
           RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(AlfredRadii.dialog),
           ),
@@ -390,7 +393,7 @@ void main() {
         await tester.tap(find.text('Coffee'));
         await tester.pumpAndSettle();
         expect(
-          tester.widget<AlertDialog>(find.byType(AlertDialog)).shape,
+          renderedShape(tester, find.byType(AlertDialog)),
           RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(AlfredRadii.dialog),
           ),
@@ -402,7 +405,7 @@ void main() {
         await tester.tap(find.byTooltip('Shopping List Approvals'));
         await tester.pumpAndSettle();
         expect(
-          tester.widget<AlertDialog>(find.byType(AlertDialog)).shape,
+          renderedShape(tester, find.byType(AlertDialog)),
           RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(AlfredRadii.dialog),
           ),

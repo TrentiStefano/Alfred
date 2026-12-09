@@ -160,9 +160,6 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
     return showDialog<void>(
       context: context,
       builder: (BuildContext dialogContext) => AlertDialog(
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AlfredRadii.dialog),
-        ),
         title: const Text('Shopping List Approvals'),
         content: SizedBox(
           width: 420,
@@ -323,7 +320,6 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
                     Padding(
                       padding: const EdgeInsets.only(bottom: 12),
                       child: Card(
-                        margin: EdgeInsets.zero,
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(AlfredRadii.card),
                           side: BorderSide(color: colors.error),
@@ -377,10 +373,6 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
                   if (showControls)
                     Card(
                       margin: const EdgeInsets.only(bottom: 12),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(AlfredRadii.card),
-                        side: BorderSide(color: colors.outlineVariant),
-                      ),
                       child: Padding(
                         padding: const EdgeInsets.all(12),
                         child: Column(
@@ -468,13 +460,6 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
                     child: _items.isEmpty
                         ? const SizedBox.shrink()
                         : Card(
-                            margin: EdgeInsets.zero,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(
-                                AlfredRadii.card,
-                              ),
-                              side: BorderSide(color: colors.outlineVariant),
-                            ),
                             child: ListView.separated(
                               padding: const EdgeInsets.all(8),
                               itemCount: _items.length,
@@ -562,9 +547,6 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
     final String? result = await showDialog<String>(
       context: context,
       builder: (BuildContext context) => AlertDialog(
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AlfredRadii.dialog),
-        ),
         title: const Text('Create private list'),
         content: SizedBox(
           width: 400,
@@ -600,9 +582,6 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
     final String? result = await showDialog<String>(
       context: context,
       builder: (BuildContext context) => AlertDialog(
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AlfredRadii.dialog),
-        ),
         title: const Text('Edit item'),
         content: SizedBox(
           width: 400,
