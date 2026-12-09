@@ -56,7 +56,7 @@ class _AgentEditorState extends State<AgentEditor> {
   Widget build(BuildContext context) {
     final String name = _name.text.trim();
     final ThemeData theme = Theme.of(context);
-    final RoundedRectangleBorder chipShape = RoundedRectangleBorder(
+    final RoundedRectangleBorder pickerShape = RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(AlfredRadii.innerBlock),
     );
     return PopScope(
@@ -116,7 +116,7 @@ class _AgentEditorState extends State<AgentEditor> {
                       child: IconButton.outlined(
                         tooltip: avatar.label,
                         style: IconButton.styleFrom(
-                          shape: chipShape,
+                          shape: pickerShape,
                           side: BorderSide(
                             color: avatar == _avatar
                                 ? theme.colorScheme.primary
@@ -147,7 +147,7 @@ class _AgentEditorState extends State<AgentEditor> {
                       label: Text(ink.label),
                       selected: ink == _ink,
                       showCheckmark: false,
-                      shape: chipShape,
+                      shape: pickerShape,
                       avatar: SizedBox.square(
                         dimension: 12,
                         child: DecoratedBox(

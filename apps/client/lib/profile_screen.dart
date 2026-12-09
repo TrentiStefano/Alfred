@@ -348,7 +348,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       side: BorderSide(color: colors.outlineVariant),
     );
     final BoxDecoration innerDecoration = AlfredDecorations.innerBlock(colors);
-    final List<AlfredProfile> members = _profiles
+    final List<AlfredProfile> otherProfiles = _profiles
         .where((AlfredProfile value) => !value.owner)
         .toList();
 
@@ -479,7 +479,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             ),
                           ),
                           for (final AlfredProfile profile
-                              in members) ...<Widget>[
+                              in otherProfiles) ...<Widget>[
                             const SizedBox(height: 8),
                             Container(
                               padding: const EdgeInsets.symmetric(
@@ -568,7 +568,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: <Widget>[
                           for (final AlfredProfile profile
-                              in members) ...<Widget>[
+                              in otherProfiles) ...<Widget>[
                             Container(
                               margin: const EdgeInsets.only(bottom: 8),
                               padding: const EdgeInsets.symmetric(
