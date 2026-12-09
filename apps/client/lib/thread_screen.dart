@@ -12,6 +12,7 @@ import 'desktop_menu_bar.dart';
 import 'desktop_shell.dart';
 import 'dictation_settings.dart';
 import 'health_screen.dart';
+import 'host_update_settings.dart';
 import 'notifications.dart';
 import 'permissions_screen.dart';
 import 'push_bridge.dart';
@@ -44,6 +45,7 @@ class ThreadScreen extends StatefulWidget {
     this.dictationStorage,
     this.voiceAudio,
     this.permissionsRequests,
+    this.desktopUpdateSettings,
   });
 
   final Uri daemonBaseUri;
@@ -72,6 +74,7 @@ class ThreadScreen extends StatefulWidget {
   /// Notifies when something outside the Thread, such as the Owner's Shopping
   /// List settings, asks to open the Permissions page.
   final Listenable? permissionsRequests;
+  final Widget? desktopUpdateSettings;
 
   @override
   State<ThreadScreen> createState() => _ThreadScreenState();
@@ -108,8 +111,11 @@ class _ThreadScreenState extends State<ThreadScreen>
   bool _appearanceLoaded = false;
   int _appearanceRequest = 0;
   Timer? _draftRefreshTimer;
+  Timer? _hostUpdateRefreshTimer;
   List<Map<String, Object?>> _shoppingDrafts = <Map<String, Object?>>[];
   int _draftRequest = 0;
+  HostUpdateSettings? _hostUpdateSettings;
+  int _hostUpdateRequest = 0;
 
   /// Tools whose `write` calls the signed-in Profile may approve and allow
   /// from now on, as of the rules last read. Read again on every rule change.
@@ -161,6 +167,7 @@ class _ThreadScreenState extends State<ThreadScreen>
       onSessionExpired: widget.onSessionExpired,
       onSnapshot: () {
         _syncBadge(afterSnapshot: true);
+        unawaited(_refreshHostUpdateSettings());
         final VoiceInput? voice = _voice;
         if (voice != null && !voice.enabled) {
           unawaited(voice.checkAvailability());
@@ -180,6 +187,15 @@ class _ThreadScreenState extends State<ThreadScreen>
         (_) => unawaited(_refreshShoppingDrafts()),
       );
     }
+    if (widget.owner && _profiles != null) {
+      unawaited(_refreshHostUpdateSettings());
+      _hostUpdateRefreshTimer = Timer.periodic(const Duration(minutes: 5), (_) {
+        if (WidgetsBinding.instance.lifecycleState ==
+            AppLifecycleState.resumed) {
+          unawaited(_refreshHostUpdateSettings());
+        }
+      });
+    }
   }
 
   @override
@@ -194,6 +210,7 @@ class _ThreadScreenState extends State<ThreadScreen>
     _dictation.dispose();
     _composerController.dispose();
     _draftRefreshTimer?.cancel();
+    _hostUpdateRefreshTimer?.cancel();
     _notifications?.dispose();
     _client.dispose();
     _ownedHttpClient?.close();
@@ -269,6 +286,37 @@ class _ThreadScreenState extends State<ThreadScreen>
       setState(() => _shoppingDrafts = <Map<String, Object?>>[]);
     } catch (_) {
       // Keep any still-current surfaces visible while a temporary request fails.
+    }
+  }
+
+  Future<void> _refreshHostUpdateSettings() async {
+    final ProfileClient? profiles = _profiles;
+    final String? token = widget.sessionToken;
+    if (!widget.owner || profiles == null || token == null) return;
+    final int request = ++_hostUpdateRequest;
+    try {
+      final HostUpdateSettings settings = await profiles.loadHostUpdateSettings(
+        token,
+      );
+      if (!mounted || request != _hostUpdateRequest) return;
+      setState(() => _hostUpdateSettings = settings);
+    } on Object {
+      // Keep the most recent result visible while the daemon is unavailable.
+    }
+  }
+
+  Future<void> _dismissHostUpdate(String version) async {
+    final ProfileClient? profiles = _profiles;
+    final String? token = widget.sessionToken;
+    if (!widget.owner || profiles == null || token == null) return;
+    try {
+      final HostUpdateSettings settings = await profiles.dismissHostUpdate(
+        token,
+        version,
+      );
+      if (mounted) setState(() => _hostUpdateSettings = settings);
+    } on Object {
+      await _refreshHostUpdateSettings();
     }
   }
 
@@ -369,6 +417,8 @@ class _ThreadScreenState extends State<ThreadScreen>
             httpClient: widget.httpClient,
             toggleTheme: widget.toggleTheme,
             notifications: _notifications,
+            desktopUpdates: widget.desktopUpdateSettings,
+            hostSettings: _hostSettings(),
             dictationSettings: _voice == null
                 ? null
                 : DictationSettingsTile(settings: _dictation),
@@ -382,6 +432,13 @@ class _ThreadScreenState extends State<ThreadScreen>
         ),
       ),
     );
+  }
+
+  Widget? _hostSettings() {
+    final ProfileClient? profiles = _profiles;
+    final String? token = widget.sessionToken;
+    if (!widget.owner || profiles == null || token == null) return null;
+    return HostUpdateSettingsSection(profiles: profiles, token: token);
   }
 
   Future<void> _loadAgentAppearance() async {
@@ -532,6 +589,16 @@ class _ThreadScreenState extends State<ThreadScreen>
                       children: <Widget>[
                         if (_client.errorMessage != null)
                           _ErrorBanner(message: _client.errorMessage!),
+                        if (_hostUpdateSettings
+                            case final HostUpdateSettings settings
+                            when settings.showNotice &&
+                                settings.availableVersion != null)
+                          HostUpdateNotice(
+                            version: settings.availableVersion!,
+                            onDismiss: () => unawaited(
+                              _dismissHostUpdate(settings.availableVersion!),
+                            ),
+                          ),
                         if (_client.turnErrorMessage != null)
                           _ErrorBanner(
                             message:
@@ -629,11 +696,13 @@ class _ThreadScreenState extends State<ThreadScreen>
               HealthCheckScreen(
                 daemonBaseUri: widget.daemonBaseUri,
                 notifications: _notifications,
+                hostSettings: _hostSettings(),
                 dictationSettings: _voice == null
                     ? null
                     : DictationSettingsTile(settings: _dictation),
                 httpClient: widget.httpClient,
                 title: 'Settings',
+                desktopUpdates: widget.desktopUpdateSettings,
                 toggleTheme: widget.toggleTheme,
                 onPermissions: _profiles == null
                     ? null
@@ -773,7 +842,11 @@ class _ThreadScreenState extends State<ThreadScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed) _voice?.cancel();
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_refreshHostUpdateSettings());
+    } else {
+      _voice?.cancel();
+    }
   }
 
   void _checkVoiceConnection() {

@@ -43,3 +43,6 @@ export {
 } from "./lib/web-push.ts";
 export { applePushEndpoints, type PushEndpointPolicy } from "./lib/push-http.ts";
 export { startApprovalNotifications } from "./lib/push-notifications.ts";
+export { createHostReleaseChecker } from "./lib/host-release-checker.ts";
+export { createWorkAdmission, type WorkAdmission } from "./lib/work-admission.ts";
+export { watchHostDrainControl } from "./lib/host-drain-control.ts";
