@@ -250,14 +250,20 @@ class _RejectDialogState extends State<_RejectDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AlfredRadii.dialog),
+      ),
       title: const Text('Reject this call?'),
-      content: TextField(
-        controller: _note,
-        maxLength: 500,
-        maxLines: 3,
-        minLines: 1,
-        decoration: InputDecoration(
-          labelText: 'Note for ${widget.agentName} (optional)',
+      content: SizedBox(
+        width: 400,
+        child: TextField(
+          controller: _note,
+          maxLength: 500,
+          maxLines: 3,
+          minLines: 1,
+          decoration: InputDecoration(
+            labelText: 'Note for ${widget.agentName} (optional)',
+          ),
         ),
       ),
       actions: <Widget>[
@@ -297,26 +303,42 @@ class _PasswordDialogState extends State<_PasswordDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
     return AlertDialog(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AlfredRadii.dialog),
+      ),
       title: const Text('Approve a destructive call?'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Text(
-            '${widget.toolLabel} is hard to undo. Enter your password to '
-            'approve it.',
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _password,
-            obscureText: true,
-            autofocus: true,
-            autofillHints: const <String>[AutofillHints.password],
-            onSubmitted: (String _) => _submit(),
-            decoration: const InputDecoration(labelText: 'Password'),
-          ),
-        ],
+      content: SizedBox(
+        width: 400,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: colors.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(AlfredRadii.innerBlock),
+                border: Border.all(color: colors.outlineVariant),
+              ),
+              child: Text(
+                '${widget.toolLabel} is hard to undo. Enter your password to '
+                'approve it.',
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _password,
+              obscureText: true,
+              autofocus: true,
+              autofillHints: const <String>[AutofillHints.password],
+              onSubmitted: (String _) => _submit(),
+              decoration: const InputDecoration(labelText: 'Password'),
+            ),
+          ],
+        ),
       ),
       actions: <Widget>[
         TextButton(

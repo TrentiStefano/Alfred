@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:alfred_client/alfred_theme.dart';
 import 'package:alfred_client/app.dart';
 import 'package:alfred_client/profile_client.dart';
 import 'package:alfred_client/ws_protocol.dart';
@@ -1174,6 +1175,74 @@ void main() {
           findsOne,
         );
         expect(find.text('Save a note'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Permissions uses centered 720px layout, 16px cards, and 10px nested blocks on ${viewport.key}',
+      (WidgetTester tester) async {
+        final _FakeRules rules = _FakeRules(owner: true)
+          ..saveNoteStandingProfiles.add('alice')
+          ..history.add(
+            _historyEntry(
+              1,
+              actor: 'owner',
+              tool: 'alfred_save_note',
+              kind: 'standing_allowed',
+              from: false,
+              to: true,
+            ),
+          );
+        await _pumpSignedIn(tester, rules, viewport.value);
+        await _openPermissions(tester, viewport.key);
+
+        final Finder saveNoteCard = find.byKey(
+          const ValueKey<String>('tool-rules-alfred_save_note'),
+        );
+        expect(saveNoteCard, findsOneWidget);
+        final Card cardWidget = tester.widget<Card>(
+          find.descendant(of: saveNoteCard, matching: find.byType(Card)),
+        );
+        expect(
+          cardWidget.shape,
+          isA<RoundedRectangleBorder>().having(
+            (RoundedRectangleBorder s) => s.borderRadius,
+            'borderRadius',
+            BorderRadius.circular(AlfredRadii.card),
+          ),
+        );
+
+        final Rect cardRect = tester.getRect(saveNoteCard);
+        expect(cardRect.width, lessThanOrEqualTo(720));
+
+        // Nested 10px inner blocks inside the Tool card (rules + standing calls).
+        final Finder innerBlocks = find.descendant(
+          of: saveNoteCard,
+          matching: find.byWidgetPredicate(
+            (Widget w) =>
+                w is Container &&
+                w.decoration is BoxDecoration &&
+                (w.decoration! as BoxDecoration).borderRadius ==
+                    BorderRadius.circular(AlfredRadii.innerBlock),
+          ),
+        );
+        expect(innerBlocks, findsAtLeastNWidgets(2));
+
+        // Rule history sits in a 16px Card with 10px item blocks.
+        await _scrollToEntry(tester, 1);
+        final Finder historyEntry = _historyEntryFinder(1);
+        expect(historyEntry, findsOneWidget);
+        expect(
+          find.ancestor(of: historyEntry, matching: find.byType(Card)),
+          findsOneWidget,
+        );
+        final Container historyContainer = tester.widget<Container>(
+          historyEntry,
+        );
+        expect(
+          (historyContainer.decoration as BoxDecoration?)?.borderRadius,
+          BorderRadius.circular(AlfredRadii.innerBlock),
+        );
       },
     );
   }

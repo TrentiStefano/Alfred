@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:phosphor_icons/phosphor_icons.dart';
 
 import 'agent_appearance.dart';
+import 'alfred_theme.dart';
 import 'approval_card.dart';
 import 'ws_client.dart';
 import 'ws_protocol.dart';
@@ -63,10 +64,21 @@ class ApprovalsScreen extends StatelessWidget {
                   if (client.approvalErrorMessage != null)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 12),
-                      child: Text(
-                        'Your answer was not accepted: ${client.approvalErrorMessage!}',
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.error,
+                      child: Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: Theme.of(context).colorScheme.errorContainer
+                              .withValues(alpha: 0.35),
+                          borderRadius: BorderRadius.circular(AlfredRadii.card),
+                          border: Border.all(
+                            color: Theme.of(context).colorScheme.error,
+                          ),
+                        ),
+                        child: Text(
+                          'Your answer was not accepted: ${client.approvalErrorMessage!}',
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.error,
+                          ),
                         ),
                       ),
                     ),
@@ -123,21 +135,41 @@ class _EmptyState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 48),
-      child: Column(
-        children: <Widget>[
-          const Icon(PhosphorIconsLight.checkCircle, size: 40),
-          const SizedBox(height: 12),
-          Text(message, textAlign: TextAlign.center),
-          if (onShowAll != null) ...<Widget>[
-            const SizedBox(height: 12),
-            OutlinedButton(
-              onPressed: onShowAll,
-              child: const Text('Show all Approvals'),
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    final TextTheme text = Theme.of(context).textTheme;
+    return Card(
+      margin: EdgeInsets.zero,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AlfredRadii.card),
+        side: BorderSide(color: colors.outlineVariant),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 36),
+        child: Column(
+          children: <Widget>[
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: colors.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(AlfredRadii.capsule),
+              ),
+              child: Icon(
+                PhosphorIconsLight.checkCircle,
+                size: 32,
+                color: colors.primary,
+              ),
             ),
+            const SizedBox(height: 12),
+            Text(message, textAlign: TextAlign.center, style: text.bodyLarge),
+            if (onShowAll != null) ...<Widget>[
+              const SizedBox(height: 16),
+              OutlinedButton(
+                onPressed: onShowAll,
+                child: const Text('Show all Approvals'),
+              ),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
