@@ -17,6 +17,7 @@ import 'floating_surface.dart';
 import 'handoff_card.dart';
 import 'health_screen.dart';
 import 'host_update_settings.dart';
+import 'interruption_markers.dart';
 import 'notifications.dart';
 import 'permissions_screen.dart';
 import 'phone_route.dart';
@@ -1151,6 +1152,9 @@ class _ThreadScreenState extends State<ThreadScreen>
       );
     }
 
+    final Map<String, int> interruptedAt = thread == null
+        ? const <String, int>{}
+        : interruptionOffsets(thread);
     return ListView.separated(
       padding: const EdgeInsets.all(16).add(padding),
       itemCount: messages.length + _shoppingDrafts.length,
@@ -1168,7 +1172,11 @@ class _ThreadScreenState extends State<ThreadScreen>
         final ThreadMessage message = messages[index];
         final HandoffSuggestion? handoff = message.handoff;
         if (handoff != null) return _buildHandoff(handoff);
-        return _MessageBubble(message: message, agent: agent);
+        return _MessageBubble(
+          message: message,
+          agent: agent,
+          interruptedAt: interruptedAt[message.id],
+        );
       },
     );
   }
@@ -2295,10 +2303,34 @@ class _ErrorBanner extends StatelessWidget {
 }
 
 class _MessageBubble extends StatelessWidget {
-  const _MessageBubble({required this.message, required this.agent});
+  const _MessageBubble({
+    required this.message,
+    required this.agent,
+    this.interruptedAt,
+  });
 
   final ThreadMessage message;
   final AgentAppearance agent;
+
+  /// Where in an Agent message the Profile stopped listening, if they did.
+  final int? interruptedAt;
+
+  /// The Agent's text, with the Interrupted marker where the Profile stopped.
+  Widget _agentText(BuildContext context, ColorScheme colors) {
+    final TextStyle style = TextStyle(color: colors.onSurface);
+    final int? cut = interruptedAt;
+    if (cut == null) return Text(message.text, style: style);
+    final String before = message.text.substring(0, cut).trimRight();
+    final String after = message.text.substring(cut).trimLeft();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        if (before.isNotEmpty) Text(before, style: style),
+        const _InterruptedMarker(),
+        if (after.isNotEmpty) Text(after, style: style),
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -2322,9 +2354,12 @@ class _MessageBubble extends StatelessWidget {
             ),
           );
 
+    final int? cut = interruptedAt;
     return Semantics(
       container: true,
-      label: '$speaker (${message.status.wireValue}): ${message.text}',
+      label:
+          '$speaker (${message.status.wireValue}): ${message.text}'
+          '${cut == null ? '' : ' (interrupted)'}',
       excludeSemantics: true,
       child: isOwner
           ? Align(
@@ -2383,11 +2418,40 @@ class _MessageBubble extends StatelessWidget {
                     ],
                   ),
                   const SizedBox(height: 6),
-                  Text(message.text, style: TextStyle(color: colors.onSurface)),
+                  _agentText(context, colors),
                   ?statusLine,
                 ],
               ),
             ),
+    );
+  }
+}
+
+/// The small marker after the last sentence the Profile heard.
+class _InterruptedMarker extends StatelessWidget {
+  const _InterruptedMarker();
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        key: const ValueKey<String>('interrupted-marker'),
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(Icons.pause_circle_outline, size: 14, color: colors.outline),
+          const SizedBox(width: 4),
+          Text(
+            'Interrupted',
+            style: TextStyle(
+              color: colors.outline,
+              fontSize: 11,
+              fontStyle: FontStyle.italic,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

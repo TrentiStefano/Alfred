@@ -474,6 +474,37 @@
       }
     },
     {
+      "name": "delta_interrupted_negative_offset",
+      "payload": {
+        "type": "delta",
+        "protocolVersion": 1,
+        "threadId": "main",
+        "seq": 15,
+        "event": {
+          "kind": "interrupted",
+          "interruption": { "requestId": "req-020", "afterSentence": 0, "offset": -1 }
+        }
+      }
+    },
+    {
+      "name": "delta_interrupted_extra_key",
+      "payload": {
+        "type": "delta",
+        "protocolVersion": 1,
+        "threadId": "main",
+        "seq": 15,
+        "event": {
+          "kind": "interrupted",
+          "interruption": {
+            "requestId": "req-020",
+            "afterSentence": 0,
+            "offset": 3,
+            "sentence": "The bread is on the list."
+          }
+        }
+      }
+    },
+    {
       "name": "delta_handoff_empty_brief",
       "payload": {
         "type": "delta",
