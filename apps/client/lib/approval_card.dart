@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:phosphor_icons/phosphor_icons.dart';
 
 import 'agent_appearance.dart';
+import 'alfred_theme.dart';
 import 'ws_protocol.dart';
 
 /// A Thread's waiting Tool call: what will run, with Approve and Reject.
@@ -101,11 +102,14 @@ class ApprovalCard extends StatelessWidget {
     final bool destructive = approval.risk == ApprovalRisk.destructive;
     final String arguments = const JsonEncoder.withIndent('  ')
         .convert(approval.arguments);
+    final OutlinedBorder capsuleShape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(AlfredRadii.capsule),
+    );
     return Card(
       key: ValueKey<String>('approval-${approval.id}'),
       margin: EdgeInsets.zero,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(AlfredRadii.card),
         side: BorderSide(
           color: destructive ? colors.error : colors.outlineVariant,
         ),
@@ -174,7 +178,9 @@ class ApprovalCard extends StatelessWidget {
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
                         color: colors.surfaceContainerHighest,
-                        borderRadius: BorderRadius.circular(8),
+                        borderRadius: BorderRadius.circular(
+                          AlfredRadii.innerBlock,
+                        ),
                       ),
                       child: SelectableText(
                         arguments,
@@ -194,11 +200,13 @@ class ApprovalCard extends StatelessWidget {
               alignment: WrapAlignment.end,
               children: <Widget>[
                 OutlinedButton(
+                  style: OutlinedButton.styleFrom(shape: capsuleShape),
                   onPressed: answering ? null : () => _reject(context),
                   child: const Text('Reject'),
                 ),
                 if (canAllowFromNowOn && !destructive)
                   OutlinedButton(
+                    style: OutlinedButton.styleFrom(shape: capsuleShape),
                     onPressed: answering
                         ? null
                         : () => onAnswer(
@@ -208,6 +216,7 @@ class ApprovalCard extends StatelessWidget {
                     child: const Text('Approve and allow from now on'),
                   ),
                 FilledButton(
+                  style: FilledButton.styleFrom(shape: capsuleShape),
                   onPressed: answering ? null : () => _approve(context),
                   child: const Text('Approve'),
                 ),

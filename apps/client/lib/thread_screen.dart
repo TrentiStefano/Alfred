@@ -797,9 +797,7 @@ class _ThreadScreenState extends State<ThreadScreen>
                           ),
                         if (thread?.kind == ThreadKind.delegated)
                           _DelegatedHeader(mainAgentName: mainAgent.name),
-                        Expanded(
-                          child: _buildMessages(thread, status, agentName),
-                        ),
+                        Expanded(child: _buildMessages(thread, status, agent)),
                         if (thread?.activity case final AgentActivity activity)
                           _buildActivity(activity, thread!, agent, mainAgent),
                         if (_client.approvalErrorMessage != null)
@@ -924,8 +922,9 @@ class _ThreadScreenState extends State<ThreadScreen>
   Widget _buildMessages(
     ThreadSnapshot? thread,
     ThreadConnectionStatus status,
-    String agentName,
+    AgentAppearance agent,
   ) {
+    final String agentName = agent.name;
     final List<ThreadMessage> messages =
         thread?.messages ?? const <ThreadMessage>[];
     if (messages.isEmpty && _shoppingDrafts.isEmpty) {
@@ -939,10 +938,32 @@ class _ThreadScreenState extends State<ThreadScreen>
           'Disconnected — unable to reach daemon.',
         ThreadConnectionStatus.error => 'Unable to load Thread.',
       };
+      final ThemeData theme = Theme.of(context);
       return Center(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
-          child: Text(emptyText, textAlign: TextAlign.center),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              AgentAvatarImage(avatar: agent.avatar, ink: agent.ink, size: 48),
+              const SizedBox(height: 12),
+              Text(
+                agentName,
+                textAlign: TextAlign.center,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                emptyText,
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
         ),
       );
     }
@@ -964,7 +985,7 @@ class _ThreadScreenState extends State<ThreadScreen>
         final ThreadMessage message = messages[index];
         final HandoffSuggestion? handoff = message.handoff;
         if (handoff != null) return _buildHandoff(handoff);
-        return _MessageBubble(message: message, agentName: agentName);
+        return _MessageBubble(message: message, agent: agent);
       },
     );
   }
@@ -1344,6 +1365,11 @@ class _A2uiShoppingSurfaceState extends State<_A2uiShoppingSurface> {
       }
     }
     return Card(
+      margin: EdgeInsets.zero,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AlfredRadii.card),
+        side: BorderSide(color: Theme.of(context).colorScheme.outlineVariant),
+      ),
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: _render('root', components),
@@ -1373,11 +1399,24 @@ class _A2uiShoppingSurfaceState extends State<_A2uiShoppingSurface> {
       return Text(node['text']! as String);
     }
     if (component == 'TextField') {
+      final ColorScheme colors = Theme.of(context).colorScheme;
+      final OutlineInputBorder innerBorder = OutlineInputBorder(
+        borderRadius: BorderRadius.circular(AlfredRadii.innerBlock),
+        borderSide: BorderSide(color: colors.outlineVariant),
+      );
       return TextField(
         controller: _itemsController,
         minLines: 3,
         maxLines: 8,
-        decoration: const InputDecoration(labelText: 'Items (one per line)'),
+        decoration: InputDecoration(
+          labelText: 'Items (one per line)',
+          fillColor: colors.surfaceContainerLow,
+          border: innerBorder,
+          enabledBorder: innerBorder,
+          focusedBorder: innerBorder.copyWith(
+            borderSide: BorderSide(color: colors.primary, width: 2),
+          ),
+        ),
         onChanged: (_) {},
       );
     }
@@ -1399,6 +1438,11 @@ class _A2uiShoppingSurfaceState extends State<_A2uiShoppingSurface> {
           ? rawItemsBinding['@path'] as String?
           : null;
       return OutlinedButton(
+        style: OutlinedButton.styleFrom(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AlfredRadii.capsule),
+          ),
+        ),
         onPressed: () => widget.onAction(
           draftId: widget.draft['id']! as String,
           surfaceId: _surface['surfaceId']! as String,
@@ -1560,69 +1604,99 @@ class _ErrorBanner extends StatelessWidget {
 }
 
 class _MessageBubble extends StatelessWidget {
-  const _MessageBubble({required this.message, required this.agentName});
+  const _MessageBubble({required this.message, required this.agent});
 
   final ThreadMessage message;
-  final String agentName;
+  final AgentAppearance agent;
 
   @override
   Widget build(BuildContext context) {
     final bool isOwner = message.role == ThreadMessageRole.owner;
     final ColorScheme colors = Theme.of(context).colorScheme;
-    final Color background = isOwner
-        ? colors.primaryContainer
-        : colors.surfaceContainerHighest;
-    final Color foreground = isOwner
-        ? colors.onPrimaryContainer
-        : colors.onSurface;
-    final String speaker = isOwner ? 'Owner' : agentName;
+    final String speaker = isOwner ? 'Owner' : agent.name;
+    final Color statusColor = isOwner
+        ? colors.onPrimaryContainer.withValues(alpha: 0.7)
+        : colors.onSurfaceVariant;
+    final Widget? statusLine = message.status == ThreadMessageStatus.complete
+        ? null
+        : Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              message.status.wireValue,
+              style: TextStyle(
+                color: statusColor,
+                fontSize: 11,
+                fontStyle: FontStyle.italic,
+              ),
+            ),
+          );
 
     return Semantics(
       container: true,
       label: '$speaker (${message.status.wireValue}): ${message.text}',
       excludeSemantics: true,
-      child: Align(
-        alignment: isOwner ? Alignment.centerRight : Alignment.centerLeft,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 560),
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: background,
-              borderRadius: BorderRadius.circular(5),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      child: isOwner
+          ? Align(
+              alignment: Alignment.centerRight,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 560),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: colors.primaryContainer,
+                    borderRadius: BorderRadius.circular(AlfredRadii.bubble),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          message.text,
+                          style: TextStyle(color: colors.onPrimaryContainer),
+                        ),
+                        ?statusLine,
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            )
+          : SizedBox(
+              width: double.infinity,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  Text(
-                    speaker,
-                    style: TextStyle(
-                      color: foreground.withValues(alpha: 0.75),
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(message.text, style: TextStyle(color: foreground)),
-                  if (message.status !=
-                      ThreadMessageStatus.complete) ...<Widget>[
-                    const SizedBox(height: 4),
-                    Text(
-                      message.status.wireValue,
-                      style: TextStyle(
-                        color: foreground.withValues(alpha: 0.7),
-                        fontSize: 11,
-                        fontStyle: FontStyle.italic,
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      AgentAvatarImage(
+                        avatar: agent.avatar,
+                        ink: agent.ink,
+                        size: 20,
                       ),
-                    ),
-                  ],
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          agent.name,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.labelMedium
+                              ?.copyWith(
+                                color: colors.onSurfaceVariant,
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(message.text, style: TextStyle(color: colors.onSurface)),
+                  ?statusLine,
                 ],
               ),
             ),
-          ),
-        ),
-      ),
     );
   }
 }
@@ -1655,22 +1729,13 @@ class _QueuedBubble extends StatelessWidget {
             decoration: BoxDecoration(
               color: colors.surfaceContainerLow,
               border: Border.all(color: colors.outlineVariant),
-              borderRadius: BorderRadius.circular(5),
+              borderRadius: BorderRadius.circular(AlfredRadii.bubble),
             ),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  Text(
-                    'Owner',
-                    style: TextStyle(
-                      color: muted.withValues(alpha: 0.75),
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
                   Text(message.text, style: TextStyle(color: muted)),
                   const SizedBox(height: 4),
                   Row(
