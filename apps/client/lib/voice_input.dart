@@ -51,6 +51,7 @@ class VoiceInput extends ChangeNotifier {
     required this._audio,
     required this._channelFactory,
     required this.onDraft,
+    required this._pause,
   });
 
   static VoiceInput? available({
@@ -62,6 +63,7 @@ class VoiceInput extends ChangeNotifier {
     required void Function(String) onDraft,
     VoiceAudio? audio,
     WebSocketChannelFactory? channelFactory,
+    Future<void> Function(Duration)? pause,
   }) {
     final VoiceAudio? device = audio ?? createVoiceAudio();
     return device == null
@@ -75,6 +77,7 @@ class VoiceInput extends ChangeNotifier {
             audio: device,
             onDraft: onDraft,
             channelFactory: channelFactory ?? WebSocketChannel.connect,
+            pause: pause ?? Future<void>.delayed,
           );
   }
 
@@ -87,6 +90,10 @@ class VoiceInput extends ChangeNotifier {
   final VoiceAudio _audio;
   final WebSocketChannelFactory _channelFactory;
 
+  /// Waits for a duration: how long a stand-in caption, which has no audio,
+  /// stays current. Replaceable so tests need no real time.
+  final Future<void> Function(Duration) _pause;
+
   bool enabled = false;
   bool conversationEnabled = false;
   bool handsFree = false;
@@ -97,6 +104,11 @@ class VoiceInput extends ChangeNotifier {
   /// Whether the Profile muted Voice mode: listening stays paused, and the
   /// screen stays open, until [unmute].
   bool muted = false;
+
+  /// Whether an Approval waits in the Thread during Voice mode: listening
+  /// stays paused, as for [mute], until [releaseApproval].
+  bool get approvalHeld => _approvalHeld;
+  bool _approvalHeld = false;
 
   /// The microphone input level from 0 to 1 while listening, else 0.
   final ValueNotifier<double> level = ValueNotifier<double>(0);
@@ -126,6 +138,10 @@ class VoiceInput extends ChangeNotifier {
 
   /// Whether Voice mode is paused by [mute], with the microphone closed.
   bool get paused => _stage == _Stage.paused;
+
+  /// How long a stand-in caption stays current: long enough to read.
+  static Duration standInHold(String text) =>
+      Duration(milliseconds: math.min(4000, 900 + 40 * text.length));
 
   /// Whether a turn was sent and the reply is not yet heard.
   bool get thinking => _stage == _Stage.finalizing || _stage == _Stage.waiting;
@@ -370,7 +386,7 @@ class VoiceInput extends ChangeNotifier {
 
   /// After a reply, listens again unless the Profile muted Voice mode.
   Future<void> _afterReply() async {
-    if (muted) {
+    if (muted || _approvalHeld) {
       _stage = _Stage.paused;
       notifyListeners();
       return;
@@ -389,7 +405,11 @@ class VoiceInput extends ChangeNotifier {
         _stage = _Stage.speaking;
         notifyListeners();
         final Uint8List? audio = clip.audio;
-        if (audio != null) await _audio.play(audio);
+        if (audio != null) {
+          await _audio.play(audio);
+        } else {
+          await _pause(standInHold(clip.sentence.text));
+        }
         if (_run != run) return;
         lastFinishedIndex = clip.sentence.index;
       }
@@ -425,7 +445,7 @@ class VoiceInput extends ChangeNotifier {
     _clips.clear();
     currentSentence = null;
     _audio.interrupt();
-    if (muted) {
+    if (muted || _approvalHeld) {
       _run++;
       _replyAbort?.complete();
       _replyAbort = null;
@@ -449,11 +469,36 @@ class VoiceInput extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Pauses listening while an Approval waits in the Thread, so nothing is
+  /// answered by speech. A reply being fetched or played carries on.
+  void holdForApproval() {
+    if (!handsFree || !active || _approvalHeld) return;
+    _approvalHeld = true;
+    if (microphoneOpen) {
+      _run++;
+      _closeRecording();
+      _stage = _Stage.paused;
+    }
+    notifyListeners();
+  }
+
+  /// Ends [holdForApproval]: listening resumes now, or when the reply that is
+  /// still playing finishes, unless the Profile muted Voice mode.
+  void releaseApproval() {
+    if (!_approvalHeld) return;
+    _approvalHeld = false;
+    if (paused && !muted && _replyAbort == null && !_draining) {
+      unawaited(_openRecording());
+    } else {
+      notifyListeners();
+    }
+  }
+
   /// Resumes listening after [mute].
   void unmute() {
     if (!muted) return;
     muted = false;
-    if (paused) {
+    if (paused && !_approvalHeld) {
       unawaited(_openRecording());
     } else {
       notifyListeners();
@@ -497,6 +542,7 @@ class VoiceInput extends ChangeNotifier {
     _stage = _Stage.idle;
     handsFree = false;
     muted = false;
+    _approvalHeld = false;
     _closeRecording();
     _audio.interrupt();
     _replyAbort?.complete();

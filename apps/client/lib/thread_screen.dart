@@ -899,6 +899,9 @@ class _ThreadScreenState extends State<ThreadScreen>
                       voice: voice,
                       agent: agent,
                       onEnd: voice.cancel,
+                      approvals: _waitingApprovals().isEmpty
+                          ? null
+                          : _approvalCards(_waitingApprovals()),
                       activity: thread?.activity == null
                           ? null
                           : _buildActivity(
@@ -1137,6 +1140,39 @@ class _ThreadScreenState extends State<ThreadScreen>
     );
   }
 
+  List<Approval> _waitingApprovals() =>
+      _client.pendingApprovals.where(_waitsHere).toList();
+
+  /// The Approval cards for [approvals], as the Thread and Voice mode show
+  /// them.
+  Widget _approvalCards(List<Approval> approvals) => Column(
+    children: <Widget>[
+      for (final Approval approval in approvals)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: ApprovalCard(
+            approval: approval,
+            answering: _client.isAnswering(approval.id),
+            canAllowFromNowOn: _canAllowFromNowOn(approval),
+            agent: _agentOf(approval),
+            onAnswer:
+                (
+                  ApprovalDecision decision, {
+                  String? note,
+                  String? password,
+                  bool allowFromNowOn = false,
+                }) => _client.answerApproval(
+                  approval,
+                  decision,
+                  note: note,
+                  password: password,
+                  allowFromNowOn: allowFromNowOn,
+                ),
+          ),
+        ),
+    ],
+  );
+
   /// Waiting Approvals sit above the composer, so the Thread shows what it is
   /// blocked on. Owner messages sent meanwhile queue under them until the
   /// Agent picks them up. The area scrolls when several wait on a small
@@ -1144,9 +1180,7 @@ class _ThreadScreenState extends State<ThreadScreen>
   /// routed here from another Profile's Agent, or made in another Thread,
   /// waits in the inbox only.
   Widget _buildWaiting() {
-    final List<Approval> approvals = _client.pendingApprovals
-        .where(_waitsHere)
-        .toList();
+    final List<Approval> approvals = _waitingApprovals();
     final List<QueuedMessage> queued = _client.queuedMessages;
     if (approvals.isEmpty && queued.isEmpty) return const SizedBox.shrink();
     return ConstrainedBox(
@@ -1157,29 +1191,7 @@ class _ThreadScreenState extends State<ThreadScreen>
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
         child: Column(
           children: <Widget>[
-            for (final Approval approval in approvals)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: ApprovalCard(
-                  approval: approval,
-                  answering: _client.isAnswering(approval.id),
-                  canAllowFromNowOn: _canAllowFromNowOn(approval),
-                  agent: _agentOf(approval),
-                  onAnswer:
-                      (
-                        ApprovalDecision decision, {
-                        String? note,
-                        String? password,
-                        bool allowFromNowOn = false,
-                      }) => _client.answerApproval(
-                        approval,
-                        decision,
-                        note: note,
-                        password: password,
-                        allowFromNowOn: allowFromNowOn,
-                      ),
-                ),
-              ),
+            _approvalCards(approvals),
             for (final QueuedMessage message in queued)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
@@ -1213,13 +1225,29 @@ class _ThreadScreenState extends State<ThreadScreen>
     if (voice == null || !voice.active) return;
     if (_client.status == ThreadConnectionStatus.disconnected ||
         _client.status == ThreadConnectionStatus.reconnecting ||
-        _client.status == ThreadConnectionStatus.connecting ||
-        (_client.pendingApprovals.isNotEmpty && voice.microphoneOpen)) {
+        _client.status == ThreadConnectionStatus.connecting) {
       voice.cancel();
+      return;
+    }
+    _syncVoiceApprovals(voice);
+  }
+
+  /// Voice mode pauses its microphone while an Approval waits here, and the
+  /// Profile answers by tap; Dictation has no screen for it, so it ends.
+  void _syncVoiceApprovals(VoiceInput voice) {
+    final bool waiting = _waitingApprovals().isNotEmpty;
+    if (!voice.handsFree) {
+      if (waiting && voice.microphoneOpen) voice.cancel();
+    } else if (waiting) {
+      voice.holdForApproval();
+    } else {
+      voice.releaseApproval();
     }
   }
 
   void _voiceChanged() {
+    final VoiceInput? voice = _voice;
+    if (voice != null && voice.active) _syncVoiceApprovals(voice);
     if (mounted) setState(() {});
   }
 

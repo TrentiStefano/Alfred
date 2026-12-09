@@ -110,6 +110,7 @@ void main() {
       daemon: Uri.parse('http://127.0.0.1:4040'),
       token: 't',
       audio: audio,
+      pause: (Duration _) async {},
       channelFactory: (Uri _) => socket,
       onFinal: (String _) {},
       onDraft: (String _) {},

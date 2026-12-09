@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'agent_appearance.dart';
+import 'voice_captions.dart';
 import 'voice_input.dart';
 
 /// What Voice mode is doing, as the Voice mode screen shows it.
@@ -20,7 +21,7 @@ enum VoicePhase {
 
 /// The phase [voice] is in.
 VoicePhase voicePhaseOf(VoiceInput voice) {
-  if (voice.paused) return VoicePhase.paused;
+  if (voice.paused || voice.approvalHeld) return VoicePhase.paused;
   if (voice.speaking) return VoicePhase.speaking;
   if (voice.thinking) return VoicePhase.thinking;
   return VoicePhase.listening;
@@ -37,6 +38,7 @@ class VoiceModeScreen extends StatelessWidget {
     required this.onEnd,
     this.activity,
     this.outputLevel,
+    this.approvals,
   });
 
   final VoiceInput voice;
@@ -53,6 +55,10 @@ class VoiceModeScreen extends StatelessWidget {
   /// The level from 0 to 1 of the reply audio being played. Without it the
   /// shape pulses on a steady curve while Speaking.
   final ValueListenable<double>? outputLevel;
+
+  /// The Approval cards waiting in the Thread, answered by tap only. While
+  /// any show, Voice mode is paused and the microphone is closed.
+  final Widget? approvals;
 
   @override
   Widget build(BuildContext context) {
@@ -101,16 +107,7 @@ class VoiceModeScreen extends StatelessWidget {
                             if (phase == VoicePhase.thinking &&
                                 activity != null)
                               activity!,
-                            if (phase == VoicePhase.listening &&
-                                voice.preview.isNotEmpty)
-                              Padding(
-                                padding: const EdgeInsets.only(top: 16),
-                                child: Text(
-                                  voice.preview,
-                                  textAlign: TextAlign.center,
-                                  style: theme.textTheme.bodyLarge,
-                                ),
-                              ),
+                            VoiceCaptions(voice: voice),
                             if (error != null)
                               Padding(
                                 padding: const EdgeInsets.only(top: 16),
@@ -127,8 +124,19 @@ class VoiceModeScreen extends StatelessWidget {
                       ),
                     ),
                   ),
+                  if (approvals != null)
+                    ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxWidth: 640,
+                        maxHeight: MediaQuery.sizeOf(context).height * 0.5,
+                      ),
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        child: approvals,
+                      ),
+                    ),
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(32, 0, 32, 32),
+                    padding: const EdgeInsets.fromLTRB(32, 16, 32, 32),
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: <Widget>[

@@ -4932,6 +4932,115 @@ void main() {
       );
     }
 
+    for (final Size size in const <Size>[Size(390, 844), Size(1280, 800)]) {
+      testWidgets(
+        'an Approval during Voice mode pauses the microphone, shows its card in the screen, answers by tap and resumes at ${size.width.toInt()}x${size.height.toInt()}',
+        (WidgetTester tester) async {
+          _setViewport(tester, size);
+          final _FakeWebSocketChannel thread = _FakeWebSocketChannel();
+          final List<_FakeWebSocketChannel> voices = <_FakeWebSocketChannel>[];
+          await tester.pumpWidget(
+            MaterialApp(
+              home: ThreadScreen(
+                daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+                sessionToken: 'test-token',
+                voiceAudio: _FakeVoiceAudio(),
+                httpClient: MockClient(
+                  (http.Request request) async => switch (request.url.path) {
+                    '/voice/status' => http.Response(
+                      '{"dictation":true,"conversation":true}',
+                      200,
+                    ),
+                    '/health' => http.Response(
+                      '{"ok":true,"service":"alfred-daemon","protocolVersion":1}',
+                      200,
+                    ),
+                    _ => http.Response('{}', 404),
+                  },
+                ),
+                webSocketChannelFactory: (Uri uri) {
+                  if (uri.path != '/voice') return thread;
+                  final _FakeWebSocketChannel voice = _FakeWebSocketChannel(
+                    receiveRaw: (Object? _) {},
+                  );
+                  voices.add(voice);
+                  return voice;
+                },
+              ),
+            ),
+          );
+          await tester.pump();
+          thread.sendFromServer(
+            const DaemonSnapshotMessage(
+              protocolVersion: 1,
+              seq: 0,
+              thread: ThreadSnapshot(
+                id: kDefaultMainThreadId,
+                agentName: kDefaultMainAgentName,
+                status: ThreadStatus.idle,
+                messages: <ThreadMessage>[],
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          await tester.tap(find.byTooltip('Start voice mode'));
+          await tester.pump();
+          voices.last.sendRaw(<String, Object?>{'type': 'ready'});
+          await tester.pump();
+          expect(find.text('Listening'), findsOneWidget);
+
+          thread.sendFromServer(
+            const DaemonDeltaMessage(
+              protocolVersion: 1,
+              threadId: kDefaultMainThreadId,
+              seq: 1,
+              event: DeltaApprovalEvent(approval: _pendingNote),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(find.byType(VoiceModeScreen), findsOneWidget);
+          expect(find.text('Paused'), findsOneWidget);
+          final Finder card = find.descendant(
+            of: find.byType(VoiceModeScreen),
+            matching: find.byType(ApprovalCard),
+          );
+          expect(card, findsOneWidget);
+          final Rect screen = tester.getRect(find.byType(VoiceModeScreen));
+          expect(screen.contains(tester.getRect(card).bottomRight), isTrue);
+          expect(voices, hasLength(1), reason: 'the microphone stays closed');
+
+          await tester.tap(
+            find.descendant(
+              of: card,
+              matching: find.widgetWithText(FilledButton, 'Approve'),
+            ),
+          );
+          await tester.pump();
+          expect(await thread.nextClientMessage(), isA<ClientHelloMessage>());
+          expect(
+            await thread.nextClientMessage(),
+            isA<ClientApprovalDecisionMessage>(),
+          );
+          thread.sendFromServer(
+            DaemonDeltaMessage(
+              protocolVersion: 1,
+              threadId: kDefaultMainThreadId,
+              seq: 2,
+              event: DeltaApprovalEvent(
+                approval: _answered(ApprovalStatus.approved),
+              ),
+            ),
+          );
+          await tester.pump();
+          expect(find.byType(ApprovalCard), findsNothing);
+          expect(voices, hasLength(2), reason: 'listening resumes');
+          voices.last.sendRaw(<String, Object?>{'type': 'ready'});
+          await tester.pump();
+          expect(find.text('Listening'), findsOneWidget);
+        },
+      );
+    }
+
     testWidgets(
       'places speech language, Dictation, and Voice mode triggers in the island bottom-left row when voice is enabled',
       (WidgetTester tester) async {
