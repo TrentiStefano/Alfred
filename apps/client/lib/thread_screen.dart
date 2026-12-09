@@ -44,6 +44,7 @@ class ThreadScreen extends StatefulWidget {
     this.dictationStorage,
     this.voiceAudio,
     this.permissionsRequests,
+    this.desktopUpdateSettings,
   });
 
   final Uri daemonBaseUri;
@@ -72,6 +73,7 @@ class ThreadScreen extends StatefulWidget {
   /// Notifies when something outside the Thread, such as the Owner's Shopping
   /// List settings, asks to open the Permissions page.
   final Listenable? permissionsRequests;
+  final Widget? desktopUpdateSettings;
 
   @override
   State<ThreadScreen> createState() => _ThreadScreenState();
@@ -369,6 +371,7 @@ class _ThreadScreenState extends State<ThreadScreen>
             httpClient: widget.httpClient,
             toggleTheme: widget.toggleTheme,
             notifications: _notifications,
+            desktopUpdates: widget.desktopUpdateSettings,
             dictationSettings: _voice == null
                 ? null
                 : DictationSettingsTile(settings: _dictation),
@@ -634,6 +637,7 @@ class _ThreadScreenState extends State<ThreadScreen>
                     : DictationSettingsTile(settings: _dictation),
                 httpClient: widget.httpClient,
                 title: 'Settings',
+                desktopUpdates: widget.desktopUpdateSettings,
                 toggleTheme: widget.toggleTheme,
                 onPermissions: _profiles == null
                     ? null

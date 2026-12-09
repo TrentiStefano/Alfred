@@ -24,6 +24,7 @@ class HealthCheckScreen extends StatefulWidget {
     this.installState,
     this.notifications,
     this.dictationSettings,
+    this.desktopUpdates,
     this.onPermissions,
   });
 
@@ -32,6 +33,9 @@ class HealthCheckScreen extends StatefulWidget {
   final String title;
   final VoidCallback? toggleTheme;
   final Widget? dictationSettings;
+
+  /// Desktop release discovery and explicit installer handoff, when enabled.
+  final Widget? desktopUpdates;
 
   /// How the client runs. Detected from the platform when omitted.
   final WebInstallState? installState;
@@ -150,6 +154,11 @@ class _HealthCheckScreenState extends State<HealthCheckScreen> {
                     case final Widget settings) ...<Widget>[
                   const SizedBox(height: 32),
                   settings,
+                ],
+                if (widget.desktopUpdates
+                    case final Widget updates) ...<Widget>[
+                  const SizedBox(height: 32),
+                  updates,
                 ],
                 if (widget.onPermissions != null) ...<Widget>[
                   const SizedBox(height: 32),
