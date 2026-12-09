@@ -7,7 +7,7 @@ import type {
   ApprovalStatus,
   ProtocolErrorCode,
 } from "@alfred/protocol";
-import { MAIN_AGENT_ID, OWNER_ID } from "./agent-config.ts";
+import { MAIN_AGENT_ID, OWNER_ID, type AgentOrigin } from "./agent-config.ts";
 import { SHOPPING_BATCH_TOOL } from "./tool-catalog.ts";
 import { delegatedFromOf } from "./delegation.ts";
 import {
@@ -74,18 +74,13 @@ export function approvalDigest(shown: ShownCall): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
-export interface ParkedCall extends ShownCall {
+export interface ParkedCall extends ShownCall, AgentOrigin {
   callKey: string;
   taskId: number;
   /** The Profile whose Agent made the call. */
   profileId: string;
   /** The Profile that answers: the caller, or the Owner when an Owner rule applies. */
   deciderId: string;
-  /** The Agent that made the call, whose Harness holds the parked task. */
-  agentId: string;
-  /** The name in the Agent's definition; Approvals name the Agent as the Profile saved it, if it did. */
-  agentName: string;
-  threadId: string;
 }
 
 /** An Approval a Profile just answered, and the parked task to wake. */
@@ -194,15 +189,12 @@ function statusFor(decision: ApprovalDecision): "approved" | "rejected" {
   return decision === "approve" ? "approved" : "rejected";
 }
 
-export interface ShoppingBatchApproval {
+export interface ShoppingBatchApproval extends AgentOrigin {
   profileId: string;
   deciderId: string;
   /** The batch Tool's effective Risk level for the calling Profile, from the shared rules. */
   risk: ApprovalRisk;
   operationId: string;
-  agentId: string;
-  agentName: string;
-  threadId: string;
   listName: string;
   items: string[];
   /**
@@ -325,17 +317,15 @@ export function createApprovalStore(
     db.prepare(`${SELECT} WHERE a.call_key = ?`).get(callKey) as unknown as Row | undefined;
 
   function insert(
-    record: ShownCall & {
-      callKey: string;
-      taskId: number;
-      profileId: string;
-      deciderId: string;
-      agentId: string;
-      agentName: string;
-      threadId: string;
-      source: ApprovalSource;
-      sourceRef: string | null;
-    },
+    record: ShownCall &
+      AgentOrigin & {
+        callKey: string;
+        taskId: number;
+        profileId: string;
+        deciderId: string;
+        source: ApprovalSource;
+        sourceRef: string | null;
+      },
   ): { approval: Approval; created: boolean } {
     const created = now();
     const inserted = db

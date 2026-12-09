@@ -293,7 +293,7 @@ describe("Delegation to a Subagent", () => {
     await daemon.ask("Is tea on the Shopping List?", "req-1");
 
     const tool = offered.main?.find((candidate) => candidate.name === "delegate");
-    expect(tool?.description).toContain("shopping: Shopping. Keeps the Profile's Shopping Lists.");
+    expect(tool?.description).toContain("shopping (Shopping): Keeps the Profile's Shopping Lists.");
     expect(tool?.description).not.toContain("diary");
     expect(JSON.stringify(tool?.parameters)).not.toContain("diary");
     expect(offered.shopping?.map((candidate) => candidate.name)).not.toContain("delegate");

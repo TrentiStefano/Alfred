@@ -19,16 +19,9 @@ import {
   type ShoppingListItem,
 } from "@alfred/protocol";
 import type { AgentRuntime } from "./agent-runtime.ts";
-import { MAIN_AGENT_ID, OWNER_ID } from "./agent-config.ts";
+import { MAIN_AGENT_ID, OWNER_ID, type AgentOrigin } from "./agent-config.ts";
+export type { AgentOrigin };
 import { SHOPPING_BATCH_TOOL } from "./tool-catalog.ts";
-
-/** Which Agent of a Profile acted, in which Thread: what its Approvals name. */
-export interface AgentOrigin {
-  agentId: string;
-  /** The name in the Agent's definition; the Profile's saved appearance overrides it. */
-  agentName: string;
-  threadId: string;
-}
 
 /** The Main Agent in its Thread, for work from before Subagents. */
 const MAIN_AGENT_ORIGIN: AgentOrigin = {
@@ -704,9 +697,7 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
               callKey: shoppingBatchCallKey(id),
               profileId,
               tool: SHOPPING_BATCH_TOOL.name,
-              agentId: origin.agentId,
-              agentName: origin.agentName,
-              threadId: origin.threadId,
+              ...origin,
               grantChangeId: route.standing,
             });
           }
@@ -719,9 +710,7 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
                 deciderId: ask.deciderId,
                 risk: ask.risk,
                 operationId: id,
-                agentId: origin.agentId,
-                agentName: origin.agentName,
-                threadId: origin.threadId,
+                ...origin,
                 listName: this.shoppingListName(listId) ?? "Shopping List",
                 items,
                 ...(parkedTaskId !== undefined ? { taskId: parkedTaskId } : {}),

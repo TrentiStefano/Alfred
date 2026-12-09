@@ -1,6 +1,6 @@
 import type { LiveState } from "@earendil-works/pi-durable";
 import type { AgentActivity } from "@alfred/protocol";
-import { DELEGATE_TOOL_NAME } from "./delegation.ts";
+import { DELEGATE_TOOL_NAME, delegateCallDetails } from "./delegation.ts";
 import { HANDOFF_TOOL_NAME } from "./handoff-tool.ts";
 import {
   DELETE_NOTE_TOOL,
@@ -34,14 +34,6 @@ export function askingLabel(subagentName: string): string {
   return `Asking ${subagentName}…`;
 }
 
-function delegationOf(details: unknown): { agentId: string; threadId: string } | undefined {
-  if (typeof details !== "object" || details === null) return undefined;
-  const { agentId, threadId } = details as Record<string, unknown>;
-  return typeof agentId === "string" && typeof threadId === "string"
-    ? { agentId, threadId }
-    : undefined;
-}
-
 /**
  * What `agentId` is doing in a conversation, from its live state: nothing while no run is busy,
  * the first unfinished Tool call of the round, or else thinking. A parked `delegate` call names
@@ -56,7 +48,7 @@ export function agentActivity(
   const slot = live.tools?.find((candidate) => candidate.status !== "done");
   if (slot === undefined) return { agentId, label: THINKING_LABEL };
   if (slot.name === DELEGATE_TOOL_NAME) {
-    const delegation = delegationOf(slot.details);
+    const delegation = delegateCallDetails(slot.details);
     if (delegation === undefined) return { agentId, label: WORKING_LABEL };
     return {
       agentId,

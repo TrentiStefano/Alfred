@@ -1,12 +1,11 @@
 import { defineExtension, type ToolRegistration } from "@earendil-works/pi-durable";
 import { obj, str, type Schema } from "@earendil-works/pi-schema";
 import type { RiskLevel } from "@alfred/plugin-sdk";
-import type { AgentEnvironment } from "./environment.ts";
+import { SEARXNG_MCP_TOOL, type AgentEnvironment } from "./environment.ts";
 import { sanitizeErrorMessage } from "./sanitize-error.ts";
 import { SEARXNG_SEARCH_TOOL } from "./tool-catalog.ts";
 
 const SEARCH_TOOL_NAME = SEARXNG_SEARCH_TOOL.name;
-const MCP_TOOL_NAME = "searxng_web_search";
 
 export interface SearxngConnector {
   extension: ReturnType<typeof defineExtension>;
@@ -23,7 +22,7 @@ export function createSearxngConnector(environment: AgentEnvironment): SearxngCo
     try {
       result = await environment.callTool({
         connector: "SearXNG",
-        tool: MCP_TOOL_NAME,
+        tool: SEARXNG_MCP_TOOL,
         args: { query },
       });
     } catch (error) {

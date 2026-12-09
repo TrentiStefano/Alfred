@@ -11,7 +11,7 @@ import type {
   ToolRules,
 } from "@alfred/protocol";
 import { TOOL_CATALOG, catalogTool, isGoverned, isInstalled } from "./tool-catalog.ts";
-import { OWNER_ID } from "./agent-config.ts";
+import { OWNER_ID, type AgentOrigin } from "./agent-config.ts";
 
 /**
  * What a Tool call needs before it runs, decided when the call reaches its gate: nothing, or an
@@ -27,14 +27,10 @@ export type StoredToolRules = Omit<ToolRules, "agents">;
 /**
  * A Tool call a Standing Approval let run, recorded against the history entry that granted it.
  */
-export interface StandingCallRecord {
+export interface StandingCallRecord extends AgentOrigin {
   callKey: string;
   profileId: string;
   tool: string;
-  agentId: string;
-  /** The name in the Agent's definition; the name the Profile saved for it overrides it. */
-  agentName: string;
-  threadId: string;
   /** The history entry that granted the Standing Approval. */
   grantChangeId: number;
 }

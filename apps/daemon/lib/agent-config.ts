@@ -28,6 +28,26 @@ export interface AgentDefinition {
   shareWithMainAgent: ShareWithMainAgent;
 }
 
+/** One Subagent as its Main Agent's Tools list it: id, name, and what it does. */
+export interface SubagentSummary {
+  id: string;
+  name: string;
+  description: string;
+}
+
+/** Bullet list of Subagents for a Main Agent Tool's prompt. */
+export function formatSubagentList(subagents: readonly SubagentSummary[]): string {
+  return subagents.map((agent) => `- ${agent.id} (${agent.name}): ${agent.description}`).join("\n");
+}
+
+/** Which Agent of a Profile acted, in which Thread: what its Approvals name. */
+export interface AgentOrigin {
+  agentId: string;
+  /** The name in the Agent's definition; the Profile's saved appearance overrides it. */
+  agentName: string;
+  threadId: string;
+}
+
 /** One Agent of a Profile, with the Thread it keeps with the Profile. */
 export interface ProfileAgent {
   /** `main`, or the Subagent's definition file name without `.md`. */
@@ -37,7 +57,7 @@ export interface ProfileAgent {
   threadId: string;
   definition: AgentDefinition;
   /** A Main Agent's Profile's Subagents, which it may suggest a Handoff to. */
-  subagents?: readonly { id: string; name: string; description: string }[];
+  subagents?: readonly SubagentSummary[];
 }
 
 /** The Agent id of every Profile's Main Agent. */

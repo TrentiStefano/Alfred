@@ -1,6 +1,7 @@
 import { ToolTask, defineExtension, defineSignal, hook } from "@earendil-works/pi-durable";
 import { obj } from "@earendil-works/pi-schema";
 import type { RiskLevel } from "@alfred/plugin-sdk";
+import type { AgentOrigin } from "./agent-config.ts";
 import { approvalDigest, callKeyOf, type ApprovalStore, type ShownCall } from "./approvals.ts";
 
 /**
@@ -23,12 +24,9 @@ export interface ApprovalGateOptions {
   store: ApprovalStore;
   profileId: string;
   /** The Agent whose Harness runs the gate; its calls' Approvals name it. */
-  agentId: string;
-  /** The Agent's own Thread: where its calls are made unless `threadOf` names another. */
-  threadId: string;
+  origin: AgentOrigin;
   /** The Thread a conversation of the Harness serves, such as a Subagent's delegated Thread. */
   threadOf?: (conversationId: string) => string | undefined;
-  agentName: string;
   tools: ReadonlyMap<string, GatedTool>;
 }
 
@@ -73,9 +71,12 @@ export function createApprovalGate(options: ApprovalGateOptions) {
         beforeTool: (call, api) => {
           const tool = options.tools.get(call.name);
           if (tool === undefined) return undefined;
-          const callKey = callKeyOf(options.profileId, api.taskId, call.id, options.agentId);
+          const { agentId } = options.origin;
+          const callKey = callKeyOf(options.profileId, api.taskId, call.id, agentId);
           const args = call.arguments as Arguments;
-          const threadId = options.threadOf?.(String(api.conversationId)) ?? options.threadId;
+          const threadId =
+            options.threadOf?.(String(api.conversationId)) ?? options.origin.threadId;
+          const origin: AgentOrigin = { ...options.origin, threadId };
           let approval = options.store.forCall(callKey);
           if (approval === undefined) {
             const route = options.store.route(options.profileId, call.name, tool.risk);
@@ -85,9 +86,7 @@ export function createApprovalGate(options: ApprovalGateOptions) {
                   callKey,
                   profileId: options.profileId,
                   tool: call.name,
-                  agentId: options.agentId,
-                  agentName: options.agentName,
-                  threadId,
+                  ...origin,
                   grantChangeId: route.standing,
                 });
               }
@@ -98,9 +97,7 @@ export function createApprovalGate(options: ApprovalGateOptions) {
               taskId: Number(api.taskId),
               profileId: options.profileId,
               deciderId: route.deciderId,
-              agentId: options.agentId,
-              agentName: options.agentName,
-              threadId,
+              ...origin,
               tool: call.name,
               toolLabel: tool.label,
               risk: route.risk,

@@ -71,12 +71,15 @@ interface McpServerLaunch {
   expectedTool: string;
 }
 
+/** The SearXNG MCP server's Tool name, shared by its Connector and Environment check. */
+export const SEARXNG_MCP_TOOL = "searxng_web_search";
+
 const MCP_SERVERS: Record<AgentConnector, McpServerLaunch> = {
   SearXNG: {
     argv: ["/usr/local/bin/node", "/opt/alfred/node_modules/mcp-searxng/dist/cli.js"],
     cwd: "/opt/alfred",
     env: { SEARXNG_URL: "http://127.0.0.1:8080" },
-    expectedTool: "searxng_web_search",
+    expectedTool: SEARXNG_MCP_TOOL,
   },
 };
 

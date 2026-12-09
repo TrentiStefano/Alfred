@@ -36,7 +36,12 @@ import {
   type ThreadSnapshot,
   type ThreadStatus,
 } from "@alfred/protocol";
-import { MAIN_AGENT_ID, loadMainAgentDefinition, type ProfileAgent } from "./agent-config.ts";
+import {
+  MAIN_AGENT_ID,
+  loadMainAgentDefinition,
+  type AgentOrigin,
+  type ProfileAgent,
+} from "./agent-config.ts";
 import { createLocalAgentProvider, type LocalAgentModel } from "./local-agent-model.ts";
 import {
   AgentRuntimeError,
@@ -68,9 +73,9 @@ import {
   DELEGATE_TOOL_NAME,
   DelegationSettled,
   createDelegateTool,
+  delegateCallDetails,
   delegateRequestId,
   delegatedThreadId,
-  type DelegateCallDetails,
   type DelegatedAnswer,
   type DelegatedToolResult,
   type Delegation,
@@ -82,15 +87,6 @@ import { agentActivity } from "./activity.ts";
 const ENTRY_SCAN_PAGE_SIZE = 256;
 const WATCH_WINDOW_MIN = 200;
 const WATCH_WINDOW_MAX = 400;
-
-/** What a parked `delegate` call published, when it is one. */
-function parkedDelegation(details: unknown): DelegateCallDetails | undefined {
-  if (typeof details !== "object" || details === null) return undefined;
-  const { agentId, threadId } = details as Partial<Record<keyof DelegateCallDetails, unknown>>;
-  return typeof agentId === "string" && typeof threadId === "string"
-    ? { agentId, threadId }
-    : undefined;
-}
 
 /** A Subagent's delegated Threads: each Thread id with the conversation that holds it. */
 const DelegatedThreads = defineDoc<{ threads: Record<string, number> }>({
@@ -341,7 +337,7 @@ export async function createPiDurableAgentRuntime(
         : {}),
       ...(options.agentsDir !== undefined ? { agentsDir: options.agentsDir } : {}),
     });
-  const origin = { agentId, agentName: agentDef.name, threadId: mainThreadId };
+  const origin: AgentOrigin = { agentId, agentName: agentDef.name, threadId: mainThreadId };
 
   if (options.sqlitePath !== ":memory:") {
     mkdirSync(dirname(options.sqlitePath), { recursive: true });
@@ -417,10 +413,8 @@ export async function createPiDurableAgentRuntime(
       createApprovalGate({
         store,
         profileId,
-        agentId,
-        threadId: mainThreadId,
+        origin,
         threadOf,
-        agentName: agentDef.name,
         tools: GATED_TOOLS,
       }),
     );
@@ -936,7 +930,7 @@ export async function createPiDurableAgentRuntime(
   if (delegation !== undefined) {
     const live = await harness.snapshot(LiveDoc, conversation.id, BACKGROUND_CONTEXT);
     for (const slot of live?.tools ?? []) {
-      const details = parkedDelegation(slot.details);
+      const details = delegateCallDetails(slot.details);
       if (
         slot.name !== DELEGATE_TOOL_NAME ||
         slot.status !== "sleeping" ||

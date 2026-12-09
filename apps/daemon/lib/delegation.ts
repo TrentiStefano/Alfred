@@ -7,7 +7,11 @@ import {
 } from "@earendil-works/pi-durable";
 import { bool, obj, oneOf, str, type Schema } from "@earendil-works/pi-schema";
 import type { RiskLevel } from "@alfred/plugin-sdk";
-import type { ShareWithMainAgent } from "./agent-config.ts";
+import {
+  formatSubagentList,
+  type ShareWithMainAgent,
+  type SubagentSummary,
+} from "./agent-config.ts";
 
 /** The id of a Subagent's read-only Thread for the questions one Main Agent Thread delegated to it. */
 export function delegatedThreadId(agentId: string, fromThreadId: string): string {
@@ -23,10 +27,7 @@ export function delegatedFromOf(agentId: string, threadId: string): string | und
 }
 
 /** A Subagent the Main Agent may delegate to: one whose `shareWithMainAgent` is not `never`. */
-export interface DelegateTarget {
-  id: string;
-  name: string;
-  description: string;
+export interface DelegateTarget extends SubagentSummary {
   share: Exclude<ShareWithMainAgent, "never">;
 }
 
@@ -73,6 +74,15 @@ export function delegateRequestId(taskId: unknown, callId: string): string {
 export interface DelegateCallDetails {
   agentId: string;
   threadId: string;
+}
+
+/** The Subagent and delegated Thread a parked `delegate` call recorded in its details, when valid. */
+export function delegateCallDetails(details: unknown): DelegateCallDetails | undefined {
+  if (typeof details !== "object" || details === null) return undefined;
+  const { agentId, threadId } = details as Partial<Record<keyof DelegateCallDetails, unknown>>;
+  return typeof agentId === "string" && typeof threadId === "string"
+    ? { agentId, threadId }
+    : undefined;
 }
 
 /** One Tool result in a Subagent's answer. */
@@ -139,13 +149,10 @@ export function delegationOutcome(
 }
 
 function describe(subagents: readonly DelegateTarget[]): string {
-  const list = subagents
-    .map((agent) => `- ${agent.id}: ${agent.name}. ${agent.description}`)
-    .join("\n");
   return [
     "Ask one of the Profile's Subagents a question and wait for its answer, then use it in your reply.",
     "Each Subagent keeps the context of the earlier questions from this Thread, so a follow-up may refer to them.",
-    `Subagents:\n${list}`,
+    `Subagents:\n${formatSubagentList(subagents)}`,
   ].join("\n");
 }
 
