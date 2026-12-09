@@ -632,6 +632,58 @@
           "expiresAt": "2026-12-13T12:00:00.000Z"
         }
       }
+    },
+    "snapshotWithActivity": {
+      "type": "snapshot",
+      "protocolVersion": 1,
+      "seq": 3,
+      "thread": {
+        "id": "main",
+        "agentName": "Alfred",
+        "agentId": "main",
+        "kind": "main",
+        "status": "streaming",
+        "messages": [
+          {
+            "id": "entry-1",
+            "role": "owner",
+            "text": "What is the weather like?",
+            "status": "complete",
+            "requestId": "req-020",
+            "createdAt": "2026-12-06T12:00:00.000Z"
+          }
+        ],
+        "activity": {
+          "agentId": "main",
+          "label": "Searching the web…"
+        }
+      }
+    },
+    "deltaActivityDelegation": {
+      "type": "delta",
+      "protocolVersion": 1,
+      "threadId": "main",
+      "seq": 5,
+      "event": {
+        "kind": "activity",
+        "activity": {
+          "agentId": "main",
+          "label": "Asking Shopping…",
+          "delegation": {
+            "agentId": "shopping",
+            "threadId": "delegated:shopping:main"
+          }
+        }
+      }
+    },
+    "deltaActivityCleared": {
+      "type": "delta",
+      "protocolVersion": 1,
+      "threadId": "main",
+      "seq": 6,
+      "event": {
+        "kind": "activity"
+      }
     }
   }
 }

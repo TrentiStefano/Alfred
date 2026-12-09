@@ -29,6 +29,7 @@ import {
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import {
   DEFAULT_MAIN_THREAD_ID,
+  type AgentActivity,
   type DeltaEvent,
   type QueuedMessage,
   type ThreadMessage,
@@ -76,6 +77,7 @@ import {
   type DelegationOutcome,
 } from "./delegation.ts";
 import { createHandoffTool } from "./handoff-tool.ts";
+import { agentActivity } from "./activity.ts";
 
 const ENTRY_SCAN_PAGE_SIZE = 256;
 const WATCH_WINDOW_MIN = 200;
@@ -461,6 +463,15 @@ export async function createPiDurableAgentRuntime(
     stop(): Promise<void>;
   }
 
+  /** What this Agent is doing in a conversation, naming its Subagents as its definitions do. */
+  function activityOf(live: LiveState | undefined): AgentActivity | undefined {
+    return agentActivity(
+      agentId,
+      live,
+      (id) => delegation?.subagents.find((subagent) => subagent.id === id)?.name,
+    );
+  }
+
   /** Every view's change, for `waitForIdle`. */
   const changeListeners = new Set<() => void>();
 
@@ -487,6 +498,7 @@ export async function createPiDurableAgentRuntime(
     let lastCreatedAt: string | undefined;
     let activeGeneration: ActiveGenerationState | undefined;
     let lastEmittedFailureTaskId: string | undefined;
+    let cachedActivity = activityOf(cachedLive);
 
     // Seed state from persisted transcript before starting the live watcher.
     for (const entry of cachedEntries) {
@@ -729,6 +741,13 @@ export async function createPiDurableAgentRuntime(
         cachedQueued = queued;
         emitDelta({ kind: "queued", messages: queued });
       }
+
+      // Last, so the status line clears only after the turn's final deltas.
+      const activity = activityOf(live);
+      if (JSON.stringify(activity) !== JSON.stringify(cachedActivity)) {
+        cachedActivity = activity;
+        emitDelta({ kind: "activity", ...(activity !== undefined ? { activity } : {}) });
+      }
     }
 
     watch.start((call) => {
@@ -755,6 +774,7 @@ export async function createPiDurableAgentRuntime(
             }
           : {}),
         ...(cachedQueued.length > 0 ? { queued: cachedQueued } : {}),
+        ...(cachedActivity !== undefined ? { activity: cachedActivity } : {}),
       };
     }
 

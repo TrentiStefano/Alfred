@@ -87,10 +87,12 @@ export {
 } from "./lib/health.ts";
 export {
   AckMessageSchema,
+  AgentActivitySchema,
   ClientMessageSchema,
   DEFAULT_MAIN_AGENT_NAME,
   DEFAULT_MAIN_THREAD_ID,
   DaemonMessageSchema,
+  DeltaActivityEventSchema,
   DeltaEventSchema,
   DeltaHandoffEventSchema,
   DeltaMessageSchema,
@@ -126,8 +128,10 @@ export {
   parseClientMessage,
   parseDaemonMessage,
   type AckMessage,
+  type AgentActivity,
   type ClientMessage,
   type DaemonMessage,
+  type DeltaActivityEvent,
   type DeltaEvent,
   type DeltaHandoffEvent,
   type DeltaMessage,

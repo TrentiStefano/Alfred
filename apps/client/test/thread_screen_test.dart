@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:alfred_client/activity_status_line.dart';
 import 'package:alfred_client/agent_appearance.dart';
 import 'package:alfred_client/app.dart';
 import 'package:alfred_client/desktop_title_bar.dart';
@@ -3503,6 +3504,151 @@ void main() {
       await openDelegatedThread(tester, channels);
       expect(find.text('Delegated from Alfred'), findsOneWidget);
       expect(find.byType(TextField), findsNothing);
+    });
+
+    /// Sends the Main Agent Thread's activity, or clears it with null.
+    void sendActivity(
+      _FakeWebSocketChannel channel,
+      int seq,
+      AgentActivity? activity,
+    ) {
+      channel.sendFromServer(
+        DaemonDeltaMessage(
+          protocolVersion: 1,
+          threadId: kDefaultMainThreadId,
+          seq: seq,
+          event: DeltaActivityEvent(activity: activity),
+        ),
+      );
+    }
+
+    /// The status line's label text, as drawn.
+    Text statusText(WidgetTester tester, String label) => tester.widget<Text>(
+      find.descendant(
+        of: find.byType(ActivityStatusLine),
+        matching: find.text(label),
+      ),
+    );
+
+    Finder shimmer() => find.descendant(
+      of: find.byType(ActivityStatusLine),
+      matching: find.byType(ShaderMask),
+    );
+
+    for (final (String layout, Size size) in <(String, Size)>[
+      ('desktop', const Size(1280, 800)),
+      ('iPhone', const Size(390, 844)),
+    ]) {
+      testWidgets(
+        'on $layout the status line shimmers with what the Main Agent does '
+        'and disappears when the turn ends',
+        (WidgetTester tester) async {
+          _setViewport(tester, size);
+          final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
+            tester,
+          );
+          expect(find.byType(ActivityStatusLine), findsNothing);
+
+          sendActivity(
+            channels.last,
+            1,
+            const AgentActivity(agentId: 'main', label: 'Thinking…'),
+          );
+          await tester.pump();
+          expect(find.text('Thinking…'), findsOneWidget);
+          expect(shimmer(), findsOneWidget);
+          final BuildContext context = tester.element(
+            find.byType(ActivityStatusLine),
+          );
+          expect(
+            statusText(tester, 'Thinking…').style?.color,
+            Theme.of(context).colorScheme.onSurface,
+          );
+          // It keeps sweeping while the Agent works.
+          await tester.pump(const Duration(seconds: 1));
+          expect(tester.hasRunningAnimations, isTrue);
+
+          sendActivity(
+            channels.last,
+            2,
+            const AgentActivity(agentId: 'main', label: 'Searching the web…'),
+          );
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(find.text('Thinking…'), findsNothing);
+          expect(find.text('Searching the web…'), findsOneWidget);
+
+          sendActivity(channels.last, 3, null);
+          await tester.pump();
+          expect(find.byType(ActivityStatusLine), findsNothing);
+          await tester.pumpAndSettle();
+        },
+      );
+
+      testWidgets(
+        'on $layout a Delegation shows the Subagent in its ink and icon, '
+        'tapping through to its delegated Thread',
+        (WidgetTester tester) async {
+          _setViewport(tester, size);
+          final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
+            tester,
+          );
+
+          sendActivity(
+            channels.last,
+            1,
+            const AgentActivity(
+              agentId: 'main',
+              label: 'Asking Shopping…',
+              delegation: ActivityDelegation(
+                agentId: 'shopping',
+                threadId: 'delegated:shopping:main',
+              ),
+            ),
+          );
+          await tester.pump();
+          expect(shimmer(), findsOneWidget);
+          expect(
+            statusText(tester, 'Asking Shopping…').style?.color,
+            AgentInk.blue.color,
+          );
+          final AgentAvatarImage icon = tester.widget<AgentAvatarImage>(
+            find.descendant(
+              of: find.byType(ActivityStatusLine),
+              matching: find.byType(AgentAvatarImage),
+            ),
+          );
+          expect(icon.avatar, AgentAvatar.pairLeft);
+          expect(icon.ink, AgentInk.blue);
+
+          await tester.tap(find.text('Asking Shopping…'));
+          await openDelegatedThread(tester, channels);
+          expect(find.text('Delegated from Alfred'), findsOneWidget);
+          expect(find.byType(ActivityStatusLine), findsNothing);
+        },
+      );
+    }
+
+    testWidgets('under reduced motion the status line is still, plain text', (
+      WidgetTester tester,
+    ) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
+        tester,
+      );
+
+      sendActivity(
+        channels.last,
+        1,
+        const AgentActivity(agentId: 'main', label: 'Thinking…'),
+      );
+      // Nothing animates, so the screen settles with the line showing.
+      await tester.pumpAndSettle();
+      expect(find.text('Thinking…'), findsOneWidget);
+      expect(shimmer(), findsNothing);
     });
 
     /// A write call the Shopping Subagent made while answering Alfred.

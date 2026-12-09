@@ -11,12 +11,15 @@ import {
   createSnapshotMessage,
   isSupportedProtocolVersion,
   parseClientMessage,
+  type AgentActivity,
   type ApprovalDecisionMessage,
   type ClientMessage,
   type DaemonMessage,
+  type DeltaEvent,
   type RuleChange,
 } from "@alfred/protocol";
 import { AgentRuntimeError, type AgentRuntime, type ThreadDeltaEvent } from "./agent-runtime.ts";
+import { askingLabel } from "./activity.ts";
 import { answerApproval as answerProfileApproval } from "./approval-answers.ts";
 import { OWNER_ID } from "./approval-rules.ts";
 import { ApprovalRefusal } from "./approvals.ts";
@@ -93,14 +96,25 @@ export function attachWebSocketServer(
   }
   const stopRuleChanges = profiles?.store.approvals.subscribeRules(sendRuleChange);
 
+  /** Name the Subagent of a Delegation as the Profile named it. */
+  function named(conn: ConnectionState, activity: AgentActivity): AgentActivity {
+    if (activity.delegation === undefined || conn.profileId === undefined) return activity;
+    const name = profiles?.store.agentAppearance(conn.profileId, activity.delegation.agentId)?.name;
+    return name === undefined ? activity : { ...activity, label: askingLabel(name) };
+  }
+
   function sendDelta(conn: ConnectionState, delta: ThreadDeltaEvent): void {
     if (!authorized(conn)) return;
+    const event: DeltaEvent =
+      delta.event.kind === "activity" && delta.event.activity !== undefined
+        ? { kind: "activity", activity: named(conn, delta.event.activity) }
+        : delta.event;
     sendMessage(
       conn.socket,
       createDeltaMessage({
         threadId: delta.threadId,
         seq: delta.seq,
-        event: delta.event,
+        event,
       }),
     );
   }
@@ -276,6 +290,7 @@ export function attachWebSocketServer(
           thread: {
             ...thread,
             agentName: appearance?.name ?? thread.agentName,
+            ...(thread.activity !== undefined ? { activity: named(conn, thread.activity) } : {}),
             ...(agent === undefined
               ? {}
               : delegatedFrom !== undefined

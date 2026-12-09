@@ -343,6 +343,7 @@ class AlfredWsClient extends ChangeNotifier {
     );
     List<Approval>? approvals = currentThread?.approvals;
     List<QueuedMessage>? queued = currentThread?.queued;
+    AgentActivity? activity = currentThread?.activity;
     ThreadConnectionStatus nextStatus = _status;
     bool turnFailed = false;
 
@@ -354,6 +355,8 @@ class AlfredWsClient extends ChangeNotifier {
         }
       case DeltaQueuedEvent(:final List<QueuedMessage> messages):
         queued = messages;
+      case DeltaActivityEvent(activity: final AgentActivity? next):
+        activity = next;
       case DeltaHandoffEvent(
         :final String messageId,
         :final HandoffSuggestion handoff,
@@ -508,6 +511,7 @@ class AlfredWsClient extends ChangeNotifier {
       messages: List<ThreadMessage>.unmodifiable(messages),
       approvals: approvals,
       queued: queued,
+      activity: activity,
     );
     notifyListeners();
   }
@@ -653,6 +657,9 @@ class AlfredWsClient extends ChangeNotifier {
   /// yet, oldest first.
   List<QueuedMessage> get queuedMessages =>
       _thread?.queued ?? const <QueuedMessage>[];
+
+  /// What the Thread's Agent is doing right now; null while it is not working.
+  AgentActivity? get activity => _thread?.activity;
 
   /// Approvals the Thread is waiting for, oldest first.
   List<Approval> get pendingApprovals =>

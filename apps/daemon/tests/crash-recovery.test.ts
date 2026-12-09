@@ -169,6 +169,8 @@ async function connectWs(port: number): Promise<WsClientHandle> {
           ? data.toString("utf8")
           : Buffer.concat(Array.isArray(data) ? data : [Buffer.from(data)]).toString("utf8");
     const parsed = parseDaemonMessage(JSON.parse(text));
+    // These tests follow the transcript; activity.test.ts covers the activity status line.
+    if (parsed.type === "delta" && parsed.event.kind === "activity") return;
     const waiter = waiters.shift();
     if (waiter !== undefined) {
       waiter(parsed);

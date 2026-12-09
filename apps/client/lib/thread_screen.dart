@@ -6,6 +6,7 @@ import 'package:phosphor_icons/phosphor_icons.dart';
 
 import 'agent_appearance.dart';
 import 'agent_editor.dart';
+import 'activity_status_line.dart';
 import 'approval_card.dart';
 import 'approvals_screen.dart';
 import 'desktop_menu_bar.dart';
@@ -537,6 +538,40 @@ class _ThreadScreenState extends State<ThreadScreen>
     _client.openThread(threadId);
   }
 
+  /// The status line for [activity] in [thread]: tinted with the acting
+  /// Agent's look, or during a Delegation with the Subagent's, tapping
+  /// through to its delegated Thread.
+  Widget _buildActivity(
+    AgentActivity activity,
+    ThreadSnapshot thread,
+    AgentAppearance agent,
+    AgentAppearance mainAgent,
+  ) {
+    AgentSummary? listed(String id) => _agents
+        .where((AgentSummary candidate) => candidate.id == id)
+        .firstOrNull;
+    final AgentSummary? acting = listed(activity.agentId);
+    final AgentAppearance actingLook = activity.agentId == thread.agentId
+        ? agent
+        : acting == null || !acting.subagent
+        ? mainAgent
+        : acting.appearance;
+    final ActivityDelegation? delegation = activity.delegation;
+    final AgentSummary? subagent = delegation == null
+        ? null
+        : listed(delegation.agentId);
+    return ActivityStatusLine(
+      label: activity.label,
+      agent: actingLook,
+      delegatedTo: delegation == null
+          ? null
+          : subagent?.appearance ?? AgentAppearance(name: delegation.agentId),
+      onOpen: subagent?.delegatedThreadId == null
+          ? null
+          : () => _openAgent(subagent, delegated: true),
+    );
+  }
+
   /// A Handoff card for [handoff], in its Subagent's look as last listed.
   Widget _buildHandoff(HandoffSuggestion handoff) {
     final AgentSummary? subagent = _agents
@@ -750,6 +785,8 @@ class _ThreadScreenState extends State<ThreadScreen>
                         Expanded(
                           child: _buildMessages(thread, status, agentName),
                         ),
+                        if (thread?.activity case final AgentActivity activity)
+                          _buildActivity(activity, thread!, agent, mainAgent),
                         if (_client.approvalErrorMessage != null)
                           _ErrorBanner(
                             message:

@@ -100,6 +100,8 @@ async function connectWs(port: number): Promise<WsTestClient> {
           ? data.toString("utf8")
           : Buffer.concat(Array.isArray(data) ? data : [Buffer.from(data)]).toString("utf8");
     const parsed = parseDaemonMessage(JSON.parse(text));
+    // These tests follow the transcript; activity.test.ts covers the activity status line.
+    if (parsed.type === "delta" && parsed.event.kind === "activity") return;
     const waiter = waiters.shift();
     if (waiter !== undefined) {
       waiter(parsed);
@@ -1143,7 +1145,8 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
     }
 
     const deltas = await collectTurnDeltas(client1);
-    expect(deltas.map((d) => d.seq)).toEqual(deltas.map((_, idx) => idx + 1));
+    // Ascending; the gaps are the activity deltas this client skips.
+    expect(deltas.every((d, idx) => d.seq > (deltas[idx - 1]?.seq ?? 0))).toBe(true);
     const agentText = deltas
       .filter((d) => d.event.kind === "text_delta")
       .map((d) => (d.event.kind === "text_delta" ? d.event.delta : ""))
