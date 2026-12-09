@@ -297,8 +297,9 @@ describe("A delegated Tool call that needs an Approval", () => {
     // The Main Agent made its `delegate` call and waits: it has not been asked to reply yet.
     expect(daemon.main.state.callCount).toBe(1);
 
-    // A device that connects now finds the one Approval waiting, wherever it opens.
-    for (const threadId of ["main", DELEGATED_THREAD, "direct:notes"]) {
+    // A device that opens either Thread the Approval waits in now finds it there. (The Subagent's
+    // direct Thread is not one: its app shows the Approval only in the inbox.)
+    for (const threadId of ["main", DELEGATED_THREAD]) {
       const waiting = (await daemon.snapshot(threadId)).approvals ?? [];
       expect(waiting.map((approval) => approval.id)).toEqual([inMain.id]);
     }

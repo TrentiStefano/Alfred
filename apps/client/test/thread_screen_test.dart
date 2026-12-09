@@ -3792,6 +3792,37 @@ void main() {
       },
     );
 
+    testWidgets(
+      "a delegated Approval does not wait inline in the Subagent's direct Thread",
+      (WidgetTester tester) async {
+        final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
+          tester,
+        );
+        await tester.tap(find.widgetWithText(TextButton, 'Shopping'));
+        await openShoppingThread(tester, channels);
+        channels.last.sendFromServer(
+          const DaemonDeltaMessage(
+            protocolVersion: 1,
+            threadId: 'direct:shopping',
+            seq: 3,
+            event: DeltaApprovalEvent(approval: delegatedNote),
+          ),
+        );
+        channels.last.sendFromServer(
+          const DaemonDeltaMessage(
+            protocolVersion: 1,
+            threadId: 'direct:shopping',
+            seq: 4,
+            event: DeltaApprovalEvent(approval: directNote),
+          ),
+        );
+        await tester.pump();
+
+        expect(approvalCard(delegatedNote), findsNothing);
+        expect(approvalCard(directNote), findsOneWidget);
+      },
+    );
+
     testWidgets('the inbox labels a delegated Approval with its Subagent', (
       WidgetTester tester,
     ) async {
