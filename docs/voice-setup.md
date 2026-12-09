@@ -1,10 +1,10 @@
-# Local voice on Windows
+# Voice on Windows
 
-Alfred's Desktop app and iPhone Home Screen app capture and play audio. The daemon streams speech to a loopback recognizer and reads completed replies from the same Main Agent Thread. Configure both endpoints below to enable Voice mode. Recognition alone enables editable Dictation.
+Alfred's Desktop app and iPhone Home Screen app capture and play audio. The daemon streams speech to a loopback recognizer and reads completed replies from the same Thread. The Thread's Agent answers spoken turns with the model its Profile chose, hosted or self-hosted, so voice needs no local Agent model. Configure both speech endpoints below to enable Voice mode. Recognition alone enables editable Dictation.
 
-## Start the local models
+## Start the speech models
 
-1. Download and verify the Windows release of [NeMo-Speech.cpp v0.3.1](https://github.com/NVIDIA/NeMo-Speech.cpp/releases/tag/v0.3.1). Use its CPU build to leave GPU memory available for the Agent. Download the two speech models before starting the server.
+1. Download and verify the Windows release of [NeMo-Speech.cpp v0.3.1](https://github.com/NVIDIA/NeMo-Speech.cpp/releases/tag/v0.3.1). Use its CPU build to leave GPU memory available for a self-hosted Agent model. Download the two speech models before starting the server.
 
    ```powershell
    nemo-speech pull nemotron-3.5
@@ -12,23 +12,34 @@ Alfred's Desktop app and iPhone Home Screen app capture and play audio. The daem
    nemo-speech serve --host 127.0.0.1 --port 8080 --asr-model nemotron-3.5 --tts-model magpie --asr.endpointing.enable=true --no-ui
    ```
 
-2. Download a Windows build of [llama.cpp](https://github.com/ggml-org/llama.cpp/releases/tag/b11459) and a local GGUF Agent model. [NVIDIA's Nemotron 3.5 Bolt E2B Q4 model](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB) is the initial candidate. The model file is about 4.1 GB. Point the launcher at the downloaded file and keep its API on loopback. Replace the example device with the discrete GPU reported by the Vulkan or CUDA build.
+2. Set the speech entries in the daemon's local `.env` and restart Alfred. Keep model assets outside the tracked repository. Rebuild and serve the Flutter web app through Alfred's existing HTTPS connection.
+
+   ```dotenv
+   ALFRED_SPEECH_RECOGNITION_URL=ws://127.0.0.1:8080/v1/audio/transcriptions/realtime
+   ALFRED_SPEECH_SYNTHESIS_URL=http://127.0.0.1:8080/v1/audio/speech
+   ```
+
+## Optionally self-host the Agent model
+
+Voice works with a hosted Agent model. To keep spoken turns on the daemon host as well, give the Agent a self-hosted model.
+
+1. Download a Windows build of [llama.cpp](https://github.com/ggml-org/llama.cpp/releases/tag/b11459) and a local GGUF Agent model. [NVIDIA's Nemotron 3.5 Bolt E2B Q4 model](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB) is the initial candidate. The model file is about 4.1 GB. Point the launcher at the downloaded file and keep its API on loopback. Replace the example device with the discrete GPU reported by the Vulkan or CUDA build.
 
    ```powershell
    llama-server --list-devices
    llama-server -m path/to/model.gguf --alias alfred-local --host 127.0.0.1 --port 9931 --ctx-size 16384 --jinja -ngl 99 --device Vulkan0 --split-mode none --parallel 1 --reasoning-budget 0
    ```
 
-3. Set these entries in the daemon's local `.env` and restart Alfred. Keep model assets outside the tracked repository. Rebuild and serve the Flutter web app through Alfred's existing HTTPS connection.
+2. Offer the model to Alfred in the daemon's local `.env`.
 
    ```dotenv
    ALFRED_LOCAL_AGENT_MODEL=alfred-local
    ALFRED_LOCAL_AGENT_URL=http://127.0.0.1:9931/v1
-   ALFRED_SPEECH_RECOGNITION_URL=ws://127.0.0.1:8080/v1/audio/transcriptions/realtime
-   ALFRED_SPEECH_SYNTHESIS_URL=http://127.0.0.1:8080/v1/audio/speech
    ```
 
-Enabling the local Agent pins its existing Thread to local inference. Both typed and spoken turns use that model and retain their history. Removing the model setting leaves the Thread unavailable for inference until a local model is configured again. Configured Tools can still contact their Systems of record under Alfred's Approval rules.
+3. Choose it in the Agent's definition, for example `model: alfred-local/alfred-local` in `apps/daemon/agents/main.local.md`, and restart Alfred.
+
+Typed and spoken turns use the same model and share the Thread's history. Switching the Agent back to a hosted model keeps the history, and later turns, spoken ones included, go to that hosted model. Configured Tools can still contact their Systems of record under Alfred's Approval rules.
 
 ## Use the microphone
 

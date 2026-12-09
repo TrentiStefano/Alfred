@@ -1,4 +1,4 @@
-import { createModels, createProvider, type FetchFunction } from "@earendil-works/pi-ai";
+import { createProvider, type FetchFunction } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 
 import { localServiceUrl } from "./local-service-url.ts";
@@ -10,7 +10,8 @@ export interface LocalAgentModel {
   modelId: string;
 }
 
-export function createLocalAgentModel(config: LocalAgentModel) {
+/** A provider for an OpenAI-compatible server on the daemon host. Agents choose it with `alfred-local/<model ID>`. */
+export function createLocalAgentProvider(config: LocalAgentModel) {
   const baseUrl = localServiceUrl(config.baseUrl, "http:", "The local Agent model");
   const modelId = config.modelId.trim();
   if (!modelId) throw new Error("The local Agent model requires a model ID.");
@@ -23,7 +24,7 @@ export function createLocalAgentModel(config: LocalAgentModel) {
     return fetch(input, { ...init, redirect: "error" });
   };
   const api = openAICompletionsApi();
-  const provider = createProvider({
+  return createProvider({
     id: LOCAL_AGENT_PROVIDER,
     auth: {
       apiKey: {
@@ -53,7 +54,4 @@ export function createLocalAgentModel(config: LocalAgentModel) {
         api.streamSimple(model, context, { ...options, fetch: fetchLocal }),
     },
   });
-  const models = createModels();
-  models.setProvider(provider);
-  return { models, ref: { provider: LOCAL_AGENT_PROVIDER, modelId } };
 }
