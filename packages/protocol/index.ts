@@ -2,6 +2,7 @@
 export {
   AgentAppearanceSchema,
   AgentIdSchema,
+  AgentKindSchema,
   AgentListSchema,
   AgentSummarySchema,
   ProfileCredentialsSchema,
@@ -10,6 +11,7 @@ export {
   ProfileSessionSchema,
   ProfileSessionTokenSchema,
   type AgentAppearance,
+  type AgentKind,
   type AgentList,
   type AgentSummary,
   type Profile,

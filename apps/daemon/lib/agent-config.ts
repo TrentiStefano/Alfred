@@ -2,7 +2,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
-import { AgentIdSchema, DEFAULT_MAIN_THREAD_ID } from "@alfred/protocol";
+import { AgentIdSchema, DEFAULT_MAIN_THREAD_ID, type AgentKind } from "@alfred/protocol";
 
 /** How much of a Subagent's work it passes back to its Main Agent when asked. */
 export type ShareWithMainAgent = "full" | "summary" | "never";
@@ -52,7 +52,7 @@ export interface AgentOrigin {
 export interface ProfileAgent {
   /** `main`, or the Subagent's definition file name without `.md`. */
   id: string;
-  kind: "main" | "sub";
+  kind: AgentKind;
   /** The Main Agent Thread, or the Subagent's single direct Thread. */
   threadId: string;
   definition: AgentDefinition;

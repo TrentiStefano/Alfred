@@ -13,6 +13,7 @@ import {
   ProfileCredentialsSchema,
   ProfilePasswordSchema,
   type AgentAppearance,
+  type AgentKind,
   type ApprovalRisk,
   type Profile,
   type ShoppingListAccess,
@@ -1098,7 +1099,7 @@ export type ProfileStore = ReturnType<typeof openProfiles>;
 export interface AgentListing {
   /** `main`, or the Subagent's id. */
   id: string;
-  kind: "main" | "sub";
+  kind: AgentKind;
   /** The name in the Agent's definition; a saved appearance may rename it. */
   name: string;
   description: string;
