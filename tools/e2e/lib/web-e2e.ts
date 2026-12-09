@@ -327,7 +327,9 @@ async function runViewportScenario(
     if (profile.name === "desktop") {
       await page.getByRole("button", { name: "Settings", exact: true }).first().click();
     } else {
-      await page.getByRole("button", { name: "Daemon health" }).click();
+      // The phone reaches Settings through the Navigation sheet.
+      await page.getByRole("button", { name: "Navigation" }).click();
+      await page.getByRole("button", { name: /^Settings/ }).click();
     }
     await page.getByRole("button", { name: /^Permissions/ }).click();
     const allowSwitch = page.getByRole("switch", {

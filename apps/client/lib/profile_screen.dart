@@ -243,6 +243,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 440),
                 child: Card(
+                  // Keep the heading, explanation and button separate for
+                  // screen readers instead of one merged node.
+                  semanticContainer: false,
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(AlfredRadii.dialog),
                     side: BorderSide(color: colors.outlineVariant),
