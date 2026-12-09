@@ -17,6 +17,7 @@ import 'package:alfred_client/voice_audio.dart';
 import 'package:alfred_client/ws_client.dart';
 import 'package:alfred_client/ws_protocol.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -690,7 +691,7 @@ void main() {
 
       await tester.enterText(find.byType(TextField), 'Also buy glue');
       await tester.pump();
-      await tester.tap(find.widgetWithText(FilledButton, 'Send'));
+      await tester.tap(find.byTooltip('Send'));
       await tester.pump();
       final ClientSubmitMessage submit =
           await channel.nextClientMessage() as ClientSubmitMessage;
@@ -2330,7 +2331,7 @@ void main() {
       // Type and submit a prompt
       await tester.enterText(find.byType(TextField), 'Check my inbox');
       await tester.pump();
-      await tester.tap(find.widgetWithText(FilledButton, 'Send'));
+      await tester.tap(find.byTooltip('Send'));
       await tester.pump();
 
       final ClientMessage submitted = await fakeChannel.nextClientMessage();
@@ -2540,7 +2541,7 @@ void main() {
 
       await tester.enterText(find.byType(TextField), 'Hello');
       await tester.pump();
-      await tester.tap(find.widgetWithText(FilledButton, 'Send'));
+      await tester.tap(find.byTooltip('Send'));
       await tester.pump();
       await fakeChannel.nextClientMessage(); // submit
 
@@ -2666,7 +2667,7 @@ void main() {
       // Sending the next prompt clears the turn error banner.
       await tester.enterText(find.byType(TextField), 'Try again');
       await tester.pump();
-      await tester.tap(find.widgetWithText(FilledButton, 'Send'));
+      await tester.tap(find.byTooltip('Send'));
       await tester.pump();
       final ClientMessage retry = await fakeChannel.nextClientMessage();
       expect(retry, isA<ClientSubmitMessage>());
@@ -2845,7 +2846,7 @@ void main() {
       // Submit a prompt; no ack arrives before the socket drops.
       await tester.enterText(find.byType(TextField), 'Retry me');
       await tester.pump();
-      await tester.tap(find.widgetWithText(FilledButton, 'Send'));
+      await tester.tap(find.byTooltip('Send'));
       await tester.pump();
 
       final ClientSubmitMessage firstSubmit =
@@ -2931,7 +2932,7 @@ void main() {
 
       await tester.enterText(find.byType(TextField), 'Persisted before ack');
       await tester.pump();
-      await tester.tap(find.widgetWithText(FilledButton, 'Send'));
+      await tester.tap(find.byTooltip('Send'));
       await tester.pump();
       await channels.first.nextClientMessage(); // submit
 
@@ -3324,7 +3325,7 @@ void main() {
 
         await tester.enterText(find.byType(TextField), 'Add tea');
         await tester.pump();
-        await tester.tap(find.widgetWithText(FilledButton, 'Send'));
+        await tester.tap(find.byTooltip('Send'));
         await tester.pump();
         final ClientMessage submit = await channels.last.nextClientMessage();
         expect(submit, isA<ClientSubmitMessage>());
@@ -3467,7 +3468,7 @@ void main() {
 
         await tester.enterText(find.byType(TextField), '$brief Also bread.');
         await tester.pump();
-        await tester.tap(find.widgetWithText(FilledButton, 'Send'));
+        await tester.tap(find.byTooltip('Send'));
         await tester.pump();
         final ClientMessage submit = await channels.last.nextClientMessage();
         expect(submit, isA<ClientSubmitMessage>());
@@ -3575,7 +3576,7 @@ void main() {
         expect(find.text('Is tea on the list?'), findsOneWidget);
         expect(find.text('Yes, tea is on the list.'), findsOneWidget);
         expect(find.byType(TextField), findsNothing);
-        expect(find.widgetWithText(FilledButton, 'Send'), findsNothing);
+        expect(find.byTooltip('Send'), findsNothing);
         expect(
           find.text(
             'Read-only: the questions Alfred delegated to Shopping, and its answers.',
@@ -4025,6 +4026,7 @@ void main() {
         final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
           tester,
         );
+        expect(find.byTooltip('Stop'), findsNothing);
         expect(find.widgetWithText(OutlinedButton, 'Stop'), findsNothing);
 
         sendActivity(channels.last, 1, askingShopping);
@@ -4041,7 +4043,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 100));
         expect(find.byType(ApprovalCard), findsOneWidget);
 
-        await tester.tap(find.widgetWithText(OutlinedButton, 'Stop'));
+        await tester.tap(find.byTooltip('Stop'));
         await tester.pump(const Duration(milliseconds: 100));
         final ClientMessage stop = await channels.last.nextClientMessage();
         expect(stop, isA<ClientStopMessage>());
@@ -4061,6 +4063,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byType(ApprovalCard), findsNothing);
         expect(find.byType(ActivityStatusLine), findsNothing);
+        expect(find.byTooltip('Stop'), findsNothing);
         expect(find.widgetWithText(OutlinedButton, 'Stop'), findsNothing);
       },
     );
@@ -4087,6 +4090,7 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 100));
       expect(find.text('Thinking…'), findsOneWidget);
+      expect(find.byTooltip('Stop'), findsNothing);
       expect(find.widgetWithText(OutlinedButton, 'Stop'), findsNothing);
     });
   });
@@ -4695,6 +4699,391 @@ void main() {
         await tester.tap(find.text('Reconnect'));
         await tester.pump();
         expect(channels, hasLength(2));
+      },
+    );
+  });
+
+  group('Floating composer island', () {
+    testWidgets(
+      'renders inside a 24px-radius FloatingSurface with 1px outlineVariant border, multi-line auto-grow, and safe-area bottom margin',
+      (WidgetTester tester) async {
+        _setViewport(tester, const Size(390, 844));
+        final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+        await tester.pumpWidget(
+          MediaQuery(
+            data: const MediaQueryData(
+              size: Size(390, 844),
+              padding: EdgeInsets.only(bottom: 34),
+            ),
+            child: AlfredApp(
+              daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+              webSocketChannelFactory: (Uri _) => channel,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(await channel.nextClientMessage(), isA<ClientHelloMessage>());
+        channel.sendFromServer(
+          const DaemonSnapshotMessage(
+            protocolVersion: 1,
+            seq: 0,
+            thread: ThreadSnapshot(
+              id: kDefaultMainThreadId,
+              agentName: kDefaultMainAgentName,
+              status: ThreadStatus.idle,
+              messages: <ThreadMessage>[],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final Finder composerField = find.byType(TextField);
+        expect(composerField, findsOneWidget);
+        final TextField textField = tester.widget<TextField>(composerField);
+        expect(textField.minLines, 1);
+        expect(textField.maxLines, 6);
+        expect(textField.decoration?.hintText, 'Message Alfred...');
+        expect(textField.decoration?.border, InputBorder.none);
+        expect(textField.decoration?.filled, isFalse);
+
+        final Finder islandFinder = find.ancestor(
+          of: composerField,
+          matching: find.byType(FloatingSurface),
+        );
+        expect(islandFinder, findsOneWidget);
+
+        final FloatingSurface island = tester.widget<FloatingSurface>(
+          islandFinder,
+        );
+        expect(island.borderRadius, BorderRadius.circular(24));
+
+        final ThemeData theme = Theme.of(tester.element(islandFinder));
+        expect(island.color, theme.colorScheme.surfaceContainerHighest);
+
+        final DecoratedBox decorated = tester.widget<DecoratedBox>(
+          find
+              .descendant(of: islandFinder, matching: find.byType(DecoratedBox))
+              .first,
+        );
+        final BoxDecoration decoration = decorated.decoration as BoxDecoration;
+        expect(
+          decoration.border,
+          Border.all(color: theme.colorScheme.outlineVariant),
+        );
+
+        final SafeArea safeArea = tester.widget<SafeArea>(
+          find
+              .ancestor(of: islandFinder, matching: find.byType(SafeArea))
+              .first,
+        );
+        expect(safeArea.top, isFalse);
+        expect(safeArea.bottom, isTrue);
+
+        final Rect islandRect = tester.getRect(islandFinder);
+        expect(844 - islandRect.bottom, greaterThanOrEqualTo(34 + 16));
+      },
+    );
+
+    testWidgets(
+      'places speech language, Dictation, and Voice mode triggers in the island bottom-left row when voice is enabled',
+      (WidgetTester tester) async {
+        _setViewport(tester, const Size(390, 844));
+        final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: ThreadScreen(
+              daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+              sessionToken: 'test-token',
+              voiceAudio: _FakeVoiceAudio(),
+              httpClient: MockClient(
+                (http.Request request) async => switch (request.url.path) {
+                  '/voice/status' => http.Response(
+                    '{"dictation":true,"conversation":true}',
+                    200,
+                  ),
+                  '/health' => http.Response(
+                    '{"ok":true,"service":"alfred-daemon","protocolVersion":1}',
+                    200,
+                  ),
+                  _ => http.Response('{}', 404),
+                },
+              ),
+              webSocketChannelFactory: (Uri _) => channel,
+            ),
+          ),
+        );
+        await tester.pump();
+        channel.sendFromServer(
+          const DaemonSnapshotMessage(
+            protocolVersion: 1,
+            seq: 0,
+            thread: ThreadSnapshot(
+              id: kDefaultMainThreadId,
+              agentName: kDefaultMainAgentName,
+              status: ThreadStatus.idle,
+              messages: <ThreadMessage>[],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final Finder islandFinder = find.ancestor(
+          of: find.byType(TextField),
+          matching: find.byType(FloatingSurface),
+        );
+        final Finder languageFinder = find.descendant(
+          of: islandFinder,
+          matching: find.byTooltip('Speech language'),
+        );
+        final Finder dictateFinder = find.descendant(
+          of: islandFinder,
+          matching: find.byTooltip('Dictate'),
+        );
+        final Finder voiceModeFinder = find.descendant(
+          of: islandFinder,
+          matching: find.byTooltip('Start voice mode'),
+        );
+        expect(languageFinder, findsOneWidget);
+        expect(dictateFinder, findsOneWidget);
+        expect(voiceModeFinder, findsOneWidget);
+
+        final Rect textFieldRect = tester.getRect(find.byType(TextField));
+        final Rect langRect = tester.getRect(languageFinder);
+        final Rect dictateRect = tester.getRect(dictateFinder);
+        final Rect voiceRect = tester.getRect(voiceModeFinder);
+        final Rect islandRect = tester.getRect(islandFinder);
+
+        expect(langRect.top, greaterThanOrEqualTo(textFieldRect.bottom));
+        expect(dictateRect.top, greaterThanOrEqualTo(textFieldRect.bottom));
+        expect(voiceRect.top, greaterThanOrEqualTo(textFieldRect.bottom));
+        expect(langRect.left, lessThan(dictateRect.left));
+        expect(dictateRect.left, lessThan(voiceRect.left));
+        expect(voiceRect.right, lessThan(islandRect.center.dx + 40));
+      },
+    );
+
+    testWidgets(
+      'morphs primary 999px circular button between Send and Stop when turn is active and draft is empty',
+      (WidgetTester tester) async {
+        _setViewport(tester, const Size(390, 844));
+        final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+        await tester.pumpWidget(
+          AlfredApp(
+            daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+            webSocketChannelFactory: (Uri _) => channel,
+          ),
+        );
+        await tester.pump();
+        expect(await channel.nextClientMessage(), isA<ClientHelloMessage>());
+        channel.sendFromServer(
+          const DaemonSnapshotMessage(
+            protocolVersion: 1,
+            seq: 0,
+            thread: ThreadSnapshot(
+              id: kDefaultMainThreadId,
+              agentName: kDefaultMainAgentName,
+              status: ThreadStatus.idle,
+              messages: <ThreadMessage>[],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final Finder sendFinder = find.byTooltip('Send');
+        expect(sendFinder, findsOneWidget);
+        expect(find.byTooltip('Stop'), findsNothing);
+        expect(find.widgetWithText(OutlinedButton, 'Stop'), findsNothing);
+
+        final IconButton sendButton = tester.widget<IconButton>(
+          find.ancestor(of: sendFinder, matching: find.byType(IconButton)),
+        );
+        expect(sendButton.onPressed, isNull);
+        final OutlinedBorder? sendShape = sendButton.style?.shape?.resolve(
+          <WidgetState>{},
+        );
+        expect(
+          sendShape,
+          isA<RoundedRectangleBorder>().having(
+            (RoundedRectangleBorder b) => b.borderRadius,
+            'borderRadius',
+            BorderRadius.circular(999),
+          ),
+        );
+        final SemanticsNode sendSemantics = tester.getSemantics(sendFinder);
+        expect(sendSemantics.flagsCollection.isButton, isTrue);
+        expect(sendSemantics.tooltip, 'Send');
+
+        // Active turn with empty draft morphs circular Send -> Stop.
+        channel.sendFromServer(
+          const DaemonDeltaMessage(
+            protocolVersion: 1,
+            threadId: kDefaultMainThreadId,
+            seq: 1,
+            event: DeltaActivityEvent(
+              activity: AgentActivity(agentId: 'main', label: 'Thinking…'),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.byTooltip('Send'), findsNothing);
+        expect(find.widgetWithText(OutlinedButton, 'Stop'), findsNothing);
+        final Finder stopFinder = find.byTooltip('Stop');
+        expect(stopFinder, findsOneWidget);
+
+        final IconButton stopButton = tester.widget<IconButton>(
+          find.ancestor(of: stopFinder, matching: find.byType(IconButton)),
+        );
+        expect(stopButton.onPressed, isNotNull);
+        final OutlinedBorder? stopShape = stopButton.style?.shape?.resolve(
+          <WidgetState>{},
+        );
+        expect(
+          stopShape,
+          isA<RoundedRectangleBorder>().having(
+            (RoundedRectangleBorder b) => b.borderRadius,
+            'borderRadius',
+            BorderRadius.circular(999),
+          ),
+        );
+        final SemanticsNode stopSemantics = tester.getSemantics(stopFinder);
+        expect(stopSemantics.flagsCollection.isButton, isTrue);
+        expect(stopSemantics.tooltip, 'Stop');
+
+        await tester.tap(stopFinder);
+        await tester.pump();
+        final ClientMessage stopMsg = await channel.nextClientMessage();
+        expect(stopMsg, isA<ClientStopMessage>());
+      },
+    );
+
+    testWidgets(
+      'shows compact Stop pill beside active Send when turn is stoppable and draft is non-empty, allowing mid-turn queuing',
+      (WidgetTester tester) async {
+        _setViewport(tester, const Size(390, 844));
+        final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: ThreadScreen(
+              daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+              sessionToken: 'test-token',
+              voiceAudio: _FakeVoiceAudio(),
+              httpClient: MockClient(
+                (http.Request request) async => switch (request.url.path) {
+                  '/voice/status' => http.Response(
+                    '{"dictation":true,"conversation":true}',
+                    200,
+                  ),
+                  '/health' => http.Response(
+                    '{"ok":true,"service":"alfred-daemon","protocolVersion":1}',
+                    200,
+                  ),
+                  _ => http.Response('{}', 404),
+                },
+              ),
+              webSocketChannelFactory: (Uri _) => channel,
+              requestIdGenerator: () => 'req-queue-1',
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(await channel.nextClientMessage(), isA<ClientHelloMessage>());
+        channel.sendFromServer(
+          const DaemonSnapshotMessage(
+            protocolVersion: 1,
+            seq: 0,
+            thread: ThreadSnapshot(
+              id: kDefaultMainThreadId,
+              agentName: kDefaultMainAgentName,
+              status: ThreadStatus.idle,
+              messages: <ThreadMessage>[],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        channel.sendFromServer(
+          const DaemonDeltaMessage(
+            protocolVersion: 1,
+            threadId: kDefaultMainThreadId,
+            seq: 1,
+            event: DeltaActivityEvent(
+              activity: AgentActivity(agentId: 'main', label: 'Working…'),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.byTooltip('Stop'), findsOneWidget);
+        expect(find.byTooltip('Send'), findsNothing);
+
+        // Typing a follow-up reveals both Stop pill and active Send button.
+        await tester.enterText(find.byType(TextField), 'Queue this follow-up');
+        await tester.pump();
+
+        final Finder stopPillFinder = find.widgetWithText(
+          OutlinedButton,
+          'Stop',
+        );
+        final Finder sendFinder = find.byTooltip('Send');
+        expect(stopPillFinder, findsOneWidget);
+        expect(sendFinder, findsOneWidget);
+        expect(find.byTooltip('Stop'), findsNothing);
+
+        final OutlinedButton stopPill = tester.widget<OutlinedButton>(
+          stopPillFinder,
+        );
+        final OutlinedBorder? pillShape = stopPill.style?.shape?.resolve(
+          <WidgetState>{},
+        );
+        expect(
+          pillShape,
+          isA<RoundedRectangleBorder>().having(
+            (RoundedRectangleBorder b) => b.borderRadius,
+            'borderRadius',
+            BorderRadius.circular(999),
+          ),
+        );
+        final SemanticsNode stopPillSemantics = tester.getSemantics(
+          stopPillFinder,
+        );
+        expect(stopPillSemantics.flagsCollection.isButton, isTrue);
+        expect(stopPillSemantics.label, 'Stop');
+
+        final IconButton sendButton = tester.widget<IconButton>(
+          find.ancestor(of: sendFinder, matching: find.byType(IconButton)),
+        );
+        expect(sendButton.onPressed, isNotNull);
+
+        // Queue the follow-up mid-turn without interrupting.
+        await tester.tap(sendFinder);
+        await tester.pump();
+        final ClientMessage submitted = await channel.nextClientMessage();
+        expect(submitted, isA<ClientSubmitMessage>());
+        expect((submitted as ClientSubmitMessage).text, 'Queue this follow-up');
+
+        // Draft cleared -> morphs back to single circular Stop button.
+        expect(find.byTooltip('Stop'), findsOneWidget);
+        expect(find.byTooltip('Send'), findsNothing);
+        expect(stopPillFinder, findsNothing);
+
+        // Daemon acknowledges the queued submission -> composer is ready again.
+        channel.sendFromServer(
+          const DaemonAckMessage(
+            threadId: kDefaultMainThreadId,
+            requestId: 'req-queue-1',
+            submissionId: 'sub-q1',
+          ),
+        );
+        await tester.pump();
+
+        // Typing again brings back the Stop pill, which stops the turn on tap.
+        await tester.enterText(find.byType(TextField), 'Another draft');
+        await tester.pump();
+        expect(stopPillFinder, findsOneWidget);
+        await tester.tap(stopPillFinder);
+        await tester.pump();
+        final ClientMessage stopMsg = await channel.nextClientMessage();
+        expect(stopMsg, isA<ClientStopMessage>());
       },
     );
   });
