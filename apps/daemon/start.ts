@@ -90,7 +90,6 @@ if (process.argv[2] === "rotate-push-keys") {
  */
 function createAgentRuntime(
   sqlitePath: string,
-  _owner: boolean,
   profileId: string,
   store: ReturnType<typeof openProfiles>,
   agent: ProfileAgent,

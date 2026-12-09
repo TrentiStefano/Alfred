@@ -203,7 +203,7 @@ describe("Shopping List batches on the shared Approval rules", () => {
     );
     const models = createModels();
     models.setProvider(faux.provider);
-    const profiles = openProfileRuntimes(dir, (sqlitePath, _owner, profileId, store) =>
+    const profiles = openProfileRuntimes(dir, (sqlitePath, profileId, store) =>
       createPiDurableAgentRuntime({
         sqlitePath,
         models,

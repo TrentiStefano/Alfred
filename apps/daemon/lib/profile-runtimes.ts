@@ -3,7 +3,6 @@ import { DEFAULT_MAIN_THREAD_ID } from "@alfred/protocol";
 import type { AgentRuntime } from "./agent-runtime.ts";
 import {
   MAIN_AGENT_ID,
-  OWNER_ID,
   agentSqlitePath,
   openAgentDefinitions,
   type AgentDefinitionsOptions,
@@ -62,7 +61,6 @@ export function openProfileRuntimes(
   dataDir: string,
   createRuntime: (
     sqlitePath: string,
-    owner: boolean,
     profileId: string,
     store: ReturnType<typeof openProfiles>,
     agent: RuntimeAgent,
@@ -149,7 +147,6 @@ export function openProfileRuntimes(
       if (environment !== undefined) environments.set(key, environment);
       pending = createRuntime(
         agentSqlitePath(dataDir, profileId, agentId),
-        profileId === OWNER_ID,
         profileId,
         store,
         agent.kind === "main" ? { ...agent, delegation: delegationOf(profileId, agents) } : agent,

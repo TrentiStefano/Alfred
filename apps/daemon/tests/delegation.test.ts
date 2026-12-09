@@ -213,7 +213,7 @@ describe("Delegation to a Subagent", () => {
     models.setProvider(shopping.provider);
     const profiles = openProfileRuntimes(
       dir,
-      (sqlitePath, _owner, profileId, store, agent) =>
+      (sqlitePath, profileId, store, agent) =>
         createPiDurableAgentRuntime({
           sqlitePath,
           models,

@@ -182,7 +182,7 @@ describe("Handoff suggestions from the Main Agent", () => {
     );
     const profiles = openProfileRuntimes(
       dir,
-      (sqlitePath, _owner, profileId, store, agent) =>
+      (sqlitePath, profileId, store, agent) =>
         createPiDurableAgentRuntime({
           sqlitePath,
           models,

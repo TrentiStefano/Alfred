@@ -239,7 +239,7 @@ describe("Delegation under concurrency, Stop and restarts", () => {
     };
     const profiles = openProfileRuntimes(
       dir,
-      (sqlitePath, _owner, profileId, store, agent) =>
+      (sqlitePath, profileId, store, agent) =>
         createPiDurableAgentRuntime({
           sqlitePath,
           models,

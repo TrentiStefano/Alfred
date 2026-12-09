@@ -513,7 +513,7 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
     ]);
     const models = createModels();
     models.setProvider(faux.provider);
-    shoppingProfiles = openProfileRuntimes(dir, (sqlitePath, _owner, profileId, store) =>
+    shoppingProfiles = openProfileRuntimes(dir, (sqlitePath, profileId, store) =>
       createPiDurableAgentRuntime({
         sqlitePath,
         models,

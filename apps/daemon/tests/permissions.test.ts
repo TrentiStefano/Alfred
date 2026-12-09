@@ -156,7 +156,7 @@ describe("Approval rules on the Permissions page", () => {
     models.setProvider(faux.provider);
     const profiles = openProfileRuntimes(
       dir,
-      (sqlitePath, _owner, profileId, store) =>
+      (sqlitePath, profileId, store) =>
         createPiDurableAgentRuntime({
           sqlitePath,
           models,

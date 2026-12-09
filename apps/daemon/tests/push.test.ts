@@ -165,7 +165,7 @@ describe("iPhone notifications for Approvals", () => {
     models.setProvider(faux.provider);
     const profiles = openProfileRuntimes(
       dir,
-      (sqlitePath, _owner, profileId, store) =>
+      (sqlitePath, profileId, store) =>
         createPiDurableAgentRuntime({
           sqlitePath,
           models,

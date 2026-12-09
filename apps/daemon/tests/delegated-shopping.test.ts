@@ -218,7 +218,7 @@ describe("A Shopping List batch the Main Agent delegates to the Shopping Subagen
     const fauxes = { main: provider("main"), shopping: provider("shopping") };
     const profiles = openProfileRuntimes(
       dir,
-      (sqlitePath, _owner, profileId, store, agent) =>
+      (sqlitePath, profileId, store, agent) =>
         createPiDurableAgentRuntime({
           sqlitePath,
           models,

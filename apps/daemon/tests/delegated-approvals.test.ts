@@ -203,7 +203,7 @@ describe("A delegated Tool call that needs an Approval", () => {
     models.setProvider(notes.provider);
     const profiles = openProfileRuntimes(
       dir,
-      (sqlitePath, _owner, profileId, store, agent) =>
+      (sqlitePath, profileId, store, agent) =>
         createPiDurableAgentRuntime({
           sqlitePath,
           models,

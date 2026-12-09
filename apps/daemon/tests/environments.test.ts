@@ -255,7 +255,7 @@ describe("Each Agent's Connectors run in its own Environment", () => {
     );
     const profiles = openProfileRuntimes(
       dir,
-      (sqlitePath, _owner, profileId, store, agent, environment) =>
+      (sqlitePath, profileId, store, agent, environment) =>
         createPiDurableAgentRuntime({
           sqlitePath,
           models,
