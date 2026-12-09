@@ -54,6 +54,12 @@ _Avoid_: addon, plugin
 **Module**:
 An optional Alfred feature that can provide a **Page**, **Tools**, and the data those capabilities share.
 
+**Dictation**:
+Speech transcribed as an editable draft for a **Thread**.
+
+**Voice mode**:
+A foreground interaction in a **Thread** where spoken turns are sent as text and the **Agent**'s replies are read aloud.
+
 ### Data and integrations
 
 **Shopping List**:

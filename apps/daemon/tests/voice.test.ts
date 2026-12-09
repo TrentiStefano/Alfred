@@ -1,0 +1,174 @@
+import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, it } from "vitest";
+import { WebSocket, WebSocketServer, type RawData } from "ws";
+import { DEFAULT_MAIN_THREAD_ID, ProfileSessionSchema } from "@alfred/protocol";
+import {
+  createStubAgentRuntime,
+  openProfileRuntimes,
+  startDaemonServer,
+  type DaemonServer,
+} from "../index.ts";
+
+let daemon: DaemonServer | undefined;
+let recognizer: WebSocketServer | undefined;
+let dataDir: string | undefined;
+let microphone: WebSocket | undefined;
+let synthesizer: ReturnType<typeof createServer> | undefined;
+
+afterEach(async () => {
+  microphone?.terminate();
+  await daemon?.close();
+  if (recognizer !== undefined) {
+    for (const client of recognizer.clients) client.terminate();
+    recognizer.close();
+  }
+  if (synthesizer !== undefined) {
+    await new Promise<void>((resolve) =>
+      synthesizer?.close(() => {
+        resolve();
+      }),
+    );
+    synthesizer = undefined;
+  }
+  if (dataDir !== undefined) rmSync(dataDir, { recursive: true, force: true });
+});
+
+function wireJson(data: RawData): unknown {
+  const bytes = Array.isArray(data)
+    ? Buffer.concat(data)
+    : Buffer.isBuffer(data)
+      ? data
+      : Buffer.from(data);
+  return JSON.parse(bytes.toString("utf8")) as unknown;
+}
+
+async function signIn(port: number) {
+  const login = await fetch(`http://127.0.0.1:${String(port)}/auth/sign-in`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ username: "owner", password: "example-voice-owner-password" }),
+  });
+  return ProfileSessionSchema.parse(await login.json());
+}
+
+it("speaks the reply to a turn from the same Main Agent Thread", async () => {
+  dataDir = mkdtempSync(join(tmpdir(), "alfred-voice-test-"));
+  const reply = "Certo, ho aggiunto il pane alla lista della spesa.";
+  const runtime = createStubAgentRuntime({ replyText: () => reply });
+  const profiles = openProfileRuntimes(dataDir, () => Promise.resolve(runtime));
+  await profiles.store.bootstrap("owner", "example-voice-owner-password");
+  const spoken: unknown[] = [];
+  synthesizer = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => {
+      chunks.push(chunk);
+    });
+    req.once("end", () => {
+      spoken.push(wireJson(chunks));
+      res.writeHead(200, { "content-type": "audio/wav" });
+      res.end("RIFF");
+    });
+  });
+  synthesizer.listen(0, "127.0.0.1");
+  await once(synthesizer, "listening");
+  const address = synthesizer.address();
+  if (address === null || typeof address === "string") throw new Error("Missing speech port");
+  daemon = await startDaemonServer({
+    profiles,
+    voice: {
+      recognitionUrl: "ws://127.0.0.1:8080/v1/audio/transcriptions/realtime",
+      synthesisUrl: `http://127.0.0.1:${String(address.port)}/v1/audio/speech`,
+    },
+  });
+  const { token } = await signIn(daemon.port);
+  const url = `http://127.0.0.1:${String(daemon.port)}/voice/reply`;
+  const headers = { "content-type": "application/json", authorization: `Bearer ${token}` };
+  const body = JSON.stringify({
+    requestId: "voice-test-turn",
+    language: "auto",
+    fallbackLanguage: "en",
+  });
+  expect((await fetch(url, { method: "POST", headers, body })).status).toBe(202);
+  await runtime.submit({
+    threadId: DEFAULT_MAIN_THREAD_ID,
+    requestId: "voice-test-turn",
+    text: "Saluta",
+  });
+  const response = await fetch(url, { method: "POST", headers, body });
+  expect(response.status).toBe(200);
+  expect(await response.text()).toBe("RIFF");
+  expect(spoken).toEqual([{ input: reply, language: "it", response_format: "wav" }]);
+});
+
+it("streams a Profile's microphone to the local recognizer and returns editable final text", async () => {
+  dataDir = mkdtempSync(join(tmpdir(), "alfred-voice-test-"));
+  const profiles = openProfileRuntimes(dataDir, () => Promise.resolve(createStubAgentRuntime()));
+  await profiles.store.bootstrap("owner", "example-voice-owner-password");
+  const upstreamMessages: unknown[] = [];
+  recognizer = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await once(recognizer, "listening");
+  const address = recognizer.address();
+  if (address === null || typeof address === "string") throw new Error("Missing speech port");
+  recognizer.on("connection", (socket) => {
+    socket.send(JSON.stringify({ type: "session.created" }));
+    socket.on("message", (data, binary) => {
+      if (binary) {
+        socket.send(
+          JSON.stringify({
+            type: "conversation.item.input_audio_transcription.delta",
+            delta: "Buon",
+          }),
+        );
+        socket.send(
+          JSON.stringify({
+            type: "conversation.item.input_audio_transcription.delta",
+            delta: " giorno",
+          }),
+        );
+        return;
+      }
+      const message = wireJson(data) as { type: string };
+      upstreamMessages.push(message);
+      if (message.type === "session.update") {
+        socket.send(JSON.stringify({ type: "session.updated" }));
+      }
+      if (message.type === "input_audio_buffer.commit") {
+        socket.send(
+          JSON.stringify({
+            type: "conversation.item.input_audio_transcription.completed",
+            transcript: "Buongiorno",
+          }),
+        );
+        socket.send(JSON.stringify({ type: "input_audio_buffer.committed" }));
+      }
+    });
+  });
+  const voice = {
+    recognitionUrl: `ws://127.0.0.1:${String(address.port)}/v1/audio/transcriptions/realtime`,
+  };
+  try {
+    daemon = await startDaemonServer({ profiles, voice });
+  } catch (error) {
+    await profiles.close();
+    throw error;
+  }
+  const { token } = await signIn(daemon.port);
+  microphone = new WebSocket(`ws://127.0.0.1:${String(daemon.port)}/voice`);
+  const messages: unknown[] = [];
+  microphone.on("message", (data) => messages.push(wireJson(data)));
+  await once(microphone, "open");
+  microphone.send(JSON.stringify({ type: "start", token, language: "it", mode: "dictation" }));
+  await expect.poll(() => messages).toEqual([{ type: "ready" }]);
+  microphone.send(Buffer.from([0, 0, 0, 0]));
+  await expect.poll(() => messages).toContainEqual({ type: "partial", text: "Buon giorno" });
+  microphone.send(JSON.stringify({ type: "stop" }));
+  await expect.poll(() => messages).toContainEqual({ type: "final", text: "Buongiorno" });
+  expect(upstreamMessages).toContainEqual({
+    type: "session.update",
+    session: { language: "it", sample_rate: 16_000 },
+  });
+});

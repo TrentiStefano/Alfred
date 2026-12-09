@@ -7,6 +7,8 @@ import 'package:alfred_client/app.dart';
 import 'package:alfred_client/desktop_title_bar.dart';
 import 'package:alfred_client/profile_client.dart';
 import 'package:alfred_client/push_bridge.dart';
+import 'package:alfred_client/thread_screen.dart';
+import 'package:alfred_client/voice_audio.dart';
 import 'package:alfred_client/ws_client.dart';
 import 'package:alfred_client/ws_protocol.dart';
 import 'package:flutter/gestures.dart';
@@ -51,9 +53,11 @@ class _FakeWebSocketSink implements WebSocketSink {
 
 class _FakeWebSocketChannel extends StreamChannelMixin<Object?>
     implements WebSocketChannel {
-  _FakeWebSocketChannel({Completer<void>? readyCompleter})
-    : _controller = StreamChannelController<Object?>(sync: true),
-      _readyCompleter = readyCompleter ?? (Completer<void>()..complete()) {
+  _FakeWebSocketChannel({
+    Completer<void>? readyCompleter,
+    void Function(Object?)? receiveRaw,
+  }) : _controller = StreamChannelController<Object?>(sync: true),
+       _readyCompleter = readyCompleter ?? (Completer<void>()..complete()) {
     _sink = _FakeWebSocketSink(_controller.foreign.sink, (
       int? closeCode,
       String? closeReason,
@@ -62,6 +66,10 @@ class _FakeWebSocketChannel extends StreamChannelMixin<Object?>
       _closeReason = closeReason;
     });
     _localSubscription = _controller.local.stream.listen((Object? raw) {
+      if (receiveRaw != null) {
+        receiveRaw(raw);
+        return;
+      }
       final ClientMessage msg = ClientMessage.fromJsonObject(
         jsonDecode(raw! as String),
       );
@@ -92,8 +100,15 @@ class _FakeWebSocketChannel extends StreamChannelMixin<Object?>
   }
 
   void sendFromServer(DaemonMessage message) {
-    _controller.local.sink.add(jsonEncode(message.toJson()));
+    sendRaw(message.toJson());
   }
+
+  void sendRaw(Map<String, Object?> event) {
+    _controller.local.sink.add(jsonEncode(event));
+  }
+
+  Iterable<ClientSubmitMessage> get submissions =>
+      _inbox.whereType<ClientSubmitMessage>();
 
   void closeFromServer([int? closeCode, String? closeReason]) {
     _closeCode = closeCode;
@@ -154,6 +169,26 @@ class _MemorySessionStorage implements ProfileSessionStorage {
   Future<void> write(String key, String? token) async {
     this.token = token;
   }
+}
+
+final class _FakeVoiceAudio implements VoiceAudio {
+  @override
+  Future<void> start(
+    void Function(Uint8List) onChunk,
+    void Function() onLost,
+  ) async {}
+
+  @override
+  void stop() {}
+
+  @override
+  Future<void> play(Uint8List wav) async {}
+
+  @override
+  void interrupt() {}
+
+  @override
+  void dispose() {}
 }
 
 const String _digest =
@@ -1845,6 +1880,8 @@ void main() {
           case '/auth/sign-out':
             signedOut.add(auth!);
             return http.Response('{}', 200);
+          case '/voice/status':
+            return http.Response('{"dictation":false}', 200);
           default:
             throw StateError('Unexpected route ${request.url.path}');
         }
@@ -1987,6 +2024,98 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Settings'), findsOneWidget);
   });
+
+  testWidgets(
+    'desktop dictation sends only the final transcript when enabled',
+    (WidgetTester tester) async {
+      final _MemorySessionStorage storage = _MemorySessionStorage();
+      final _FakeWebSocketChannel thread = _FakeWebSocketChannel();
+      final List<Object?> voiceCommands = <Object?>[];
+      late _FakeWebSocketChannel voice;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ThreadScreen(
+            daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+            sessionToken: 'test-token',
+            dictationStorage: (storage: storage, key: 'dictation-test'),
+            voiceAudio: _FakeVoiceAudio(),
+            httpClient: MockClient(
+              (http.Request request) async => switch (request.url.path) {
+                '/voice/status' => http.Response('{"dictation":true}', 200),
+                '/health' => http.Response(
+                  '{"ok":true,"service":"alfred-daemon","protocolVersion":1}',
+                  200,
+                ),
+                _ => http.Response('{}', 404),
+              },
+            ),
+            webSocketChannelFactory: (Uri uri) => uri.path == '/voice'
+                ? voice = _FakeWebSocketChannel(receiveRaw: voiceCommands.add)
+                : thread,
+          ),
+        ),
+      );
+      await tester.pump();
+      thread.sendFromServer(
+        const DaemonSnapshotMessage(
+          protocolVersion: 1,
+          seq: 0,
+          thread: ThreadSnapshot(
+            id: kDefaultMainThreadId,
+            agentName: kDefaultMainAgentName,
+            status: ThreadStatus.idle,
+            messages: <ThreadMessage>[],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      Future<void> finalize(String transcript) async {
+        await tester.tap(find.byTooltip('Dictate'));
+        await tester.pump();
+        voice.sendRaw(<String, Object?>{'type': 'ready'});
+        voice.sendRaw(<String, Object?>{
+          'type': 'partial',
+          'text': 'Live words',
+        });
+        await tester.pump();
+        expect(find.text('Live words'), findsOneWidget);
+        expect(thread.submissions, isEmpty);
+        await tester.tap(find.byTooltip('Finish dictation'));
+        await tester.pump();
+        expect(voiceCommands.last, '{"type":"stop"}');
+        expect(thread.submissions, isEmpty);
+        voice.sendRaw(<String, Object?>{'type': 'final', 'text': transcript});
+        await tester.pumpAndSettle();
+      }
+
+      await finalize('Editable dictation');
+      expect(find.text('Editable dictation'), findsOneWidget);
+      expect(thread.submissions, isEmpty);
+
+      await tester.tap(find.bySemanticsLabel('Settings'));
+      await tester.pumpAndSettle();
+      final Finder toggle = find.widgetWithText(
+        SwitchListTile,
+        'Send dictation automatically',
+      );
+      expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+      expect(storage.token, 'true');
+
+      await tester.tap(find.bySemanticsLabel(kDefaultMainAgentName));
+      await tester.pumpAndSettle();
+      await finalize('Check my inbox');
+      expect(thread.submissions.single.text, 'Check my inbox');
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller?.text,
+        'Editable dictation',
+      );
+    },
+  );
 
   testWidgets('Thread details start closed and show the live Thread', (
     WidgetTester tester,

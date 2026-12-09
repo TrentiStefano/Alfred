@@ -659,10 +659,10 @@ class AlfredWsClient extends ChangeNotifier {
   }
 
   /// Sends an Owner prompt on the active Thread with a unique `requestId`.
-  void submitPrompt(String text) {
+  String? submitPrompt(String text) {
     final WebSocketChannel? channel = _channel;
     if (!canSubmit || channel == null || text.trim().isEmpty) {
-      return;
+      return null;
     }
     final String requestId = _requestIdGenerator();
     final String threadId = _thread?.id ?? kDefaultMainThreadId;
@@ -680,6 +680,7 @@ class AlfredWsClient extends ChangeNotifier {
     );
     channel.sink.add(jsonEncode(submit.toJson()));
     notifyListeners();
+    return requestId;
   }
 
   void _cancelReconnectTimer() {

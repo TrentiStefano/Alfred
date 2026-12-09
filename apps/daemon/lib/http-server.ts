@@ -3,6 +3,8 @@ import type { AddressInfo } from "node:net";
 import { createHealthResponse } from "@alfred/protocol";
 import { createStubAgentRuntime, type AgentRuntime } from "./agent-runtime.ts";
 import { attachWebSocketServer } from "./ws-server.ts";
+import { createVoiceEndpoint, type VoiceOptions } from "./voice.ts";
+import { createVoiceReply } from "./voice-reply.ts";
 import { profileHttp } from "./profile-http.ts";
 import type { ProfileAccess } from "./profiles.ts";
 import { startApprovalExpiry } from "./approval-answers.ts";
@@ -14,6 +16,7 @@ export interface DaemonServerOptions {
   host?: string;
   port?: number;
   agentRuntime?: AgentRuntime;
+  voice?: VoiceOptions;
   profiles?: ProfileAccess;
   /** Directory holding the built web client, served from the daemon's own origin. */
   webRoot?: string;
@@ -80,11 +83,32 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     options.profiles === undefined || options.pushPublicKey === undefined
       ? undefined
       : pushHttp(options.profiles.store, options.pushPublicKey, options.pushEndpoints);
+  const voice =
+    options.voice === undefined || options.profiles === undefined
+      ? undefined
+      : createVoiceEndpoint(options.voice, options.profiles.store);
+  const voiceReply =
+    options.voice?.synthesisUrl === undefined || options.profiles === undefined
+      ? undefined
+      : createVoiceReply(options.voice.synthesisUrl, options.profiles);
   // The API always answers first; the web app only serves what no API route claims.
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const method = req.method ?? "GET";
     const path = (req.url ?? "/").split("?")[0] ?? "/";
     if (handleApiRequest(method, path, res)) return;
+    if (method === "GET" && path === "/voice/status") {
+      sendJson(res, 200, {
+        dictation: voice !== undefined,
+        conversation: voiceReply !== undefined,
+      });
+      return;
+    }
+    if (method === "POST" && path === "/voice/reply" && voiceReply !== undefined) {
+      void voiceReply(req, res).catch(() => {
+        sendFailure(res);
+      });
+      return;
+    }
     if (push !== undefined && (path === "/auth/push" || path.startsWith("/auth/push/"))) {
       void push(req, path, (status, payload) => {
         sendJson(res, status, payload);
@@ -128,7 +152,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         sendFailure(res);
       });
   });
-  const wsServer = attachWebSocketServer(server, runtime, options.profiles);
+  const wsServer = attachWebSocketServer(server, runtime, options.profiles, voice);
 
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
@@ -153,7 +177,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     port: address.port,
     close: async () => {
       stopExpiry?.();
-      await wsServer.close();
+      await Promise.all([wsServer.close(), voice?.close()]);
       server.closeIdleConnections();
       await new Promise<void>((resolve, reject) => {
         server.close((err) => {
