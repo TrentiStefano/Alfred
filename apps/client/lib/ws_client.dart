@@ -710,6 +710,28 @@ class AlfredWsClient extends ChangeNotifier {
     return List<Approval>.unmodifiable(next);
   }
 
+  /// Whether the Agent is working on a turn in this Thread that the Profile
+  /// may stop. A delegated Thread is read-only: its Main Agent Thread stops it.
+  bool get canStop =>
+      !_disposed &&
+      _channel != null &&
+      _handshaked &&
+      !_fatalProtocolError &&
+      _thread?.kind != ThreadKind.delegated &&
+      (_thread?.activity != null ||
+          _status == ThreadConnectionStatus.streaming);
+
+  /// Stops the Agent's current turn in the active Thread, cancelling its
+  /// in-flight Delegations. The Thread's deltas show the turn ending.
+  void stopTurn() {
+    final WebSocketChannel? channel = _channel;
+    if (!canStop || channel == null) return;
+    final String threadId = _thread?.id ?? _threadId ?? kDefaultMainThreadId;
+    channel.sink.add(
+      jsonEncode(ClientStopMessage(threadId: threadId).toJson()),
+    );
+  }
+
   /// Sends an Owner prompt on the active Thread with a unique `requestId`.
   String? submitPrompt(String text) {
     final WebSocketChannel? channel = _channel;

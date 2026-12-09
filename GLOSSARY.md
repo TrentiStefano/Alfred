@@ -88,7 +88,7 @@ _Avoid_: hook, event, job
 ### Human in the loop
 
 **Approval**:
-A `write` or `destructive` **Tool** call, or a **Module** change such as a **Shopping List** batch, that has been parked until a person with the required authority accepts or rejects it exactly as shown. Each **Profile** answers its Approvals in one inbox. It goes to the **Profile** whose **Agent** made the call, and to the **Owner** only when an Owner rule requires it. An unanswered Approval expires and counts as rejected.
+A `write` or `destructive` **Tool** call, or a **Module** change such as a **Shopping List** batch, that has been parked until a person with the required authority accepts or rejects it exactly as shown. Each **Profile** answers its Approvals in one inbox. It goes to the **Profile** whose **Agent** made the call, and to the **Owner** only when an Owner rule requires it. An unanswered Approval expires and counts as rejected. An Approval whose work was stopped, such as a Delegation the **Profile** stopped, is cancelled and leaves the inbox.
 _Avoid_: confirmation, permission request
 
 **Standing Approval**:

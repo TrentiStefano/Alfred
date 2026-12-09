@@ -154,11 +154,16 @@ const callTool = (name: string, text: string, id: string) =>
 
 /** A promise with its resolver, to hold a scripted model step until another one has run. */
 function gate(): { opened: Promise<void>; open(): void } {
-  let open = () => undefined as void;
+  const opens: (() => void)[] = [];
   const opened = new Promise<void>((resolve) => {
-    open = resolve;
+    opens.push(resolve);
   });
-  return { opened, open };
+  return {
+    opened,
+    open: () => {
+      for (const open of opens) open();
+    },
+  };
 }
 
 interface Script {
@@ -400,7 +405,10 @@ describe("Delegation under concurrency, Stop and restarts", () => {
       .poll(async () => (await daemon.snapshot(NOTES_THREAD)).status)
       .not.toBe("streaming");
     expect((await daemon.snapshot(NOTES_THREAD)).queued).toBeUndefined();
-    expect((await daemon.snapshot("main")).status).not.toBe("streaming");
+    // The status line cleared with the turn.
+    const stopped = await daemon.snapshot("main");
+    expect(stopped.status).not.toBe("streaming");
+    expect(stopped.activity).toBeUndefined();
     expect(daemon.notes.state.callCount).toBe(1);
     expect(daemon.main.state.callCount).toBe(1);
     expect(daemon.store.demoNotes.list("owner")).toEqual([]);

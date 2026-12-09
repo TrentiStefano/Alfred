@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:alfred_client/activity_status_line.dart';
 import 'package:alfred_client/agent_appearance.dart';
 import 'package:alfred_client/app.dart';
+import 'package:alfred_client/approval_card.dart';
 import 'package:alfred_client/desktop_title_bar.dart';
 import 'package:alfred_client/handoff_card.dart';
 import 'package:alfred_client/profile_client.dart';
@@ -3815,6 +3816,102 @@ void main() {
         ),
         findsOneWidget,
       );
+    });
+
+    Approval stoppableApproval(ApprovalStatus status) => Approval(
+      id: 'apv-delegated',
+      agentName: 'Shopping',
+      agentId: 'shopping',
+      threadId: 'delegated:shopping:main',
+      delegatedFrom: kDefaultMainThreadId,
+      tool: 'alfred_save_note',
+      toolLabel: 'Save a note',
+      risk: ApprovalRisk.write,
+      arguments: const <String, Object?>{'text': 'Buy stamps'},
+      digest: _digest,
+      status: status,
+      createdAt: '2026-12-06T12:00:00.000Z',
+      expiresAt: '2026-12-13T12:00:00.000Z',
+    );
+
+    const AgentActivity askingShopping = AgentActivity(
+      agentId: 'main',
+      label: 'Asking Shopping…',
+      delegation: ActivityDelegation(
+        agentId: 'shopping',
+        threadId: 'delegated:shopping:main',
+      ),
+    );
+
+    testWidgets(
+      'Stop ends the Main Agent turn, and its cancelled Approval leaves the Thread',
+      (WidgetTester tester) async {
+        final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
+          tester,
+        );
+        expect(find.widgetWithText(OutlinedButton, 'Stop'), findsNothing);
+
+        sendActivity(channels.last, 1, askingShopping);
+        channels.last.sendFromServer(
+          DaemonDeltaMessage(
+            protocolVersion: 1,
+            threadId: kDefaultMainThreadId,
+            seq: 2,
+            event: DeltaApprovalEvent(
+              approval: stoppableApproval(ApprovalStatus.pending),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(find.byType(ApprovalCard), findsOneWidget);
+
+        await tester.tap(find.widgetWithText(OutlinedButton, 'Stop'));
+        await tester.pump(const Duration(milliseconds: 100));
+        final ClientMessage stop = await channels.last.nextClientMessage();
+        expect(stop, isA<ClientStopMessage>());
+        expect((stop as ClientStopMessage).threadId, kDefaultMainThreadId);
+
+        channels.last.sendFromServer(
+          DaemonDeltaMessage(
+            protocolVersion: 1,
+            threadId: kDefaultMainThreadId,
+            seq: 3,
+            event: DeltaApprovalEvent(
+              approval: stoppableApproval(ApprovalStatus.cancelled),
+            ),
+          ),
+        );
+        sendActivity(channels.last, 4, null);
+        await tester.pumpAndSettle();
+        expect(find.byType(ApprovalCard), findsNothing);
+        expect(find.byType(ActivityStatusLine), findsNothing);
+        expect(find.widgetWithText(OutlinedButton, 'Stop'), findsNothing);
+      },
+    );
+
+    testWidgets('a read-only delegated Thread offers no Stop', (
+      WidgetTester tester,
+    ) async {
+      final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
+        tester,
+      );
+      sendActivity(channels.last, 1, askingShopping);
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tap(find.text('Asking Shopping…'));
+      await openDelegatedThread(tester, channels);
+      channels.last.sendFromServer(
+        const DaemonDeltaMessage(
+          protocolVersion: 1,
+          threadId: 'delegated:shopping:main',
+          seq: 4,
+          event: DeltaActivityEvent(
+            activity: AgentActivity(agentId: 'shopping', label: 'Thinking…'),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('Thinking…'), findsOneWidget);
+      expect(find.widgetWithText(OutlinedButton, 'Stop'), findsNothing);
     });
   });
 }

@@ -1238,6 +1238,13 @@ class _ThreadScreenState extends State<ThreadScreen>
                 if (_voice case final VoiceInput voice when voice.enabled)
                   ..._voiceControls(voice, canSubmit),
                 const SizedBox(width: 8),
+                if (_client.canStop) ...<Widget>[
+                  OutlinedButton(
+                    onPressed: _client.stopTurn,
+                    child: const Text('Stop'),
+                  ),
+                  const SizedBox(width: 8),
+                ],
                 FilledButton(
                   onPressed:
                       canSubmit && _hasDraft && !(_voice?.active ?? false)
