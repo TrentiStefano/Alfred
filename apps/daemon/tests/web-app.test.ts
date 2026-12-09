@@ -81,6 +81,24 @@ describe("daemon serves the web app from its own origin", () => {
     expect(icon.headers.get("content-type")).toBe("image/png");
   });
 
+  it("answers a repeat request for an unchanged file with 304, so a launch revalidates cheaply", async () => {
+    const origin = await start();
+
+    for (const path of ["/main.dart.js", "/"]) {
+      const first = await fetch(`${origin}${path}`);
+      const etag = first.headers.get("etag");
+      expect(etag, path).not.toBeNull();
+      await first.arrayBuffer();
+
+      const again = await fetch(`${origin}${path}`, { headers: { "if-none-match": etag ?? "" } });
+      expect(again.status, path).toBe(304);
+      expect(await again.text(), path).toBe("");
+
+      const other = await fetch(`${origin}${path}`, { headers: { "if-none-match": 'W/"0-0"' } });
+      expect(other.status, path).toBe(200);
+    }
+  });
+
   it("opens app deep links on the app shell", async () => {
     const origin = await start();
     const response = await fetch(`${origin}/approvals/abc123`);
