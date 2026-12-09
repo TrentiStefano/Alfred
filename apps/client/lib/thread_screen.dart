@@ -1398,7 +1398,7 @@ class _ThreadScreenState extends State<ThreadScreen>
     if (mounted) setState(() {});
   }
 
-  List<Widget> _voiceControls(VoiceInput voice, bool canSubmit) => <Widget>[
+  List<Widget> _voiceControls(VoiceInput voice, bool canStartVoice) => <Widget>[
     if (voice.active)
       IconButton(
         tooltip: voice.handsFree ? 'Stop voice mode' : 'Cancel dictation',
@@ -1433,13 +1433,13 @@ class _ThreadScreenState extends State<ThreadScreen>
         tooltip: voice.active ? 'Finish dictation' : 'Dictate',
         onPressed: voice.active
             ? (voice.listening ? voice.stop : null)
-            : (canSubmit ? () => unawaited(voice.start()) : null),
+            : (canStartVoice ? () => unawaited(voice.start()) : null),
         icon: Icon(voice.active ? Icons.stop_circle_outlined : Icons.mic_none),
       ),
     if (voice.conversationEnabled && !voice.active)
       IconButton(
         tooltip: 'Start voice mode',
-        onPressed: canSubmit && _client.pendingApprovals.isEmpty
+        onPressed: canStartVoice && _client.pendingApprovals.isEmpty
             ? () => unawaited(voice.start(handsFree: true))
             : null,
         icon: const Icon(Icons.headset_mic_outlined),
@@ -1501,6 +1501,9 @@ class _ThreadScreenState extends State<ThreadScreen>
   Widget _buildComposer(String agentName) {
     final bool canSubmit =
         _client.canSubmit && _client.pendingRequestId == null;
+    // A message sent mid-turn queues on the daemon; voice waits for the reply.
+    final bool canStartVoice =
+        canSubmit && _client.status != ThreadConnectionStatus.streaming;
     final ColorScheme colors = Theme.of(context).colorScheme;
     final VoiceInput? voice = _voice;
     final bool showVoice = voice != null && voice.enabled;
@@ -1556,7 +1559,7 @@ class _ThreadScreenState extends State<ThreadScreen>
                     const SizedBox(height: 4),
                     Row(
                       children: <Widget>[
-                        if (showVoice) ..._voiceControls(voice, canSubmit),
+                        if (showVoice) ..._voiceControls(voice, canStartVoice),
                         const Spacer(),
                         if (showStopPill) ...<Widget>[
                           OutlinedButton(

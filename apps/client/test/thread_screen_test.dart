@@ -5113,6 +5113,141 @@ void main() {
         expect(stopMsg, isA<ClientStopMessage>());
       },
     );
+
+    testWidgets(
+      'a follow-up sent while the reply streams is queued, and voice waits',
+      (WidgetTester tester) async {
+        _setViewport(tester, const Size(390, 844));
+        final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: ThreadScreen(
+              daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+              sessionToken: 'test-token',
+              voiceAudio: _FakeVoiceAudio(),
+              httpClient: MockClient(
+                (http.Request request) async => switch (request.url.path) {
+                  '/voice/status' => http.Response(
+                    '{"dictation":true,"conversation":true}',
+                    200,
+                  ),
+                  '/health' => http.Response(
+                    '{"ok":true,"service":"alfred-daemon","protocolVersion":1}',
+                    200,
+                  ),
+                  _ => http.Response('{}', 404),
+                },
+              ),
+              webSocketChannelFactory: (Uri _) => channel,
+              requestIdGenerator: () => 'req-stream-queue-1',
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(await channel.nextClientMessage(), isA<ClientHelloMessage>());
+        channel.sendFromServer(
+          const DaemonSnapshotMessage(
+            protocolVersion: 1,
+            seq: 0,
+            thread: ThreadSnapshot(
+              id: kDefaultMainThreadId,
+              agentName: kDefaultMainAgentName,
+              status: ThreadStatus.idle,
+              messages: <ThreadMessage>[],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Enter real ThreadConnectionStatus.streaming via DeltaTurnStartEvent.
+        channel.sendFromServer(
+          const DaemonDeltaMessage(
+            protocolVersion: 1,
+            threadId: kDefaultMainThreadId,
+            seq: 1,
+            event: DeltaTurnStartEvent(
+              messageId: 'msg-agent-1',
+              role: ThreadMessageRole.agent,
+              createdAt: '2026-12-09T10:00:00.000Z',
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.text('Streaming'), findsOneWidget);
+        expect(find.byTooltip('Stop'), findsOneWidget);
+
+        // Dictation and Voice mode stay disabled while streaming.
+        final IconButton dictateButton = tester.widget<IconButton>(
+          find.ancestor(
+            of: find.byTooltip('Dictate'),
+            matching: find.byType(IconButton),
+          ),
+        );
+        expect(dictateButton.onPressed, isNull);
+        final IconButton voiceModeButton = tester.widget<IconButton>(
+          find.ancestor(
+            of: find.byTooltip('Start voice mode'),
+            matching: find.byType(IconButton),
+          ),
+        );
+        expect(voiceModeButton.onPressed, isNull);
+
+        // Entering a follow-up draft shows compact Stop pill + active Send.
+        await tester.enterText(find.byType(TextField), 'Queue while streaming');
+        await tester.pump();
+
+        final Finder stopPillFinder = find.widgetWithText(
+          OutlinedButton,
+          'Stop',
+        );
+        final Finder sendFinder = find.byTooltip('Send');
+        expect(stopPillFinder, findsOneWidget);
+        expect(sendFinder, findsOneWidget);
+
+        final IconButton sendButton = tester.widget<IconButton>(
+          find.ancestor(of: sendFinder, matching: find.byType(IconButton)),
+        );
+        expect(sendButton.onPressed, isNotNull);
+
+        await tester.tap(sendFinder);
+        await tester.pump();
+        final ClientMessage submitted = await channel.nextClientMessage();
+        expect(submitted, isA<ClientSubmitMessage>());
+        expect(
+          (submitted as ClientSubmitMessage).text,
+          'Queue while streaming',
+        );
+
+        // The daemon admits it to the running turn's inbox: it shows as queued.
+        channel.sendFromServer(
+          const DaemonAckMessage(
+            threadId: kDefaultMainThreadId,
+            requestId: 'req-stream-queue-1',
+            submissionId: 'sub-stream-queue-1',
+          ),
+        );
+        channel.sendFromServer(
+          const DaemonDeltaMessage(
+            protocolVersion: 1,
+            threadId: kDefaultMainThreadId,
+            seq: 2,
+            event: DeltaQueuedEvent(
+              messages: <QueuedMessage>[
+                QueuedMessage(
+                  id: 'queued-1',
+                  requestId: 'req-stream-queue-1',
+                  text: 'Queue while streaming',
+                ),
+              ],
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.text('Queued'), findsOneWidget);
+        expect(find.text('Streaming'), findsOneWidget);
+      },
+    );
   });
 
   group('Thread transcript refresh', () {

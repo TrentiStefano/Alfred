@@ -133,6 +133,7 @@ class AlfredWsClient extends ChangeNotifier {
       _handshaked &&
       !_fatalProtocolError &&
       (_status == ThreadConnectionStatus.connected ||
+          _status == ThreadConnectionStatus.streaming ||
           _status == ThreadConnectionStatus.error);
 
   /// Serves [threadId] from now on, such as a Subagent's direct Thread: the
