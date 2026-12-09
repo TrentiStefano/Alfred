@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'alfred_theme.dart';
 import 'desktop_menu_bar.dart';
 import 'desktop_title_bar.dart';
+import 'phone_route.dart';
 import 'profile_client.dart';
 import 'push_bridge.dart';
 
@@ -42,6 +43,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
   ProfileSession? _session;
   bool _busy = false;
   bool _showProfile = false;
+
+  /// On the phone the Profile panel is a page over the Thread, not a flag.
+  bool _profilePageOpen = false;
+
+  /// Bumped on every [setState], so the pushed Profile page rebuilds with it.
+  final ValueNotifier<int> _revision = ValueNotifier<int>(0);
   bool _switching = false;
   bool _restoreFailed = false;
   Timer? _restoreRetry;
@@ -63,12 +70,29 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   /// Leaves the Profile panel for the Permissions page.
   void _openPermissions() {
-    setState(() => _showProfile = false);
+    _closeProfile();
     _permissionsRequests.value += 1;
   }
 
   @override
+  void setState(VoidCallback fn) {
+    super.setState(fn);
+    _revision.value += 1;
+  }
+
+  /// Leaves the Profile panel: pops its page on the phone.
+  void _closeProfile() {
+    if (_profilePageOpen) {
+      _profilePageOpen = false;
+      Navigator.of(context).pop();
+    } else {
+      setState(() => _showProfile = false);
+    }
+  }
+
+  @override
   void dispose() {
+    _revision.dispose();
     _permissionsRequests.dispose();
     _restoreRetry?.cancel();
     if (widget.httpClient == null) _http.close();
@@ -164,7 +188,25 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Future<void> _openProfile(ProfileSession session) async {
-    setState(() => _showProfile = true);
+    if (isPhoneLayout(context)) {
+      _profilePageOpen = true;
+      unawaited(
+        pushPhonePage<void>(
+          context,
+          (BuildContext _) => ListenableBuilder(
+            listenable: _revision,
+            builder: (BuildContext _, Widget? _) {
+              final ProfileSession? current = _session;
+              return current == null
+                  ? const SizedBox.shrink()
+                  : _profilePanel(current);
+            },
+          ),
+        ).whenComplete(() => _profilePageOpen = false),
+      );
+    } else {
+      setState(() => _showProfile = true);
+    }
     if (session.profile.owner) {
       await _run(() async {
         final List<AlfredProfile> profiles = await _client.profiles(
@@ -646,7 +688,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   ),
                 ],
                 TextButton(
-                  onPressed: () => setState(() => _showProfile = false),
+                  onPressed: _closeProfile,
                   child: const Text('Back to Alfred'),
                 ),
               ],

@@ -4,14 +4,18 @@ import 'dart:io';
 
 import 'package:alfred_client/activity_status_line.dart';
 import 'package:alfred_client/agent_appearance.dart';
+import 'package:alfred_client/agent_editor.dart';
 import 'package:alfred_client/alfred_theme.dart';
 import 'package:alfred_client/app.dart';
 import 'package:alfred_client/approval_card.dart';
+import 'package:alfred_client/approvals_screen.dart';
 import 'package:alfred_client/desktop_title_bar.dart';
 import 'package:alfred_client/floating_surface.dart';
 import 'package:alfred_client/handoff_card.dart';
+import 'package:alfred_client/permissions_screen.dart';
 import 'package:alfred_client/profile_client.dart';
 import 'package:alfred_client/push_bridge.dart';
+import 'package:alfred_client/shopping_list_screen.dart';
 import 'package:alfred_client/thread_screen.dart';
 import 'package:alfred_client/voice_audio.dart';
 import 'package:alfred_client/voice_mode_screen.dart';
@@ -6123,5 +6127,156 @@ void main() {
         expect(actions.single['name'], 'submit');
       },
     );
+  });
+  group('iPhone secondary pages with an edge back swipe', () {
+    Future<void> pumpPhone(
+      WidgetTester tester, {
+      String? initialApprovalId,
+    }) async {
+      _setViewport(tester, const Size(390, 844));
+      await _pumpSignedInWaitingThread(
+        tester,
+        approvals: const <Approval>[_pendingNote],
+        rules: () => const <Map<String, Object?>>[],
+        username: 'owner',
+      );
+    }
+
+    final Finder thread = find.byTooltip('Navigation');
+
+    Future<void> openFromSheet(WidgetTester tester, String item) async {
+      await tester.tap(thread);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(item));
+      await tester.pumpAndSettle();
+    }
+
+    // Each secondary page, how to open it, and how to recognise it.
+    final List<(String, Future<void> Function(WidgetTester), Finder)> pages =
+        <(String, Future<void> Function(WidgetTester), Finder)>[
+          (
+            'Approvals inbox',
+            (WidgetTester tester) async {
+              await tester.tap(find.byTooltip('Approvals: 1 waiting'));
+              await tester.pumpAndSettle();
+            },
+            find.byType(ApprovalsScreen),
+          ),
+          (
+            'Settings',
+            (WidgetTester tester) => openFromSheet(tester, 'Settings'),
+            find.byType(HealthCheckScreen),
+          ),
+          (
+            'Permissions',
+            (WidgetTester tester) async {
+              await openFromSheet(tester, 'Settings');
+              await tester.tap(find.text('Permissions'));
+              await tester.pumpAndSettle();
+            },
+            find.byType(PermissionsScreen),
+          ),
+          (
+            'Profile',
+            (WidgetTester tester) => openFromSheet(tester, 'Profile'),
+            find.text('Back to Alfred'),
+          ),
+          (
+            'Agent editor',
+            (WidgetTester tester) async {
+              await tester.tap(find.byType(AppBar).hitTestable().first);
+              await tester.pumpAndSettle();
+            },
+            find.byType(AgentEditor),
+          ),
+        ];
+    Future<void> dragFromEdge(
+      WidgetTester tester,
+      double dx, {
+      double from = 5,
+    }) async {
+      final TestGesture gesture = await tester.startGesture(Offset(from, 400));
+      for (int step = 0; step < 10; step++) {
+        await gesture.moveBy(Offset(dx / 10, 0));
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      await tester.pump(const Duration(milliseconds: 300));
+      await gesture.up();
+      await tester.pumpAndSettle();
+    }
+
+    for (final (
+          String name,
+          Future<void> Function(WidgetTester) open,
+          Finder page,
+        )
+        in pages) {
+      testWidgets('$name goes back on a long edge drag, a fling, and Back', (
+        WidgetTester tester,
+      ) async {
+        await pumpPhone(tester);
+        await open(tester);
+        expect(page, findsOneWidget);
+        expect(thread, findsNothing, reason: 'the Thread is beneath the page');
+
+        await dragFromEdge(tester, 60);
+        expect(page, findsOneWidget, reason: 'a short drag snaps back');
+
+        await dragFromEdge(tester, 30, from: 100);
+        expect(page, findsOneWidget, reason: 'outside the edge strip');
+
+        await dragFromEdge(tester, 300);
+        expect(page, findsNothing);
+        expect(thread, findsOneWidget);
+
+        await open(tester);
+        await tester.flingFrom(const Offset(5, 400), const Offset(80, 0), 2000);
+        await tester.pumpAndSettle();
+        expect(page, findsNothing);
+        expect(thread, findsOneWidget);
+
+        await open(tester);
+        final Finder backButton = find.byWidgetPredicate(
+          (Widget w) =>
+              w is IconButton &&
+              (w.tooltip == 'Back' || w.tooltip == 'Back to the Thread'),
+        );
+        await tester.tap(
+          backButton.evaluate().isNotEmpty
+              ? backButton
+              : find.text('Back to Alfred'),
+        );
+        await tester.pumpAndSettle();
+        expect(thread, findsOneWidget);
+      });
+    }
+
+    testWidgets('a deep link lands on the Approval with the Thread beneath', (
+      WidgetTester tester,
+    ) async {
+      _setViewport(tester, const Size(390, 844));
+      await _pumpWaitingThread(tester, initialApprovalId: 'apv-001');
+      expect(find.byType(ApprovalsScreen), findsOneWidget);
+      expect(find.byTooltip('Navigation'), findsNothing);
+      await dragFromEdge(tester, 300);
+      expect(find.byType(ApprovalsScreen), findsNothing);
+      expect(find.byTooltip('Navigation'), findsOneWidget);
+    });
+
+    testWidgets('the Shopping List is a page with an edge back swipe', (
+      WidgetTester tester,
+    ) async {
+      _setViewport(tester, const Size(390, 844));
+      await _pumpSignedInWaitingThread(
+        tester,
+        approvals: const <Approval>[],
+        rules: () => const <Map<String, Object?>>[],
+      );
+      await tester.tap(find.byTooltip('Shopping List'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ShoppingListScreen), findsOneWidget);
+      await dragFromEdge(tester, 300);
+      expect(find.byType(ShoppingListScreen), findsNothing);
+    });
   });
 }

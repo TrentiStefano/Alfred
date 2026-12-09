@@ -4,10 +4,18 @@ import 'agent_appearance.dart';
 import 'alfred_theme.dart';
 
 class AgentEditor extends StatefulWidget {
-  const AgentEditor({super.key, required this.appearance, this.onSave});
+  const AgentEditor({
+    super.key,
+    required this.appearance,
+    this.onSave,
+    this.asPage = false,
+  });
 
   final AgentAppearance appearance;
   final SaveAgentAppearance? onSave;
+
+  /// Shows the editor as a full page, as on the phone, instead of a dialog.
+  final bool asPage;
 
   @override
   State<AgentEditor> createState() => _AgentEditorState();
@@ -59,135 +67,146 @@ class _AgentEditorState extends State<AgentEditor> {
     final RoundedRectangleBorder pickerShape = RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(AlfredRadii.innerBlock),
     );
-    return PopScope(
-      canPop: !_saving,
-      child: AlertDialog(
-        title: const Text('Edit Agent'),
-        scrollable: true,
-        content: SizedBox(
-          width: 360,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
+    final Widget body = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: theme.colorScheme.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(AlfredRadii.innerBlock),
+            border: Border.all(color: theme.colorScheme.outlineVariant),
+          ),
+          child: Row(
             children: <Widget>[
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.surfaceContainerLow,
-                  borderRadius: BorderRadius.circular(AlfredRadii.innerBlock),
-                  border: Border.all(color: theme.colorScheme.outlineVariant),
-                ),
-                child: Row(
-                  children: <Widget>[
-                    AgentAvatarImage(avatar: _avatar, ink: _ink, size: 44),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Text(
-                        name.isEmpty ? 'Agent preview' : name,
-                        style: theme.textTheme.titleMedium,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ],
+              AgentAvatarImage(avatar: _avatar, ink: _ink, size: 44),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  name.isEmpty ? 'Agent preview' : name,
+                  style: theme.textTheme.titleMedium,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: _name,
-                enabled: !_saving,
-                autofocus: true,
-                textInputAction: TextInputAction.done,
-                onChanged: (String _) => setState(() {}),
-                decoration: InputDecoration(
-                  labelText: 'Name',
-                  errorText: name.isEmpty ? 'Enter an Agent name.' : null,
-                ),
-              ),
-              const SizedBox(height: 16),
-              Text('Avatar', style: theme.textTheme.labelLarge),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: <Widget>[
-                  for (final AgentAvatar avatar in AgentAvatar.values)
-                    Semantics(
-                      selected: avatar == _avatar,
-                      child: IconButton.outlined(
-                        tooltip: avatar.label,
-                        style: IconButton.styleFrom(
-                          shape: pickerShape,
-                          side: BorderSide(
-                            color: avatar == _avatar
-                                ? theme.colorScheme.primary
-                                : theme.colorScheme.outlineVariant,
-                          ),
-                        ),
-                        onPressed: _saving
-                            ? null
-                            : () => setState(() => _avatar = avatar),
-                        icon: AgentAvatarImage(
-                          avatar: avatar,
-                          ink: _ink,
-                          size: 28,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              Text('Color', style: theme.textTheme.labelLarge),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: <Widget>[
-                  for (final AgentInk ink in AgentInk.values)
-                    ChoiceChip(
-                      label: Text(ink.label),
-                      selected: ink == _ink,
-                      showCheckmark: false,
-                      shape: pickerShape,
-                      avatar: SizedBox.square(
-                        dimension: 12,
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: ink.color,
-                            border: Border.all(
-                              color: theme.colorScheme.outline,
-                            ),
-                            borderRadius: BorderRadius.circular(3),
-                          ),
-                        ),
-                      ),
-                      onSelected: _saving
-                          ? null
-                          : (bool _) => setState(() => _ink = ink),
-                    ),
-                ],
-              ),
-              if (widget.onSave == null || _error != null) ...<Widget>[
-                const SizedBox(height: 12),
-                Text(
-                  _error ?? 'Saving is unavailable. You can preview changes.',
-                ),
-              ],
             ],
           ),
         ),
-        actions: <Widget>[
-          OutlinedButton(
-            onPressed: _saving ? null : () => Navigator.of(context).pop(),
-            child: const Text('Cancel'),
+        const SizedBox(height: 16),
+        TextField(
+          controller: _name,
+          enabled: !_saving,
+          autofocus: true,
+          textInputAction: TextInputAction.done,
+          onChanged: (String _) => setState(() {}),
+          decoration: InputDecoration(
+            labelText: 'Name',
+            errorText: name.isEmpty ? 'Enter an Agent name.' : null,
           ),
-          FilledButton(
-            onPressed: widget.onSave == null || name.isEmpty || _saving
-                ? null
-                : _save,
-            child: Text(_saving ? 'Saving…' : 'Save'),
-          ),
+        ),
+        const SizedBox(height: 16),
+        Text('Avatar', style: theme.textTheme.labelLarge),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: <Widget>[
+            for (final AgentAvatar avatar in AgentAvatar.values)
+              Semantics(
+                selected: avatar == _avatar,
+                child: IconButton.outlined(
+                  tooltip: avatar.label,
+                  style: IconButton.styleFrom(
+                    shape: pickerShape,
+                    side: BorderSide(
+                      color: avatar == _avatar
+                          ? theme.colorScheme.primary
+                          : theme.colorScheme.outlineVariant,
+                    ),
+                  ),
+                  onPressed: _saving
+                      ? null
+                      : () => setState(() => _avatar = avatar),
+                  icon: AgentAvatarImage(avatar: avatar, ink: _ink, size: 28),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        Text('Color', style: theme.textTheme.labelLarge),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: <Widget>[
+            for (final AgentInk ink in AgentInk.values)
+              ChoiceChip(
+                label: Text(ink.label),
+                selected: ink == _ink,
+                showCheckmark: false,
+                shape: pickerShape,
+                avatar: SizedBox.square(
+                  dimension: 12,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: ink.color,
+                      border: Border.all(color: theme.colorScheme.outline),
+                      borderRadius: BorderRadius.circular(3),
+                    ),
+                  ),
+                ),
+                onSelected: _saving
+                    ? null
+                    : (bool _) => setState(() => _ink = ink),
+              ),
+          ],
+        ),
+        if (widget.onSave == null || _error != null) ...<Widget>[
+          const SizedBox(height: 12),
+          Text(_error ?? 'Saving is unavailable. You can preview changes.'),
         ],
+      ],
+    );
+    final List<Widget> actions = <Widget>[
+      OutlinedButton(
+        onPressed: _saving ? null : () => Navigator.of(context).pop(),
+        child: const Text('Cancel'),
       ),
+      FilledButton(
+        onPressed: widget.onSave == null || name.isEmpty || _saving
+            ? null
+            : _save,
+        child: Text(_saving ? 'Saving…' : 'Save'),
+      ),
+    ];
+    return PopScope(
+      canPop: !_saving,
+      child: widget.asPage
+          ? Scaffold(
+              appBar: AppBar(title: const Text('Edit Agent')),
+              body: SafeArea(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(16),
+                  child: body,
+                ),
+              ),
+              bottomNavigationBar: SafeArea(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    spacing: 8,
+                    children: actions,
+                  ),
+                ),
+              ),
+            )
+          : AlertDialog(
+              title: const Text('Edit Agent'),
+              scrollable: true,
+              content: SizedBox(width: 360, child: body),
+              actions: actions,
+            ),
     );
   }
 }
