@@ -54,7 +54,8 @@ import {
   projectRunFailure,
 } from "./pi-projection.ts";
 import { sanitizeErrorMessage } from "./sanitize-error.ts";
-import { createSearxngConnector, type SearxngRuntimeConfig } from "./searxng.ts";
+import type { AgentEnvironment } from "./environment.ts";
+import { createSearxngConnector } from "./searxng.ts";
 import { createShoppingListTools } from "./shopping-list-tools.ts";
 import type { ProfileStore } from "./profiles.ts";
 import type { ApprovalStore } from "./approvals.ts";
@@ -123,7 +124,11 @@ export interface PiDurableAgentRuntimeOptions {
   retry?: AgentRetryOptions;
   progress?: AgentProgressOptions;
   sqlitePrefix?: string;
-  searxng?: SearxngRuntimeConfig;
+  /**
+   * The Agent's own Environment. Its Connectors' Tools are installed and run in it; an Agent without
+   * one has no Connectors.
+   */
+  environment?: AgentEnvironment;
   shoppingLists?: { store: ProfileStore; profileId: string };
   /** Park gated Tool calls for this Profile's Approval, and, with `notes`, give the Agent the fake demo Tools. */
   approvals?: { store: ApprovalStore; notes?: DemoNoteStore; profileId: string };
@@ -364,8 +369,10 @@ export async function createPiDurableAgentRuntime(
   );
 
   const settings = buildHarnessSettings(options.retry, options.progress);
-  const searxng =
-    options.searxng?.enabled === true ? createSearxngConnector(options.searxng) : undefined;
+  const environment = options.environment;
+  const searxng = environment?.connectors.includes("SearXNG")
+    ? createSearxngConnector(environment)
+    : undefined;
   const registry = createRegistry();
   /** The Thread each open conversation serves; calls in an unlisted one belong to the Agent's own. */
   const conversationThreads = new Map<string, string>();
@@ -412,8 +419,8 @@ export async function createPiDurableAgentRuntime(
     {
       models: () => currentModels,
       registry,
-      ...(searxng !== undefined && options.searxng?.search === undefined
-        ? { env: () => searxng.environment() }
+      ...(environment?.executionEnv !== undefined
+        ? { env: () => environment.executionEnv?.() }
         : {}),
       ...(settings !== undefined ? { settings } : {}),
     },
@@ -1024,7 +1031,6 @@ export async function createPiDurableAgentRuntime(
           await view?.stop();
         }
         await harness.close(BACKGROUND_CONTEXT);
-        await searxng?.close();
       })();
       return closePromise;
     },

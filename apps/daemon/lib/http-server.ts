@@ -92,7 +92,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   const auth = options.profiles === undefined ? undefined : profileHttp(options.profiles.store);
   const agents = options.profiles === undefined ? undefined : agentsHttp(options.profiles);
   const permissions =
-    options.profiles === undefined ? undefined : permissionsHttp(options.profiles.store);
+    options.profiles === undefined ? undefined : permissionsHttp(options.profiles);
   const hostReleaseChecker =
     options.profiles === undefined
       ? undefined

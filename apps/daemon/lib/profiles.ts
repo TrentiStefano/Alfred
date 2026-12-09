@@ -1113,6 +1113,8 @@ export interface AgentListing {
   description: string;
   /** The Main Agent Thread, or the Subagent's direct Thread. */
   threadId: string;
+  /** The catalog Tools the Agent has, from the Modules and Connectors its definition names. */
+  tools: readonly string[];
   /** A Subagent the Main Agent may ask: its read-only Thread of the Main Agent Thread's questions. */
   delegatedThreadId?: string;
 }

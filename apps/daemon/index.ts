@@ -45,11 +45,16 @@ export {
   type ProfileAgent,
   type ShareWithMainAgent,
 } from "./lib/agent-config.ts";
+export { createSearxngConnector, type SearxngConnector } from "./lib/searxng.ts";
 export {
-  createSearxngConnector,
-  type SearxngConnector,
-  type SearxngRuntimeConfig,
-} from "./lib/searxng.ts";
+  createPodmanEnvironmentHost,
+  type AgentEnvironment,
+  type ConnectorCall,
+  type ConnectorResult,
+  type EnvironmentHost,
+  type EnvironmentSpec,
+  type PodmanEnvironmentConfig,
+} from "./lib/environment.ts";
 export {
   installSignalShutdown,
   type ShutdownHost,

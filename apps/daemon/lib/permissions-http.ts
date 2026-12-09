@@ -1,16 +1,16 @@
 import type { IncomingMessage } from "node:http";
-import { RuleChangeRequestSchema } from "@alfred/protocol";
-import { RuleChangeRefusal } from "./approval-rules.ts";
+import { RuleChangeRequestSchema, type ToolRules } from "@alfred/protocol";
+import { RuleChangeRefusal, type StoredToolRules } from "./approval-rules.ts";
 import { bearerToken, readJson } from "./profile-http.ts";
-import type { ProfileStore } from "./profiles.ts";
+import type { ProfileAccess } from "./profiles.ts";
 
 type Reply = (status: number, payload: unknown) => void;
 
 /**
  * The Permissions page's routes. Being signed in is enough authority; the rules decide what each
  * Profile may change.
- * - `GET /auth/permissions`: every Tool with the rules in force for the viewer, and whether to show
- *   its one-time Shopping List grant-again notice.
+ * - `GET /auth/permissions`: every Tool with the rules in force for the viewer and the viewer's
+ *   Agents that have it, and whether to show its one-time Shopping List grant-again notice.
  * - `POST /auth/permissions/regrant-notice`: dismiss that notice for good.
  * - `POST /auth/permissions/rules`: change one rule; answers with that Tool's rules.
  * - `GET /auth/permissions/history`: the rule-change history: all of it for the Owner, and for a
@@ -18,7 +18,21 @@ type Reply = (status: number, payload: unknown) => void;
  * - `GET /auth/permissions/standing-calls`: calls Standing Approvals let through; the Owner reads
  *   all, a Profile its own.
  */
-export function permissionsHttp(store: ProfileStore) {
+export function permissionsHttp(profiles: Pick<ProfileAccess, "store" | "agentsOf">) {
+  const { store } = profiles;
+
+  /** `rules` with the viewer's Agents that have the Tool, by the names the viewer gave them. */
+  function withAgents(viewerId: string, rules: StoredToolRules): ToolRules {
+    const agents = profiles
+      .agentsOf(viewerId)
+      .filter((agent) => agent.tools.includes(rules.tool))
+      .map((agent) => ({
+        id: agent.id,
+        name: store.agentAppearance(viewerId, agent.id)?.name ?? agent.name,
+      }));
+    return { ...rules, agents };
+  }
+
   return async (req: IncomingMessage, path: string, reply: Reply): Promise<void> => {
     const bearer = bearerToken(req);
     const identity = store.identity(bearer);
@@ -28,7 +42,9 @@ export function permissionsHttp(store: ProfileStore) {
     }
     if (path === "/auth/permissions" && req.method === "GET") {
       reply(200, {
-        tools: store.approvals.toolRules(identity.id),
+        tools: store.approvals
+          .toolRules(identity.id)
+          .map((rules) => withAgents(identity.id, rules)),
         regrantNotice: store.regrantNoticePending(identity.id),
       });
       return;
@@ -57,7 +73,7 @@ export function permissionsHttp(store: ProfileStore) {
       try {
         const request = RuleChangeRequestSchema.safeParse(body);
         if (!request.success) throw new RuleChangeRefusal("invalid_rule_change");
-        reply(200, { tool: store.approvals.change(actor, request.data) });
+        reply(200, { tool: withAgents(actor.id, store.approvals.change(actor, request.data)) });
       } catch (error) {
         if (!(error instanceof RuleChangeRefusal)) throw error;
         reply(error.status, { error: error.code });
