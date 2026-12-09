@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:alfred_client/agent_appearance.dart';
 import 'package:alfred_client/app.dart';
 import 'package:alfred_client/desktop_title_bar.dart';
+import 'package:alfred_client/handoff_card.dart';
 import 'package:alfred_client/profile_client.dart';
 import 'package:alfred_client/push_bridge.dart';
 import 'package:alfred_client/thread_screen.dart';
@@ -3234,6 +3235,108 @@ void main() {
       await tester.tap(find.text('Shopping').last);
       await openShoppingThread(tester, channels);
       expect(find.text('Your lists are ready.'), findsOneWidget);
+    });
+
+    const String brief = 'Plan the weekly shop: tea, oats and apples.';
+
+    testWidgets(
+      'a Handoff card opens the Subagent with its brief as an editable draft',
+      (WidgetTester tester) async {
+        final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
+          tester,
+        );
+        channels.last.sendFromServer(
+          const DaemonDeltaMessage(
+            protocolVersion: 1,
+            threadId: kDefaultMainThreadId,
+            seq: 1,
+            event: DeltaHandoffEvent(
+              messageId: 'entry-7',
+              handoff: HandoffSuggestion(agentId: 'shopping', brief: brief),
+              createdAt: '2026-12-06T12:00:00.000Z',
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final Finder card = find.byType(HandoffCard);
+        expect(card, findsOneWidget);
+        expect(
+          find.descendant(
+            of: card,
+            matching: find.text('Continue with Shopping'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: card, matching: find.text(brief)),
+          findsOneWidget,
+        );
+        final AgentAvatarImage avatar = tester.widget<AgentAvatarImage>(
+          find.descendant(of: card, matching: find.byType(AgentAvatarImage)),
+        );
+        expect(avatar.avatar, AgentAvatar.pairLeft);
+        expect(avatar.ink, AgentInk.blue);
+
+        await tester.tap(card);
+        await openShoppingThread(tester, channels);
+        final TextField composer = tester.widget<TextField>(
+          find.byType(TextField),
+        );
+        expect(composer.controller!.text, brief);
+        // Nothing is sent until the Profile sends it.
+        expect(channels.last.submissions, isEmpty);
+
+        await tester.enterText(find.byType(TextField), '$brief Also bread.');
+        await tester.pump();
+        await tester.tap(find.widgetWithText(FilledButton, 'Send'));
+        await tester.pump();
+        final ClientMessage submit = await channels.last.nextClientMessage();
+        expect(submit, isA<ClientSubmitMessage>());
+        expect((submit as ClientSubmitMessage).threadId, 'direct:shopping');
+        expect(submit.text, '$brief Also bread.');
+      },
+    );
+
+    testWidgets('a Handoff card from the snapshot works on a phone', (
+      WidgetTester tester,
+    ) async {
+      _setViewport(tester, const Size(390, 844));
+      final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
+        tester,
+      );
+      channels.last.sendFromServer(
+        const DaemonSnapshotMessage(
+          protocolVersion: 1,
+          seq: 3,
+          thread: ThreadSnapshot(
+            id: kDefaultMainThreadId,
+            agentName: kDefaultMainAgentName,
+            agentId: 'main',
+            kind: ThreadKind.main,
+            status: ThreadStatus.idle,
+            messages: <ThreadMessage>[
+              ThreadMessage(
+                id: 'entry-7',
+                role: ThreadMessageRole.agent,
+                text: '',
+                status: ThreadMessageStatus.complete,
+                handoff: HandoffSuggestion(agentId: 'shopping', brief: brief),
+                createdAt: '2026-12-06T12:00:00.000Z',
+              ),
+            ],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Continue with Shopping'));
+      await openShoppingThread(tester, channels);
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        brief,
+      );
+      expect(channels.last.submissions, isEmpty);
     });
   });
 }

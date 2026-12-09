@@ -36,6 +36,8 @@ export interface ProfileAgent {
   /** The Main Agent Thread, or the Subagent's single direct Thread. */
   threadId: string;
   definition: AgentDefinition;
+  /** A Main Agent's Profile's Subagents, which it may suggest a Handoff to. */
+  subagents?: readonly { id: string; name: string; description: string }[];
 }
 
 /** The Agent id of every Profile's Main Agent. */
@@ -258,9 +260,20 @@ export function openAgentDefinitions(dataDir: string, options: AgentDefinitionsO
     /** The Profile's Main Agent first, then its Subagents by id. */
     agentsOf(profileId: string): ProfileAgent[] {
       const main = mainAgent(profileId);
+      const defined = subagents.get(profileId) ?? [];
       return [
-        { id: MAIN_AGENT_ID, kind: "main", threadId: DEFAULT_MAIN_THREAD_ID, definition: main },
-        ...(subagents.get(profileId) ?? []).map(({ id, definition }): ProfileAgent => {
+        {
+          id: MAIN_AGENT_ID,
+          kind: "main",
+          threadId: DEFAULT_MAIN_THREAD_ID,
+          definition: main,
+          subagents: defined.map(({ id, definition }) => ({
+            id,
+            name: definition.name,
+            description: definition.description,
+          })),
+        },
+        ...defined.map(({ id, definition }): ProfileAgent => {
           // A Subagent without a model uses its Main Agent's.
           const model = definition.model ?? main.model;
           return {

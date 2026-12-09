@@ -11,6 +11,7 @@ import 'approvals_screen.dart';
 import 'desktop_menu_bar.dart';
 import 'desktop_shell.dart';
 import 'dictation_settings.dart';
+import 'handoff_card.dart';
 import 'health_screen.dart';
 import 'host_update_settings.dart';
 import 'notifications.dart';
@@ -508,6 +509,29 @@ class _ThreadScreenState extends State<ThreadScreen>
     _client.openThread(threadId);
   }
 
+  /// A Handoff card for [handoff], in its Subagent's look as last listed.
+  Widget _buildHandoff(HandoffSuggestion handoff) {
+    final AgentSummary? subagent = _agents
+        .where((AgentSummary agent) => agent.subagent)
+        .where((AgentSummary agent) => agent.id == handoff.agentId)
+        .firstOrNull;
+    return HandoffCard(
+      subagent: subagent?.appearance ?? AgentAppearance(name: handoff.agentId),
+      brief: handoff.brief,
+      onOpen: subagent == null ? null : () => _handOff(subagent, handoff),
+    );
+  }
+
+  /// Opens [subagent]'s direct Thread with the Handoff's brief as the draft.
+  /// The Profile edits and sends it, or not.
+  void _handOff(AgentSummary subagent, HandoffSuggestion handoff) {
+    _openAgent(subagent);
+    _composerController.value = TextEditingValue(
+      text: handoff.brief,
+      selection: TextSelection.collapsed(offset: handoff.brief.length),
+    );
+  }
+
   Future<AgentAppearance> _saveAgentAppearance(
     AgentAppearance appearance,
   ) async {
@@ -817,6 +841,8 @@ class _ThreadScreenState extends State<ThreadScreen>
           );
         }
         final ThreadMessage message = messages[index];
+        final HandoffSuggestion? handoff = message.handoff;
+        if (handoff != null) return _buildHandoff(handoff);
         return _MessageBubble(message: message, agentName: agentName);
       },
     );
