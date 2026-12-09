@@ -384,7 +384,9 @@ Future<void> _openPermissions(WidgetTester tester, String layout) async {
   if (layout == 'desktop') {
     await tester.tap(find.text('Settings'));
   } else {
-    await tester.tap(find.byTooltip('Daemon health'));
+    await tester.tap(find.byTooltip('Navigation'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Settings'));
   }
   await tester.pumpAndSettle();
   await tester.tap(find.text('Permissions'));
@@ -1153,7 +1155,9 @@ void main() {
         final _FakeRules rules = _FakeRules(owner: true);
         await _pumpSignedIn(tester, rules, viewport.value);
         if (viewport.key == 'iPhone') {
-          await tester.tap(find.byTooltip('Profile'));
+          await tester.tap(find.byTooltip('Navigation'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Profile'));
         } else {
           await tester.tap(find.text('Profile'));
         }
