@@ -1,37 +1,213 @@
 import { join } from "node:path";
+import { DEFAULT_MAIN_THREAD_ID } from "@alfred/protocol";
 import type { AgentRuntime } from "./agent-runtime.ts";
-import { openProfiles, type ProfileAccess, type ProfileStoreOptions } from "./profiles.ts";
+import {
+  MAIN_AGENT_ID,
+  agentSqlitePath,
+  openAgentDefinitions,
+  type AgentDefinitionsOptions,
+  type ProfileAgent,
+} from "./agent-config.ts";
+import {
+  delegatedThreadId,
+  delegationOutcome,
+  type DelegateTarget,
+  type Delegation,
+} from "./delegation.ts";
+import { environmentSpec, type AgentEnvironment, type EnvironmentHost } from "./environment.ts";
+import {
+  openProfiles,
+  type AgentListing,
+  type ProfileAccess,
+  type ProfileStoreOptions,
+} from "./profiles.ts";
+import { TOOL_CATALOG, agentHasTool } from "./tool-catalog.ts";
 
-/** The Owner keeps the legacy database path. Other Profiles get separate Harnesses. */
+export interface ProfileRuntimesOptions extends ProfileStoreOptions, AgentDefinitionsOptions {
+  /**
+   * Opens the Environment of each Agent with Connectors the daemon installs (`enabledConnectors`).
+   * Without it, no Agent gets Connectors.
+   */
+  environments?: EnvironmentHost;
+}
+
+/** The catalog Tools an Agent has, from the Modules and Connectors it names. */
+function agentToolsOf(agent: ProfileAgent): string[] {
+  return TOOL_CATALOG.filter((tool) => agentHasTool(agent.definition, tool)).map(
+    (tool) => tool.name,
+  );
+}
+
+/** An Agent as its runtime is built: a Main Agent also gets its way to the Profile's Subagents. */
+export type RuntimeAgent = ProfileAgent & { delegation?: Delegation };
+
+/** The Subagents a Profile's Main Agent may delegate to: all but those that share `never`. */
+function delegateTargets(agents: readonly ProfileAgent[]): DelegateTarget[] {
+  return agents.flatMap((agent) => {
+    const share = agent.definition.shareWithMainAgent;
+    if (agent.kind !== "sub" || share === "never") return [];
+    return [
+      {
+        id: agent.id,
+        name: agent.definition.name,
+        description: agent.definition.description,
+        share,
+      },
+    ];
+  });
+}
+
+/**
+ * Every Agent of every Profile gets its own Harness and SQLite file (ADR 0001), opened on first use.
+ * Subagent definitions are read here, once: an invalid file throws, naming it, so the daemon does
+ * not start.
+ */
 export function openProfileRuntimes(
   dataDir: string,
   createRuntime: (
     sqlitePath: string,
-    owner: boolean,
     profileId: string,
     store: ReturnType<typeof openProfiles>,
+    agent: RuntimeAgent,
+    /** The Agent's own Environment, when it has Connectors the daemon installs. */
+    environment: AgentEnvironment | undefined,
   ) => Promise<AgentRuntime>,
-  options: ProfileStoreOptions = {},
+  options: ProfileRuntimesOptions = {},
 ): ProfileAccess {
+  const definitions = openAgentDefinitions(dataDir, options);
   const store = openProfiles(join(dataDir, "profiles.sqlite"), options);
   const runtimes = new Map<string, Promise<AgentRuntime>>();
+  const environments = new Map<string, AgentEnvironment>();
+  const enabledConnectors = options.enabledConnectors ?? [];
 
-  function runtimeFor(id: string): Promise<AgentRuntime> {
-    const existing = runtimes.get(id);
+  /** A new Environment for an Agent with installed Connectors; two Agents never share one. */
+  function openEnvironment(profileId: string, agent: ProfileAgent): AgentEnvironment | undefined {
+    const connectors = agent.definition.connectors.filter((name) =>
+      enabledConnectors.includes(name),
+    );
+    if (connectors.length === 0 || options.environments === undefined) return undefined;
+    return options.environments.open(environmentSpec(profileId, agent.id, connectors));
+  }
+
+  /** Close the Environment of the Agent at `key`, if it has one. */
+  async function closeEnvironment(key: string): Promise<void> {
+    const environment = environments.get(key);
+    environments.delete(key);
+    await environment?.close();
+  }
+
+  /**
+   * Delegation crosses Harnesses: the question goes into the Subagent's delegated Thread, and once it
+   * settles the Main Agent's parked `delegate` call is signalled with the outcome. Only the Profile's
+   * own Subagents are reachable. Each Subagent answers one delegated question at a time: its delegated
+   * Thread queues the rest. Questions to different Subagents run at once, each in its own Harness.
+   */
+  function delegationOf(profileId: string, agents: readonly ProfileAgent[]): Delegation {
+    const subagents = delegateTargets(agents);
+    return {
+      subagents,
+      subagentName(agentId) {
+        return (
+          store.agentAppearance(profileId, agentId)?.name ??
+          subagents.find((candidate) => candidate.id === agentId)?.name
+        );
+      },
+      async ask(request) {
+        const target = subagents.find((candidate) => candidate.id === request.agentId);
+        if (target === undefined) throw new Error(`There is no Subagent "${request.agentId}".`);
+        const runtime = await runtimeFor(profileId, target.id);
+        if (runtime.delegate === undefined) {
+          throw new Error(`${target.name} cannot take delegated questions.`);
+        }
+        const { settled } = await runtime.delegate({
+          threadId: delegatedThreadId(target.id, request.fromThreadId),
+          requestId: request.requestId,
+          ...(request.question !== undefined ? { question: request.question } : {}),
+        });
+        // A wait cut short by a shutdown signals nothing: the call stays parked for the next start.
+        void settled
+          .then(async (answer) => {
+            const main = await runtimeFor(profileId, MAIN_AGENT_ID);
+            await main.settleDelegation?.(request.taskId, delegationOutcome(target, answer));
+          })
+          .catch(() => undefined);
+      },
+      async cancel(request) {
+        if (!subagents.some((candidate) => candidate.id === request.agentId)) return;
+        const runtime = await runtimeFor(profileId, request.agentId);
+        await runtime.cancelDelegation?.({
+          threadId: delegatedThreadId(request.agentId, request.fromThreadId),
+          requestId: request.requestId,
+        });
+      },
+    };
+  }
+
+  function runtimeFor(profileId: string, agentId: string = MAIN_AGENT_ID): Promise<AgentRuntime> {
+    const key = `${profileId}/${agentId}`;
+    const existing = runtimes.get(key);
     if (existing !== undefined) return existing;
-    const owner = id === "owner";
-    const path = owner
-      ? join(dataDir, "main.sqlite")
-      : join(dataDir, "profiles", id, "main.sqlite");
-    const pending = createRuntime(path, owner, id, store);
-    runtimes.set(id, pending);
-    void pending.catch(() => runtimes.delete(id));
+    let pending: Promise<AgentRuntime>;
+    try {
+      const agents = definitions.agentsOf(profileId);
+      const agent = agents.find((candidate) => candidate.id === agentId);
+      if (agent === undefined) {
+        return Promise.reject(new Error(`Profile has no Agent "${agentId}".`));
+      }
+      const environment = openEnvironment(profileId, agent);
+      if (environment !== undefined) environments.set(key, environment);
+      pending = createRuntime(
+        agentSqlitePath(dataDir, profileId, agentId),
+        profileId,
+        store,
+        agent.kind === "main" ? { ...agent, delegation: delegationOf(profileId, agents) } : agent,
+        environment,
+      );
+    } catch (error) {
+      void closeEnvironment(key).catch(() => undefined);
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+    runtimes.set(key, pending);
+    void pending.catch(async () => {
+      runtimes.delete(key);
+      await closeEnvironment(key).catch(() => undefined);
+    });
     return pending;
+  }
+
+  function agentsOf(profileId: string): AgentListing[] {
+    const agents = definitions.agentsOf(profileId);
+    const delegable = new Set(delegateTargets(agents).map((target) => target.id));
+    return agents.map((agent) => ({
+      id: agent.id,
+      kind: agent.kind,
+      name: agent.definition.name,
+      description: agent.definition.description,
+      threadId: agent.threadId,
+      tools: agentToolsOf(agent),
+      // The Main Agent has one Thread, so each Subagent it may ask has one delegated Thread.
+      ...(delegable.has(agent.id)
+        ? { delegatedThreadId: delegatedThreadId(agent.id, DEFAULT_MAIN_THREAD_ID) }
+        : {}),
+    }));
   }
 
   return {
     store,
     runtimeFor,
+    agentsOf,
+    agentOfThread: (profileId, threadId) => {
+      const agents = agentsOf(profileId);
+      const agent = agents.find(
+        (candidate) => candidate.threadId === threadId || candidate.delegatedThreadId === threadId,
+      );
+      if (agent === undefined) return undefined;
+      const delegatedFrom =
+        agent.delegatedThreadId === threadId
+          ? agents.find((candidate) => candidate.kind === "main")?.threadId
+          : undefined;
+      return { agent, ...(delegatedFrom !== undefined ? { delegatedFrom } : {}) };
+    },
     waitForIdle: async () => {
       const current = [...runtimes.values()];
       for (const pending of current) {
@@ -47,6 +223,7 @@ export function openProfileRuntimes(
             await runtime?.close?.();
           }),
         );
+        await Promise.all([...environments.keys()].map((key) => closeEnvironment(key)));
       } finally {
         store.close();
       }

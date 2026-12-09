@@ -6,11 +6,13 @@ import 'package:phosphor_icons/phosphor_icons.dart';
 
 import 'agent_appearance.dart';
 import 'agent_editor.dart';
+import 'activity_status_line.dart';
 import 'approval_card.dart';
 import 'approvals_screen.dart';
 import 'desktop_menu_bar.dart';
 import 'desktop_shell.dart';
 import 'dictation_settings.dart';
+import 'handoff_card.dart';
 import 'health_screen.dart';
 import 'host_update_settings.dart';
 import 'notifications.dart';
@@ -110,6 +112,16 @@ class _ThreadScreenState extends State<ThreadScreen>
   AgentAppearance? _savedAppearance;
   bool _appearanceLoaded = false;
   int _appearanceRequest = 0;
+
+  /// The Profile's Agents as last listed, Main Agent first.
+  List<AgentSummary> _agents = const <AgentSummary>[];
+  int _agentsRequest = 0;
+
+  /// The Subagent whose direct Thread is open; null for the Main Agent Thread.
+  AgentSummary? _subagent;
+
+  /// Whether the open Subagent Thread is its read-only delegated Thread.
+  bool _delegated = false;
   Timer? _draftRefreshTimer;
   Timer? _hostUpdateRefreshTimer;
   List<Map<String, Object?>> _shoppingDrafts = <Map<String, Object?>>[];
@@ -173,6 +185,7 @@ class _ThreadScreenState extends State<ThreadScreen>
           unawaited(voice.checkAvailability());
         }
         unawaited(_loadAgentAppearance());
+        unawaited(_loadAgents());
       },
     );
     _client.addListener(_syncBadge);
@@ -262,6 +275,26 @@ class _ThreadScreenState extends State<ThreadScreen>
       if (!mounted || request != _rulesRequest) return;
       setState(() => _standingOffers = const <String>{});
     }
+  }
+
+  /// How the Agent that asked for [approval] looks to the Profile: one of its
+  /// own Agents, unless an Owner rule routed the Approval here from another
+  /// Profile.
+  AgentAppearance? _agentOf(Approval approval) {
+    if (approval.requestedBy != null) return null;
+    return _agents
+        .where((AgentSummary agent) => agent.id == approval.agentId)
+        .firstOrNull
+        ?.appearance;
+  }
+
+  /// Whether [approval] waits inline in the open Thread: a call made in it, or
+  /// one a Subagent made answering the questions this Thread delegated.
+  bool _waitsHere(Approval approval) {
+    final String? threadId = _client.thread?.id;
+    return threadId != null &&
+        approval.requestedBy == null &&
+        (approval.threadId == threadId || approval.delegatedFrom == threadId);
   }
 
   /// Only a `write` call from this Profile's own Agent, where the rules allow a
@@ -459,6 +492,109 @@ class _ThreadScreenState extends State<ThreadScreen>
     }
   }
 
+  Future<void> _loadAgents() async {
+    final ProfileClient? profiles = _profiles;
+    if (profiles == null) return;
+    final int request = ++_agentsRequest;
+    try {
+      final List<AgentSummary> agents = await profiles.loadAgents(
+        widget.sessionToken!,
+      );
+      if (!mounted || request != _agentsRequest) return;
+      setState(() {
+        _agents = agents;
+        final String? open = _subagent?.id;
+        _subagent = open == null
+            ? null
+            : agents
+                  .where((AgentSummary agent) => agent.id == open)
+                  .firstOrNull;
+        if (_subagent?.delegatedThreadId == null) _delegated = false;
+      });
+    } catch (_) {
+      // Keep the Agents last listed; the Main Agent Thread works without them.
+    }
+  }
+
+  /// Opens [subagent]'s direct Thread, or the Main Agent Thread when null.
+  /// With [delegated], opens the Subagent's read-only Thread of the questions
+  /// the Main Agent delegated to it instead.
+  void _openAgent(AgentSummary? subagent, {bool delegated = false}) {
+    if (subagent?.id == _subagent?.id && delegated == _delegated) return;
+    final String threadId =
+        (delegated ? subagent?.delegatedThreadId : null) ??
+        subagent?.threadId ??
+        _agents
+            .where((AgentSummary agent) => !agent.subagent)
+            .firstOrNull
+            ?.threadId ??
+        kDefaultMainThreadId;
+    setState(() {
+      _subagent = subagent;
+      _delegated = delegated && subagent?.delegatedThreadId != null;
+      _showShoppingList = false;
+      _showApprovals = false;
+    });
+    _client.openThread(threadId);
+  }
+
+  /// The status line for [activity] in [thread]: tinted with the acting
+  /// Agent's look, or during a Delegation with the Subagent's, tapping
+  /// through to its delegated Thread.
+  Widget _buildActivity(
+    AgentActivity activity,
+    ThreadSnapshot thread,
+    AgentAppearance agent,
+    AgentAppearance mainAgent,
+  ) {
+    AgentSummary? listed(String id) => _agents
+        .where((AgentSummary candidate) => candidate.id == id)
+        .firstOrNull;
+    final AgentSummary? acting = listed(activity.agentId);
+    final AgentAppearance actingLook = activity.agentId == thread.agentId
+        ? agent
+        : acting == null || !acting.subagent
+        ? mainAgent
+        : acting.appearance;
+    final ActivityDelegation? delegation = activity.delegation;
+    final AgentSummary? subagent = delegation == null
+        ? null
+        : listed(delegation.agentId);
+    return ActivityStatusLine(
+      label: activity.label,
+      agent: actingLook,
+      delegatedTo: delegation == null
+          ? null
+          : subagent?.appearance ?? AgentAppearance(name: delegation.agentId),
+      onOpen: subagent?.delegatedThreadId == null
+          ? null
+          : () => _openAgent(subagent, delegated: true),
+    );
+  }
+
+  /// A Handoff card for [handoff], in its Subagent's look as last listed.
+  Widget _buildHandoff(HandoffSuggestion handoff) {
+    final AgentSummary? subagent = _agents
+        .where((AgentSummary agent) => agent.subagent)
+        .where((AgentSummary agent) => agent.id == handoff.agentId)
+        .firstOrNull;
+    return HandoffCard(
+      subagent: subagent?.appearance ?? AgentAppearance(name: handoff.agentId),
+      brief: handoff.brief,
+      onOpen: subagent == null ? null : () => _handOff(subagent, handoff),
+    );
+  }
+
+  /// Opens [subagent]'s direct Thread with the Handoff's brief as the draft.
+  /// The Profile edits and sends it, or not.
+  void _handOff(AgentSummary subagent, HandoffSuggestion handoff) {
+    _openAgent(subagent);
+    _composerController.value = TextEditingValue(
+      text: handoff.brief,
+      selection: TextSelection.collapsed(offset: handoff.brief.length),
+    );
+  }
+
   Future<AgentAppearance> _saveAgentAppearance(
     AgentAppearance appearance,
   ) async {
@@ -485,6 +621,36 @@ class _ThreadScreenState extends State<ThreadScreen>
     }
   }
 
+  Future<void> _editSubagent(AgentSummary subagent) async {
+    final ProfileClient? profiles = _profiles;
+    final String? token = widget.sessionToken;
+    final AgentAppearance? saved = await showDialog<AgentAppearance>(
+      context: context,
+      builder: (BuildContext context) => AgentEditor(
+        appearance: subagent.appearance,
+        onSave: profiles == null || token == null
+            ? null
+            : (AgentAppearance appearance) => profiles.saveAgentAppearance(
+                token,
+                appearance,
+                agentId: subagent.id,
+              ),
+      ),
+    );
+    if (saved == null || !mounted) return;
+    // A list still loading would bring back the old look; this one is newer.
+    ++_agentsRequest;
+    setState(() {
+      _agents = <AgentSummary>[
+        for (final AgentSummary agent in _agents)
+          agent.id == subagent.id ? agent.withAppearance(saved) : agent,
+      ];
+      if (_subagent?.id == subagent.id) {
+        _subagent = _subagent!.withAppearance(saved);
+      }
+    });
+  }
+
   void _toggleDetails() => setState(() => _showDetails = !_showDetails);
 
   @override
@@ -494,9 +660,17 @@ class _ThreadScreenState extends State<ThreadScreen>
       builder: (BuildContext context, Widget? _) {
         final ThreadSnapshot? thread = _client.thread;
         final ThreadConnectionStatus status = _client.status;
-        final AgentAppearance agent =
+        final AgentAppearance mainAgent =
             _savedAppearance ??
-            AgentAppearance(name: thread?.agentName ?? kDefaultMainAgentName);
+            AgentAppearance(
+              name: _subagent == null
+                  ? thread?.agentName ?? kDefaultMainAgentName
+                  : kDefaultMainAgentName,
+            );
+        final AgentAppearance agent = _subagent?.appearance ?? mainAgent;
+        final List<AgentSummary> subagents = _agents
+            .where((AgentSummary agent) => agent.subagent)
+            .toList(growable: false);
         final String agentName = agent.name;
         final bool canReconnect =
             status == ThreadConnectionStatus.disconnected ||
@@ -535,6 +709,8 @@ class _ThreadScreenState extends State<ThreadScreen>
                   )
                 : null,
             actions: <Widget>[
+              if (!wide && subagents.isNotEmpty)
+                _agentsButton(mainAgent, subagents),
               if (!wide && _client.pendingApprovals.isNotEmpty)
                 _approvalsButton(),
               if (widget.sessionToken != null)
@@ -604,16 +780,26 @@ class _ThreadScreenState extends State<ThreadScreen>
                             message:
                                 '$agentName could not finish the last reply: ${_client.turnErrorMessage!}',
                           ),
+                        if (thread?.kind == ThreadKind.delegated)
+                          _DelegatedHeader(mainAgentName: mainAgent.name),
                         Expanded(
                           child: _buildMessages(thread, status, agentName),
                         ),
+                        if (thread?.activity case final AgentActivity activity)
+                          _buildActivity(activity, thread!, agent, mainAgent),
                         if (_client.approvalErrorMessage != null)
                           _ErrorBanner(
                             message:
                                 'Your answer was not accepted: ${_client.approvalErrorMessage!}',
                           ),
                         _buildWaiting(),
-                        _buildComposer(agentName),
+                        if (thread?.kind == ThreadKind.delegated)
+                          _DelegatedNote(
+                            agentName: agentName,
+                            mainAgentName: mainAgent.name,
+                          )
+                        else
+                          _buildComposer(agentName),
                       ],
                     ),
                   ),
@@ -653,6 +839,7 @@ class _ThreadScreenState extends State<ThreadScreen>
                 }),
                 onShowAll: () => setState(() => _approvalsFocus = null),
                 canAllowFromNowOn: _canAllowFromNowOn,
+                agentOf: _agentOf,
               )
             : null;
         final ProfileClient? profiles = _profiles;
@@ -675,8 +862,16 @@ class _ThreadScreenState extends State<ThreadScreen>
         }
         final Widget mainView = approvalsPage ?? shoppingListPage ?? threadView;
         return DesktopShell(
-          agent: agent,
-          onEditAgent: () => _editAgent(agent),
+          agent: mainAgent,
+          onEditAgent: () => _editAgent(mainAgent),
+          subagents: subagents,
+          selectedSubagentId: _subagent?.id,
+          onSelectMainAgent: () => _openAgent(null),
+          onSelectSubagent: _openAgent,
+          delegatedSelected: _delegated,
+          onSelectDelegated: (AgentSummary subagent) =>
+              _openAgent(subagent, delegated: true),
+          onEditSubagent: _editSubagent,
           showNavigation: wide,
           menuPlatform: menuPlatform,
           detailsVisible: _showDetails,
@@ -754,6 +949,8 @@ class _ThreadScreenState extends State<ThreadScreen>
           );
         }
         final ThreadMessage message = messages[index];
+        final HandoffSuggestion? handoff = message.handoff;
+        if (handoff != null) return _buildHandoff(handoff);
         return _MessageBubble(message: message, agentName: agentName);
       },
     );
@@ -768,6 +965,72 @@ class _ThreadScreenState extends State<ThreadScreen>
 
   /// The phone's way into the Approvals inbox while any wait, badged with how
   /// many. The phone app bar has no room for it otherwise.
+  /// Without the sidebar, a narrow window or a phone opens the Agents here.
+  Widget _agentsButton(
+    AgentAppearance mainAgent,
+    List<AgentSummary> subagents,
+  ) {
+    // A null value would read as a dismissed menu, so items carry Agent ids.
+    // A delegated Thread's item carries its Agent id after this prefix.
+    const String delegatedPrefix = 'delegated:';
+    PopupMenuItem<String> item(
+      AgentSummary? subagent,
+      AgentAppearance appearance, {
+      bool delegated = false,
+    }) => PopupMenuItem<String>(
+      value: delegated ? '$delegatedPrefix${subagent!.id}' : subagent?.id ?? '',
+      child: Row(
+        children: <Widget>[
+          if (delegated) const SizedBox(width: 20),
+          if (delegated)
+            Icon(
+              PhosphorIconsLight.arrowBendDownRight,
+              size: 18,
+              color: appearance.ink.color,
+            )
+          else
+            AgentAvatarImage(
+              avatar: appearance.avatar,
+              ink: appearance.ink,
+              size: 22,
+            ),
+          const SizedBox(width: 10),
+          Flexible(
+            child: Text(
+              delegated
+                  ? '${appearance.name}: Delegated from ${mainAgent.name}'
+                  : appearance.name,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ],
+      ),
+    );
+    return PopupMenuButton<String>(
+      tooltip: 'Agents',
+      icon: const Icon(PhosphorIconsLight.usersThree),
+      onSelected: (String value) {
+        final bool delegated = value.startsWith(delegatedPrefix);
+        final String id = delegated
+            ? value.substring(delegatedPrefix.length)
+            : value;
+        _openAgent(
+          subagents.where((AgentSummary agent) => agent.id == id).firstOrNull,
+          delegated: delegated,
+        );
+      },
+      itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
+        item(null, mainAgent),
+        for (final AgentSummary subagent
+            in subagents) ...<PopupMenuEntry<String>>[
+          item(subagent, subagent.appearance),
+          if (subagent.delegatedThreadId != null)
+            item(subagent, subagent.appearance, delegated: true),
+        ],
+      ],
+    );
+  }
+
   Widget _approvalsButton() {
     final int count = _client.pendingApprovals.length;
     return IconButton(
@@ -783,11 +1046,12 @@ class _ThreadScreenState extends State<ThreadScreen>
   /// Waiting Approvals sit above the composer, so the Thread shows what it is
   /// blocked on. Owner messages sent meanwhile queue under them until the
   /// Agent picks them up. The area scrolls when several wait on a small
-  /// screen. An Approval routed here from another Profile's Agent blocks that
-  /// Profile's Thread, not this one, so it waits in the inbox only.
+  /// screen. Only the Approvals this Thread waits for show here: an Approval
+  /// routed here from another Profile's Agent, or made in another Thread,
+  /// waits in the inbox only.
   Widget _buildWaiting() {
     final List<Approval> approvals = _client.pendingApprovals
-        .where((Approval approval) => approval.requestedBy == null)
+        .where(_waitsHere)
         .toList();
     final List<QueuedMessage> queued = _client.queuedMessages;
     if (approvals.isEmpty && queued.isEmpty) return const SizedBox.shrink();
@@ -806,6 +1070,7 @@ class _ThreadScreenState extends State<ThreadScreen>
                   approval: approval,
                   answering: _client.isAnswering(approval.id),
                   canAllowFromNowOn: _canAllowFromNowOn(approval),
+                  agent: _agentOf(approval),
                   onAnswer:
                       (
                         ApprovalDecision decision, {
@@ -973,6 +1238,13 @@ class _ThreadScreenState extends State<ThreadScreen>
                 if (_voice case final VoiceInput voice when voice.enabled)
                   ..._voiceControls(voice, canSubmit),
                 const SizedBox(width: 8),
+                if (_client.canStop) ...<Widget>[
+                  OutlinedButton(
+                    onPressed: _client.stopTurn,
+                    child: const Text('Stop'),
+                  ),
+                  const SizedBox(width: 8),
+                ],
                 FilledButton(
                   onPressed:
                       canSubmit && _hasDraft && !(_voice?.active ?? false)
@@ -1394,6 +1666,55 @@ class _QueuedBubble extends StatelessWidget {
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Marks a Subagent's delegated Thread: it holds the Main Agent's questions.
+class _DelegatedHeader extends StatelessWidget {
+  const _DelegatedHeader({required this.mainAgentName});
+
+  final String mainAgentName;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      child: Row(
+        children: <Widget>[
+          const Icon(PhosphorIconsLight.arrowBendDownRight, size: 18),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              'Delegated from $mainAgentName',
+              style: Theme.of(context).textTheme.labelLarge,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Stands in for the composer: only the Main Agent asks in a delegated Thread.
+class _DelegatedNote extends StatelessWidget {
+  const _DelegatedNote({required this.agentName, required this.mainAgentName});
+
+  final String agentName;
+  final String mainAgentName;
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+        child: Text(
+          'Read-only: the questions $mainAgentName delegated to $agentName, and its answers.',
+          style: Theme.of(context).textTheme.bodySmall,
+          textAlign: TextAlign.center,
         ),
       ),
     );

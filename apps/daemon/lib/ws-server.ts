@@ -18,9 +18,9 @@ import {
 } from "@alfred/protocol";
 import { AgentRuntimeError, type AgentRuntime, type ThreadDeltaEvent } from "./agent-runtime.ts";
 import { answerApproval as answerProfileApproval } from "./approval-answers.ts";
-import { OWNER_ID } from "./approval-rules.ts";
+import { OWNER_ID } from "./agent-config.ts";
 import { ApprovalRefusal } from "./approvals.ts";
-import type { ProfileAccess } from "./profiles.ts";
+import type { AgentListing, ProfileAccess } from "./profiles.ts";
 import type { createVoiceEndpoint } from "./voice.ts";
 import { rawDataToUtf8 } from "./ws-data.ts";
 import type { WorkAdmission } from "./work-admission.ts";
@@ -141,6 +141,26 @@ export function attachWebSocketServer(
     }
   }
 
+  /** Stop the Agent's turn; the Thread's deltas show it ending, so success sends nothing else. */
+  async function stopTurn(conn: ConnectionState, threadId: string): Promise<void> {
+    try {
+      if (conn.runtime.stop === undefined) {
+        throw new AgentRuntimeError("invalid_state", "This Agent cannot be stopped.", { threadId });
+      }
+      await conn.runtime.stop(threadId);
+    } catch (error) {
+      if (!authorized(conn)) return;
+      sendMessage(
+        conn.socket,
+        createErrorMessage({
+          code: error instanceof AgentRuntimeError ? error.code : "runtime_error",
+          message: error instanceof Error ? error.message : "Stopping failed.",
+          threadId,
+        }),
+      );
+    }
+  }
+
   async function handleClientMessage(conn: ConnectionState, raw: string): Promise<void> {
     let message: ClientMessage;
     try {
@@ -186,15 +206,35 @@ export function attachWebSocketServer(
       if (!authorized(conn)) return;
       conn.handshaked = true;
       const account = profiles?.store.authenticate(conn.sessionToken);
+      const threadId = message.threadId ?? DEFAULT_MAIN_THREAD_ID;
+      // The Thread's Agent, among the signed-in Profile's own: another Profile's Thread is unknown.
+      let agent: AgentListing | undefined;
+      // A delegated Thread: the Main Agent Thread whose questions it holds.
+      let delegatedFrom: string | undefined;
       if (profiles !== undefined && account !== undefined) {
         conn.profileId = account.id;
-        conn.runtime = await profiles.runtimeFor(account.id);
+        const found = profiles.agentOfThread(account.id, threadId);
+        agent = found?.agent;
+        delegatedFrom = found?.delegatedFrom;
+        if (agent === undefined) {
+          sendMessage(
+            conn.socket,
+            createErrorMessage({
+              code: "unknown_thread",
+              message: `Unknown thread "${threadId}".`,
+              threadId,
+            }),
+          );
+          conn.socket.close(1008, "unknown_thread");
+          return;
+        }
+        conn.runtime = await profiles.runtimeFor(account.id, agent.id);
         if (!authorized(conn)) return;
       }
       const bufferedDuringSubscribe: ThreadDeltaEvent[] = [];
       let subscribed = false;
       let snapshotSeq = 0;
-      const subscription = await conn.runtime.subscribeThread(DEFAULT_MAIN_THREAD_ID, (delta) => {
+      const subscription = await conn.runtime.subscribeThread(threadId, (delta) => {
         if (!subscribed) {
           bufferedDuringSubscribe.push(delta);
           return;
@@ -221,12 +261,22 @@ export function attachWebSocketServer(
       subscribed = true;
       const thread = subscription.snapshot;
       const appearance =
-        account === undefined ? undefined : profiles?.store.mainAgentAppearance(account.id);
+        account === undefined || agent === undefined
+          ? undefined
+          : profiles?.store.agentAppearance(account.id, agent.id);
       sendMessage(
         conn.socket,
         createSnapshotMessage({
           seq: subscription.seq,
-          thread: { ...thread, agentName: appearance?.name ?? thread.agentName },
+          thread: {
+            ...thread,
+            agentName: appearance?.name ?? thread.agentName,
+            ...(agent === undefined
+              ? {}
+              : delegatedFrom !== undefined
+                ? { agentId: agent.id, kind: "delegated", delegatedFrom }
+                : { agentId: agent.id, kind: agent.kind === "main" ? "main" : "direct" }),
+          },
         }),
       );
       for (const delta of bufferedDuringSubscribe) {
@@ -253,6 +303,11 @@ export function attachWebSocketServer(
 
     if (message.type === "approval_decision") {
       await answerApproval(conn, message);
+      return;
+    }
+
+    if (message.type === "stop") {
+      await stopTurn(conn, message.threadId);
       return;
     }
 

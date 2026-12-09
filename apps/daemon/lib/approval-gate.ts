@@ -1,6 +1,7 @@
 import { ToolTask, defineExtension, defineSignal, hook } from "@earendil-works/pi-durable";
 import { obj } from "@earendil-works/pi-schema";
 import type { RiskLevel } from "@alfred/plugin-sdk";
+import type { AgentOrigin } from "./agent-config.ts";
 import { approvalDigest, callKeyOf, type ApprovalStore, type ShownCall } from "./approvals.ts";
 
 /**
@@ -22,8 +23,10 @@ export interface GatedTool {
 export interface ApprovalGateOptions {
   store: ApprovalStore;
   profileId: string;
-  threadId: string;
-  agentName: string;
+  /** The Agent whose Harness runs the gate; its calls' Approvals name it. */
+  origin: AgentOrigin;
+  /** The Thread a conversation of the Harness serves, such as a Subagent's delegated Thread. */
+  threadOf?: (conversationId: string) => string | undefined;
   tools: ReadonlyMap<string, GatedTool>;
 }
 
@@ -35,8 +38,22 @@ export function notApprovedText(note: string | undefined): string {
 export const EXPIRED_TEXT =
   "Nobody answered the Approval for this call within 7 days, so it expired and the call was not run.";
 
+export const CANCELLED_TEXT =
+  "The work that asked for this call was stopped, so its Approval was cancelled and the call was not run.";
+
 export const RULES_CHANGED_TEXT =
   "The Approval rules for this call changed after it was approved, so it was not run. Ask again if it is still needed.";
+
+/**
+ * Whether a Tool result is the gate refusing a call: rejected, expired, cancelled, or outdated by
+ * the rules.
+ * Pi Durable wraps a blocked call's reason in its own text, so the reason is looked for inside it.
+ */
+export function isApprovalRefusal(text: string): boolean {
+  return [notApprovedText(undefined), EXPIRED_TEXT, CANCELLED_TEXT, RULES_CHANGED_TEXT].some(
+    (reason) => text.includes(reason),
+  );
+}
 
 type Arguments = ShownCall["arguments"];
 
@@ -54,8 +71,12 @@ export function createApprovalGate(options: ApprovalGateOptions) {
         beforeTool: (call, api) => {
           const tool = options.tools.get(call.name);
           if (tool === undefined) return undefined;
-          const callKey = callKeyOf(options.profileId, api.taskId, call.id);
+          const { agentId } = options.origin;
+          const callKey = callKeyOf(options.profileId, api.taskId, call.id, agentId);
           const args = call.arguments as Arguments;
+          const threadId =
+            options.threadOf?.(String(api.conversationId)) ?? options.origin.threadId;
+          const origin: AgentOrigin = { ...options.origin, threadId };
           let approval = options.store.forCall(callKey);
           if (approval === undefined) {
             const route = options.store.route(options.profileId, call.name, tool.risk);
@@ -65,8 +86,7 @@ export function createApprovalGate(options: ApprovalGateOptions) {
                   callKey,
                   profileId: options.profileId,
                   tool: call.name,
-                  agentName: options.agentName,
-                  threadId: options.threadId,
+                  ...origin,
                   grantChangeId: route.standing,
                 });
               }
@@ -77,8 +97,7 @@ export function createApprovalGate(options: ApprovalGateOptions) {
               taskId: Number(api.taskId),
               profileId: options.profileId,
               deciderId: route.deciderId,
-              agentName: options.agentName,
-              threadId: options.threadId,
+              ...origin,
               tool: call.name,
               toolLabel: tool.label,
               risk: route.risk,
@@ -111,6 +130,8 @@ export function createApprovalGate(options: ApprovalGateOptions) {
               return { block: notApprovedText(approval.note) };
             case "expired":
               return { block: EXPIRED_TEXT };
+            case "cancelled":
+              return { block: CANCELLED_TEXT };
             case "pending":
               return { sleep: { signals: [ApprovalAnswered.key(approval.id)] } };
           }

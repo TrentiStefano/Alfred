@@ -3,6 +3,7 @@ export {
   AgentRuntimeError,
   createStubAgentRuntime,
   type AgentRuntime,
+  type DelegatedQuestion,
   type StubAgentRuntimeOptions,
   type SubmitInput,
   type SubmitResult,
@@ -17,13 +18,46 @@ export {
   type PiDurableAgentRuntimeOptions,
 } from "./lib/pi-durable-runtime.ts";
 export { describeDaemon } from "./lib/describe.ts";
-export { openProfiles, type ProfileAccess, type ProfileStore } from "./lib/profiles.ts";
-export { openProfileRuntimes } from "./lib/profile-runtimes.ts";
 export {
-  createSearxngConnector,
-  type SearxngConnector,
-  type SearxngRuntimeConfig,
-} from "./lib/searxng.ts";
+  openProfiles,
+  type AgentListing,
+  type AgentOrigin,
+  type ProfileAccess,
+  type ProfileStore,
+  type ThreadAgent,
+} from "./lib/profiles.ts";
+export {
+  openProfileRuntimes,
+  type ProfileRuntimesOptions,
+  type RuntimeAgent,
+} from "./lib/profile-runtimes.ts";
+export {
+  DelegationSettled,
+  delegatedThreadId,
+  type DelegateRequest,
+  type DelegatedAnswer,
+  type Delegation,
+  type DelegationOutcome,
+} from "./lib/delegation.ts";
+export {
+  MAIN_AGENT_ID,
+  OWNER_ID,
+  agentSqlitePath,
+  directThreadId,
+  type AgentDefinition,
+  type ProfileAgent,
+  type ShareWithMainAgent,
+} from "./lib/agent-config.ts";
+export { createSearxngConnector, type SearxngConnector } from "./lib/searxng.ts";
+export {
+  createPodmanEnvironmentHost,
+  type AgentEnvironment,
+  type ConnectorCall,
+  type ConnectorResult,
+  type EnvironmentHost,
+  type EnvironmentSpec,
+  type PodmanEnvironmentConfig,
+} from "./lib/environment.ts";
 export {
   installSignalShutdown,
   type ShutdownHost,
@@ -46,3 +80,4 @@ export { startApprovalNotifications } from "./lib/push-notifications.ts";
 export { createHostReleaseChecker } from "./lib/host-release-checker.ts";
 export { createWorkAdmission, type WorkAdmission } from "./lib/work-admission.ts";
 export { watchHostDrainControl } from "./lib/host-drain-control.ts";
+export { toolActivityLabel } from "./lib/activity.ts";

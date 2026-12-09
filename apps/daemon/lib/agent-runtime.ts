@@ -7,6 +7,7 @@ import {
   type ThreadMessage,
   type ThreadSnapshot,
 } from "@alfred/protocol";
+import type { DelegatedAnswer, DelegationOutcome } from "./delegation.ts";
 
 export interface SubmitInput {
   threadId: string;
@@ -33,6 +34,14 @@ export interface ThreadSubscription {
   unsubscribe(): void;
 }
 
+/** A question a Main Agent Thread delegated to a Subagent, for its delegated Thread. */
+export interface DelegatedQuestion {
+  threadId: string;
+  requestId: string;
+  /** Absent to rejoin a question already admitted with `requestId`, such as after a restart. */
+  question?: string;
+}
+
 /** A Profile's answer to one of its pending Approvals, as it was shown (`digest`). */
 export type ApprovalAnswer = Omit<ApprovalDecisionMessage, "type">;
 
@@ -47,6 +56,23 @@ export interface AgentRuntime {
   waitForIdle?(): Promise<void>;
   /** Wake a parked Tool call after its Approval was answered or expired; the gate reads the outcome. */
   wakeApproval?(taskId: number, approvalId: string): Promise<void>;
+  /**
+   * A Subagent: admit a delegated question into its delegated Thread, once per `requestId`. Resolves
+   * once admitted; `settled` resolves with what the Thread produced for it.
+   */
+  delegate?(question: DelegatedQuestion): Promise<{ settled: Promise<DelegatedAnswer> }>;
+  /**
+   * A Subagent: stop the delegated question `requestId`, queued or being answered, and cancel the
+   * Approvals its delegated Thread was waiting for.
+   */
+  cancelDelegation?(question: Omit<DelegatedQuestion, "question">): Promise<void>;
+  /**
+   * Stop the Agent's current turn in a Thread the Profile talks in: queued messages are withdrawn,
+   * parked calls are cancelled with their Approvals. Resolves once the Thread is idle.
+   */
+  stop?(threadId: string): Promise<void>;
+  /** A Main Agent: wake its parked `delegate` call (`taskId`) with the outcome. */
+  settleDelegation?(taskId: number, outcome: DelegationOutcome): Promise<void>;
   close?(): Promise<void>;
 }
 

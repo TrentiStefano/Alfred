@@ -8,6 +8,7 @@ import {
   createHelloMessage,
   createRulesChangedMessage,
   createSnapshotMessage,
+  createStopMessage,
   createSubmitMessage,
   parseClientMessage,
   parseDaemonMessage,
@@ -21,6 +22,13 @@ describe("WebSocket wire protocol contract", () => {
       }),
     );
     expect(parseClientMessage(validFixture.client.helloMinimal)).toEqual(createHelloMessage());
+    expect(parseClientMessage(validFixture.client.stop)).toEqual(
+      createStopMessage({ threadId: "main" }),
+    );
+    expect(parseClientMessage(validFixture.client.helloDirectThread)).toEqual({
+      ...createHelloMessage(),
+      threadId: "direct:shopping",
+    });
     expect(parseClientMessage(validFixture.client.submit)).toEqual(
       createSubmitMessage({
         threadId: "main",
@@ -184,6 +192,9 @@ describe("WebSocket wire protocol contract", () => {
     expect(parseDaemonMessage(validFixture.daemon.deltaApprovalRouted)).toEqual(
       validFixture.daemon.deltaApprovalRouted,
     );
+    expect(parseDaemonMessage(validFixture.daemon.deltaApprovalCancelled)).toEqual(
+      validFixture.daemon.deltaApprovalCancelled,
+    );
     expect(parseDaemonMessage(validFixture.daemon.errorApprovalMismatch)).toEqual(
       createErrorMessage({
         code: "approval_mismatch",
@@ -215,6 +226,78 @@ describe("WebSocket wire protocol contract", () => {
         threadId: "main",
         seq: 13,
         event: { kind: "queued", messages: [] },
+      }),
+    );
+  });
+
+  it("parses a Subagent's direct Thread and the Approvals its Agent asks for", () => {
+    expect(parseDaemonMessage(validFixture.daemon.snapshotDirectThread)).toEqual(
+      createSnapshotMessage({
+        seq: 0,
+        thread: {
+          id: "direct:shopping",
+          agentName: "Shopping",
+          agentId: "shopping",
+          kind: "direct",
+          status: "idle",
+          messages: [],
+        },
+      }),
+    );
+    expect(parseDaemonMessage(validFixture.daemon.snapshotDelegatedThread)).toMatchObject({
+      thread: { kind: "delegated", delegatedFrom: "main", id: "delegated:shopping:main" },
+    });
+    expect(parseDaemonMessage(validFixture.daemon.deltaApprovalFromSubagent)).toEqual(
+      validFixture.daemon.deltaApprovalFromSubagent,
+    );
+  });
+
+  it("parses an Agent's activity in a snapshot and as deltas, including a Delegation and its end", () => {
+    expect(parseDaemonMessage(validFixture.daemon.snapshotWithActivity)).toEqual(
+      validFixture.daemon.snapshotWithActivity,
+    );
+    expect(parseDaemonMessage(validFixture.daemon.deltaActivityDelegation)).toEqual(
+      createDeltaMessage({
+        threadId: "main",
+        seq: 5,
+        event: {
+          kind: "activity",
+          activity: {
+            agentId: "main",
+            label: "Asking Shopping…",
+            delegation: { agentId: "shopping", threadId: "delegated:shopping:main" },
+          },
+        },
+      }),
+    );
+    expect(parseDaemonMessage(validFixture.daemon.deltaActivityCleared)).toEqual(
+      createDeltaMessage({ threadId: "main", seq: 6, event: { kind: "activity" } }),
+    );
+  });
+
+  it("parses a delegated call's Approval with the Main Agent Thread that delegated it", () => {
+    expect(parseDaemonMessage(validFixture.daemon.deltaApprovalDelegated)).toMatchObject({
+      threadId: "main",
+      event: {
+        approval: { threadId: "delegated:shopping:main", delegatedFrom: "main" },
+      },
+    });
+  });
+
+  it("parses a Handoff suggestion in a snapshot and as a delta", () => {
+    expect(parseDaemonMessage(validFixture.daemon.snapshotWithHandoff)).toEqual(
+      validFixture.daemon.snapshotWithHandoff,
+    );
+    expect(parseDaemonMessage(validFixture.daemon.deltaHandoff)).toEqual(
+      createDeltaMessage({
+        threadId: "main",
+        seq: 9,
+        event: {
+          kind: "handoff",
+          messageId: "entry-7",
+          handoff: { agentId: "shopping", brief: "Plan the weekly shop: tea, oats and apples." },
+          createdAt: "2026-04-16T09:30:04.000Z",
+        },
       }),
     );
   });

@@ -2,9 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:alfred_client/activity_status_line.dart';
 import 'package:alfred_client/agent_appearance.dart';
 import 'package:alfred_client/app.dart';
+import 'package:alfred_client/approval_card.dart';
 import 'package:alfred_client/desktop_title_bar.dart';
+import 'package:alfred_client/handoff_card.dart';
 import 'package:alfred_client/profile_client.dart';
 import 'package:alfred_client/push_bridge.dart';
 import 'package:alfred_client/thread_screen.dart';
@@ -3051,5 +3054,940 @@ void main() {
 
     expect(received, hasLength(2));
     expect(client.thread!.messages.single.text, 'Real socket test');
+  });
+
+  group('Subagents', () {
+    /// Pumps Alfred signed in as the Owner, whose daemon lists a Shopping
+    /// Subagent. Every connection is a new fake channel, newest last.
+    Future<List<_FakeWebSocketChannel>> pumpWithSubagent(
+      WidgetTester tester, {
+      List<http.Request>? saves,
+    }) async {
+      final List<_FakeWebSocketChannel> channels = <_FakeWebSocketChannel>[];
+      int requests = 0;
+      await tester.pumpWidget(
+        AlfredApp(
+          daemonBaseUri: Uri.parse('https://alfred.example.invalid'),
+          profileStorage: _MemorySessionStorage()..token = 'session-token',
+          requestIdGenerator: () => 'req-sub-${++requests}',
+          httpClient: MockClient((http.Request request) async {
+            return switch (request.url.path) {
+              '/auth/session' => http.Response(
+                jsonEncode(<String, Object?>{
+                  'username': 'owner',
+                  'owner': true,
+                  'passwordChangeRequired': false,
+                }),
+                200,
+              ),
+              '/auth/agents/main/appearance' => http.Response('null', 200),
+              // The daemon refuses a name another Agent of the Profile uses.
+              '/auth/agents/shopping/appearance'
+                  when request.method == 'POST' =>
+                () {
+                  saves?.add(request);
+                  final Object? name = (jsonDecode(
+                    request.body,
+                  ) as Map<String, Object?>)['name'];
+                  return name == 'Alfred'
+                      ? http.Response('{"error":"duplicate_agent_name"}', 409)
+                      : http.Response(request.body, 200);
+                }(),
+              '/auth/agents' => http.Response(
+                jsonEncode(<String, Object?>{
+                  'agents': <Object?>[
+                    <String, Object?>{
+                      'id': 'main',
+                      'kind': 'main',
+                      'description': 'The Main Agent.',
+                      'threadId': kDefaultMainThreadId,
+                      'appearance': <String, Object?>{
+                        'name': 'Alfred',
+                        'avatarId': 'solo',
+                        'ink': 'black',
+                      },
+                    },
+                    <String, Object?>{
+                      'id': 'shopping',
+                      'kind': 'sub',
+                      'description': 'Keeps the Shopping Lists.',
+                      'threadId': 'direct:shopping',
+                      'delegatedThreadId': 'delegated:shopping:main',
+                      'appearance': <String, Object?>{
+                        'name': 'Shopping',
+                        'avatarId': 'pair-left',
+                        'ink': 'blue',
+                      },
+                    },
+                  ],
+                }),
+                200,
+              ),
+              '/auth/shopping-list/drafts' => http.Response(
+                jsonEncode(<String, Object?>{'surfaces': <Object?>[]}),
+                200,
+              ),
+              _ => http.Response('{}', 200),
+            };
+          }),
+          webSocketChannelFactory: (Uri _) {
+            final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+            channels.add(channel);
+            return channel;
+          },
+        ),
+      );
+      await tester.pump();
+      final ClientMessage hello = await channels.last.nextClientMessage();
+      expect(hello, isA<ClientHelloMessage>());
+      expect((hello as ClientHelloMessage).threadId, isNull);
+      channels.last.sendFromServer(
+        const DaemonSnapshotMessage(
+          protocolVersion: 1,
+          seq: 0,
+          thread: ThreadSnapshot(
+            id: kDefaultMainThreadId,
+            agentName: kDefaultMainAgentName,
+            agentId: 'main',
+            kind: ThreadKind.main,
+            status: ThreadStatus.idle,
+            messages: <ThreadMessage>[],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      return channels;
+    }
+
+    /// The daemon's answer to opening the Shopping Subagent's direct Thread.
+    Future<void> openShoppingThread(
+      WidgetTester tester,
+      List<_FakeWebSocketChannel> channels,
+    ) async {
+      await tester.pump();
+      final ClientMessage hello = await channels.last.nextClientMessage();
+      expect(hello, isA<ClientHelloMessage>());
+      expect((hello as ClientHelloMessage).threadId, 'direct:shopping');
+      channels.last.sendFromServer(
+        const DaemonSnapshotMessage(
+          protocolVersion: 1,
+          seq: 2,
+          thread: ThreadSnapshot(
+            id: 'direct:shopping',
+            agentName: 'Shopping',
+            agentId: 'shopping',
+            kind: ThreadKind.direct,
+            status: ThreadStatus.idle,
+            messages: <ThreadMessage>[
+              ThreadMessage(
+                id: 'entry-1',
+                role: ThreadMessageRole.agent,
+                text: 'Your lists are ready.',
+                status: ThreadMessageStatus.complete,
+                createdAt: '2026-12-06T12:00:00.000Z',
+              ),
+            ],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets(
+      'a Subagent in the Agents sidebar has its own look and opens its direct Thread',
+      (WidgetTester tester) async {
+        final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
+          tester,
+        );
+
+        final Finder shoppingRow = find.widgetWithText(TextButton, 'Shopping');
+        expect(shoppingRow, findsOneWidget);
+        final AgentAvatarImage avatar = tester.widget<AgentAvatarImage>(
+          find.descendant(
+            of: shoppingRow,
+            matching: find.byType(AgentAvatarImage),
+          ),
+        );
+        expect(avatar.avatar, AgentAvatar.pairLeft);
+        expect(avatar.ink, AgentInk.blue);
+
+        await tester.tap(shoppingRow);
+        await openShoppingThread(tester, channels);
+        expect(find.text('Your lists are ready.'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(AppBar),
+            matching: find.text('Shopping'),
+          ),
+          findsOneWidget,
+        );
+
+        await tester.enterText(find.byType(TextField), 'Add tea');
+        await tester.pump();
+        await tester.tap(find.widgetWithText(FilledButton, 'Send'));
+        await tester.pump();
+        final ClientMessage submit = await channels.last.nextClientMessage();
+        expect(submit, isA<ClientSubmitMessage>());
+        expect((submit as ClientSubmitMessage).threadId, 'direct:shopping');
+
+        await tester.tap(find.widgetWithText(TextButton, 'Alfred'));
+        await tester.pump();
+        final ClientMessage back = await channels.last.nextClientMessage();
+        expect((back as ClientHelloMessage).threadId, kDefaultMainThreadId);
+        await tester.pumpAndSettle();
+      },
+    );
+
+    testWidgets(
+      'a Subagent is edited from its sidebar row and its new look shows in the sidebar and Thread header',
+      (WidgetTester tester) async {
+        final List<http.Request> saves = <http.Request>[];
+        final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
+          tester,
+          saves: saves,
+        );
+        await tester.tap(find.widgetWithText(TextButton, 'Shopping'));
+        await openShoppingThread(tester, channels);
+
+        await tester.tap(
+          find.widgetWithText(TextButton, 'Shopping'),
+          buttons: kSecondaryMouseButton,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Edit Agent'));
+        await tester.pumpAndSettle();
+        final Finder name = find.widgetWithText(TextField, 'Name');
+        expect(tester.widget<TextField>(name).controller!.text, 'Shopping');
+        await tester.enterText(name, 'Alfred');
+        await tester.tap(find.byTooltip('Pair right'));
+        await tester.tap(find.text('Plum'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+        await tester.pumpAndSettle();
+        expect(
+          find.text('An Agent in this Profile already uses that name.'),
+          findsOneWidget,
+        );
+        expect(find.widgetWithText(TextButton, 'Shopping'), findsOneWidget);
+
+        await tester.enterText(name, 'Groceries');
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Edit Agent'), findsNothing);
+        expect(jsonDecode(saves.last.body), <String, Object?>{
+          'name': 'Groceries',
+          'avatarId': 'pair-right',
+          'ink': 'plum',
+        });
+        final Finder row = find.widgetWithText(TextButton, 'Groceries');
+        expect(row, findsOneWidget);
+        final AgentAvatarImage avatar = tester.widget<AgentAvatarImage>(
+          find.descendant(of: row, matching: find.byType(AgentAvatarImage)),
+        );
+        expect(avatar.avatar, AgentAvatar.pairRight);
+        expect(avatar.ink, AgentInk.plum);
+        expect(
+          find.descendant(
+            of: find.byType(AppBar),
+            matching: find.text('Groceries'),
+          ),
+          findsOneWidget,
+        );
+        // The Main Agent keeps its own look.
+        expect(find.widgetWithText(TextButton, 'Alfred'), findsOneWidget);
+      },
+    );
+
+    testWidgets('a Subagent opens from the app bar on a phone', (
+      WidgetTester tester,
+    ) async {
+      _setViewport(tester, const Size(390, 844));
+      final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
+        tester,
+      );
+
+      await tester.tap(find.byTooltip('Agents'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Shopping').last);
+      await openShoppingThread(tester, channels);
+      expect(find.text('Your lists are ready.'), findsOneWidget);
+    });
+
+    const String brief = 'Plan the weekly shop: tea, oats and apples.';
+
+    testWidgets(
+      'a Handoff card opens the Subagent with its brief as an editable draft',
+      (WidgetTester tester) async {
+        final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
+          tester,
+        );
+        channels.last.sendFromServer(
+          const DaemonDeltaMessage(
+            protocolVersion: 1,
+            threadId: kDefaultMainThreadId,
+            seq: 1,
+            event: DeltaHandoffEvent(
+              messageId: 'entry-7',
+              handoff: HandoffSuggestion(agentId: 'shopping', brief: brief),
+              createdAt: '2026-12-06T12:00:00.000Z',
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final Finder card = find.byType(HandoffCard);
+        expect(card, findsOneWidget);
+        expect(
+          find.descendant(
+            of: card,
+            matching: find.text('Continue with Shopping'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: card, matching: find.text(brief)),
+          findsOneWidget,
+        );
+        final AgentAvatarImage avatar = tester.widget<AgentAvatarImage>(
+          find.descendant(of: card, matching: find.byType(AgentAvatarImage)),
+        );
+        expect(avatar.avatar, AgentAvatar.pairLeft);
+        expect(avatar.ink, AgentInk.blue);
+
+        await tester.tap(card);
+        await openShoppingThread(tester, channels);
+        final TextField composer = tester.widget<TextField>(
+          find.byType(TextField),
+        );
+        expect(composer.controller!.text, brief);
+        // Nothing is sent until the Profile sends it.
+        expect(channels.last.submissions, isEmpty);
+
+        await tester.enterText(find.byType(TextField), '$brief Also bread.');
+        await tester.pump();
+        await tester.tap(find.widgetWithText(FilledButton, 'Send'));
+        await tester.pump();
+        final ClientMessage submit = await channels.last.nextClientMessage();
+        expect(submit, isA<ClientSubmitMessage>());
+        expect((submit as ClientSubmitMessage).threadId, 'direct:shopping');
+        expect(submit.text, '$brief Also bread.');
+      },
+    );
+
+    testWidgets('a Handoff card from the snapshot works on a phone', (
+      WidgetTester tester,
+    ) async {
+      _setViewport(tester, const Size(390, 844));
+      final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
+        tester,
+      );
+      channels.last.sendFromServer(
+        const DaemonSnapshotMessage(
+          protocolVersion: 1,
+          seq: 3,
+          thread: ThreadSnapshot(
+            id: kDefaultMainThreadId,
+            agentName: kDefaultMainAgentName,
+            agentId: 'main',
+            kind: ThreadKind.main,
+            status: ThreadStatus.idle,
+            messages: <ThreadMessage>[
+              ThreadMessage(
+                id: 'entry-7',
+                role: ThreadMessageRole.agent,
+                text: '',
+                status: ThreadMessageStatus.complete,
+                handoff: HandoffSuggestion(agentId: 'shopping', brief: brief),
+                createdAt: '2026-12-06T12:00:00.000Z',
+              ),
+            ],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Continue with Shopping'));
+      await openShoppingThread(tester, channels);
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        brief,
+      );
+      expect(channels.last.submissions, isEmpty);
+    });
+
+    /// The daemon's answer to opening the Shopping Subagent's delegated Thread.
+    Future<void> openDelegatedThread(
+      WidgetTester tester,
+      List<_FakeWebSocketChannel> channels,
+    ) async {
+      await tester.pump();
+      final ClientMessage hello = await channels.last.nextClientMessage();
+      expect(hello, isA<ClientHelloMessage>());
+      expect((hello as ClientHelloMessage).threadId, 'delegated:shopping:main');
+      channels.last.sendFromServer(
+        const DaemonSnapshotMessage(
+          protocolVersion: 1,
+          seq: 3,
+          thread: ThreadSnapshot(
+            id: 'delegated:shopping:main',
+            agentName: 'Shopping',
+            agentId: 'shopping',
+            kind: ThreadKind.delegated,
+            delegatedFrom: kDefaultMainThreadId,
+            status: ThreadStatus.idle,
+            messages: <ThreadMessage>[
+              ThreadMessage(
+                id: 'entry-1',
+                role: ThreadMessageRole.owner,
+                text: 'Is tea on the list?',
+                status: ThreadMessageStatus.complete,
+                createdAt: '2026-12-06T12:00:00.000Z',
+              ),
+              ThreadMessage(
+                id: 'entry-2',
+                role: ThreadMessageRole.agent,
+                text: 'Yes, tea is on the list.',
+                status: ThreadMessageStatus.complete,
+                createdAt: '2026-12-06T12:00:01.000Z',
+              ),
+            ],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets(
+      'a delegated Thread opens under its Subagent, marked and read-only',
+      (WidgetTester tester) async {
+        final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
+          tester,
+        );
+
+        await tester.tap(
+          find.widgetWithText(TextButton, 'Shopping: Delegated from Alfred'),
+        );
+        await openDelegatedThread(tester, channels);
+
+        expect(find.text('Delegated from Alfred'), findsOneWidget);
+        expect(find.text('Is tea on the list?'), findsOneWidget);
+        expect(find.text('Yes, tea is on the list.'), findsOneWidget);
+        expect(find.byType(TextField), findsNothing);
+        expect(find.widgetWithText(FilledButton, 'Send'), findsNothing);
+        expect(
+          find.text(
+            'Read-only: the questions Alfred delegated to Shopping, and its answers.',
+          ),
+          findsOneWidget,
+        );
+
+        // The Subagent's direct Thread still takes the Profile's messages.
+        await tester.tap(find.widgetWithText(TextButton, 'Shopping'));
+        await openShoppingThread(tester, channels);
+        expect(find.text('Delegated from Alfred'), findsNothing);
+        expect(find.byType(TextField), findsOneWidget);
+      },
+    );
+
+    testWidgets('a delegated Thread opens from the app bar on a phone', (
+      WidgetTester tester,
+    ) async {
+      _setViewport(tester, const Size(390, 844));
+      final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
+        tester,
+      );
+
+      await tester.tap(find.byTooltip('Agents'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Shopping: Delegated from Alfred'));
+      await openDelegatedThread(tester, channels);
+      expect(find.text('Delegated from Alfred'), findsOneWidget);
+      expect(find.byType(TextField), findsNothing);
+    });
+
+    /// Sends the Main Agent Thread's activity, or clears it with null.
+    void sendActivity(
+      _FakeWebSocketChannel channel,
+      int seq,
+      AgentActivity? activity,
+    ) {
+      channel.sendFromServer(
+        DaemonDeltaMessage(
+          protocolVersion: 1,
+          threadId: kDefaultMainThreadId,
+          seq: seq,
+          event: DeltaActivityEvent(activity: activity),
+        ),
+      );
+    }
+
+    /// The status line's label text, as drawn.
+    Text statusText(WidgetTester tester, String label) => tester.widget<Text>(
+      find.descendant(
+        of: find.byType(ActivityStatusLine),
+        matching: find.text(label),
+      ),
+    );
+
+    Finder shimmer() => find.descendant(
+      of: find.byType(ActivityStatusLine),
+      matching: find.byType(ShaderMask),
+    );
+
+    testWidgets(
+      'a renamed Subagent keeps its delegated Thread, from the sidebar and the status line',
+      (WidgetTester tester) async {
+        final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
+          tester,
+        );
+        await tester.tap(
+          find.widgetWithText(TextButton, 'Shopping'),
+          buttons: kSecondaryMouseButton,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Edit Agent'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.widgetWithText(TextField, 'Name'),
+          'Groceries',
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.widgetWithText(TextButton, 'Groceries: Delegated from Alfred'),
+          findsOneWidget,
+        );
+        sendActivity(
+          channels.last,
+          1,
+          const AgentActivity(
+            agentId: 'main',
+            label: 'Asking Groceries…',
+            delegation: ActivityDelegation(
+              agentId: 'shopping',
+              threadId: 'delegated:shopping:main',
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.tap(find.text('Asking Groceries…'));
+        await openDelegatedThread(tester, channels);
+        expect(find.text('Delegated from Alfred'), findsOneWidget);
+        expect(find.byType(TextField), findsNothing);
+      },
+    );
+
+    for (final (String layout, Size size) in <(String, Size)>[
+      ('desktop', const Size(1280, 800)),
+      ('iPhone', const Size(390, 844)),
+    ]) {
+      testWidgets(
+        'on $layout the status line shimmers with what the Main Agent does '
+        'and disappears when the turn ends',
+        (WidgetTester tester) async {
+          _setViewport(tester, size);
+          final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
+            tester,
+          );
+          expect(find.byType(ActivityStatusLine), findsNothing);
+
+          sendActivity(
+            channels.last,
+            1,
+            const AgentActivity(agentId: 'main', label: 'Thinking…'),
+          );
+          await tester.pump();
+          expect(find.text('Thinking…'), findsOneWidget);
+          expect(shimmer(), findsOneWidget);
+          final BuildContext context = tester.element(
+            find.byType(ActivityStatusLine),
+          );
+          expect(
+            statusText(tester, 'Thinking…').style?.color,
+            Theme.of(context).colorScheme.onSurface,
+          );
+          // It keeps sweeping while the Agent works.
+          await tester.pump(const Duration(seconds: 1));
+          expect(tester.hasRunningAnimations, isTrue);
+
+          sendActivity(
+            channels.last,
+            2,
+            const AgentActivity(agentId: 'main', label: 'Searching the web…'),
+          );
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(find.text('Thinking…'), findsNothing);
+          expect(find.text('Searching the web…'), findsOneWidget);
+
+          sendActivity(channels.last, 3, null);
+          await tester.pump();
+          expect(find.byType(ActivityStatusLine), findsNothing);
+          await tester.pumpAndSettle();
+        },
+      );
+
+      testWidgets(
+        'on $layout a Delegation shows the Subagent in its ink and icon, '
+        'tapping through to its delegated Thread',
+        (WidgetTester tester) async {
+          _setViewport(tester, size);
+          final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
+            tester,
+          );
+
+          sendActivity(
+            channels.last,
+            1,
+            const AgentActivity(
+              agentId: 'main',
+              label: 'Asking Shopping…',
+              delegation: ActivityDelegation(
+                agentId: 'shopping',
+                threadId: 'delegated:shopping:main',
+              ),
+            ),
+          );
+          await tester.pump();
+          expect(shimmer(), findsOneWidget);
+          expect(
+            statusText(tester, 'Asking Shopping…').style?.color,
+            AgentInk.blue.color,
+          );
+          final AgentAvatarImage icon = tester.widget<AgentAvatarImage>(
+            find.descendant(
+              of: find.byType(ActivityStatusLine),
+              matching: find.byType(AgentAvatarImage),
+            ),
+          );
+          expect(icon.avatar, AgentAvatar.pairLeft);
+          expect(icon.ink, AgentInk.blue);
+
+          await tester.tap(find.text('Asking Shopping…'));
+          await openDelegatedThread(tester, channels);
+          expect(find.text('Delegated from Alfred'), findsOneWidget);
+          expect(find.byType(ActivityStatusLine), findsNothing);
+        },
+      );
+    }
+
+    testWidgets('under reduced motion the status line is still, plain text', (
+      WidgetTester tester,
+    ) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
+        tester,
+      );
+
+      sendActivity(
+        channels.last,
+        1,
+        const AgentActivity(agentId: 'main', label: 'Thinking…'),
+      );
+      // Nothing animates, so the screen settles with the line showing.
+      await tester.pumpAndSettle();
+      expect(find.text('Thinking…'), findsOneWidget);
+      expect(shimmer(), findsNothing);
+    });
+
+    /// A write call the Shopping Subagent made while answering Alfred.
+    const Approval delegatedNote = Approval(
+      id: 'apv-021',
+      agentName: 'Shopping',
+      agentId: 'shopping',
+      threadId: 'delegated:shopping:main',
+      delegatedFrom: kDefaultMainThreadId,
+      tool: 'alfred_save_note',
+      toolLabel: 'Save a note',
+      risk: ApprovalRisk.write,
+      arguments: <String, Object?>{'text': 'Buy tea'},
+      digest: _digest,
+      status: ApprovalStatus.pending,
+      createdAt: '2026-12-06T12:00:00.000Z',
+      expiresAt: '2026-12-13T12:00:00.000Z',
+    );
+
+    /// A call the Profile asked Shopping for directly, in its own Thread.
+    const Approval directNote = Approval(
+      id: 'apv-022',
+      agentName: 'Shopping',
+      agentId: 'shopping',
+      threadId: 'direct:shopping',
+      tool: 'alfred_save_note',
+      toolLabel: 'Save a note',
+      risk: ApprovalRisk.write,
+      arguments: <String, Object?>{'text': 'Buy milk'},
+      digest: _digest,
+      status: ApprovalStatus.pending,
+      createdAt: '2026-12-06T12:00:00.000Z',
+      expiresAt: '2026-12-13T12:00:00.000Z',
+    );
+
+    Finder approvalCard(Approval approval) =>
+        find.byKey(ValueKey<String>('approval-${approval.id}'));
+
+    /// The Subagent's avatar in its ink, on [approval]'s card.
+    Finder shoppingAvatarOn(Approval approval) => find.descendant(
+      of: approvalCard(approval),
+      matching: find.byWidgetPredicate(
+        (Widget widget) =>
+            widget is AgentAvatarImage &&
+            widget.avatar == AgentAvatar.pairLeft &&
+            widget.ink == AgentInk.blue,
+      ),
+    );
+
+    testWidgets(
+      'a delegated Approval waits in the Main Agent Thread and its delegated Thread only, labelled with the Subagent',
+      (WidgetTester tester) async {
+        final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
+          tester,
+        );
+        channels.last.sendFromServer(
+          const DaemonSnapshotMessage(
+            protocolVersion: 1,
+            seq: 3,
+            thread: ThreadSnapshot(
+              id: kDefaultMainThreadId,
+              agentName: kDefaultMainAgentName,
+              agentId: 'main',
+              kind: ThreadKind.main,
+              status: ThreadStatus.streaming,
+              messages: <ThreadMessage>[],
+              approvals: <Approval>[delegatedNote, directNote],
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(approvalCard(delegatedNote), findsOneWidget);
+        expect(approvalCard(directNote), findsNothing);
+        expect(shoppingAvatarOn(delegatedNote), findsOneWidget);
+        expect(
+          find.descendant(
+            of: approvalCard(delegatedNote),
+            matching: find.text('Shopping wants to: Save a note'),
+          ),
+          findsOneWidget,
+        );
+
+        await tester.tap(
+          find.widgetWithText(TextButton, 'Shopping: Delegated from Alfred'),
+        );
+        await openDelegatedThread(tester, channels);
+        channels.last.sendFromServer(
+          const DaemonDeltaMessage(
+            protocolVersion: 1,
+            threadId: 'delegated:shopping:main',
+            seq: 4,
+            event: DeltaApprovalEvent(approval: delegatedNote),
+          ),
+        );
+        await tester.pump();
+        expect(approvalCard(delegatedNote), findsOneWidget);
+        expect(shoppingAvatarOn(delegatedNote), findsOneWidget);
+
+        // Answering here settles it: the daemon confirms on every Thread.
+        await tester.tap(
+          find.descendant(
+            of: approvalCard(delegatedNote),
+            matching: find.widgetWithText(FilledButton, 'Approve'),
+          ),
+        );
+        await tester.pump();
+        final ClientMessage decision = await channels.last.nextClientMessage();
+        expect(decision, isA<ClientApprovalDecisionMessage>());
+        expect(
+          (decision as ClientApprovalDecisionMessage).approvalId,
+          delegatedNote.id,
+        );
+        channels.last.sendFromServer(
+          DaemonDeltaMessage(
+            protocolVersion: 1,
+            threadId: 'delegated:shopping:main',
+            seq: 5,
+            event: DeltaApprovalEvent(
+              approval: Approval(
+                id: delegatedNote.id,
+                agentName: delegatedNote.agentName,
+                agentId: delegatedNote.agentId,
+                threadId: delegatedNote.threadId,
+                delegatedFrom: delegatedNote.delegatedFrom,
+                tool: delegatedNote.tool,
+                toolLabel: delegatedNote.toolLabel,
+                risk: delegatedNote.risk,
+                arguments: delegatedNote.arguments,
+                digest: delegatedNote.digest,
+                status: ApprovalStatus.approved,
+                createdAt: delegatedNote.createdAt,
+                expiresAt: delegatedNote.expiresAt,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(approvalCard(delegatedNote), findsNothing);
+      },
+    );
+
+    testWidgets(
+      "a delegated Approval does not wait inline in the Subagent's direct Thread",
+      (WidgetTester tester) async {
+        final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
+          tester,
+        );
+        await tester.tap(find.widgetWithText(TextButton, 'Shopping'));
+        await openShoppingThread(tester, channels);
+        channels.last.sendFromServer(
+          const DaemonDeltaMessage(
+            protocolVersion: 1,
+            threadId: 'direct:shopping',
+            seq: 3,
+            event: DeltaApprovalEvent(approval: delegatedNote),
+          ),
+        );
+        channels.last.sendFromServer(
+          const DaemonDeltaMessage(
+            protocolVersion: 1,
+            threadId: 'direct:shopping',
+            seq: 4,
+            event: DeltaApprovalEvent(approval: directNote),
+          ),
+        );
+        await tester.pump();
+
+        expect(approvalCard(delegatedNote), findsNothing);
+        expect(approvalCard(directNote), findsOneWidget);
+      },
+    );
+
+    testWidgets('the inbox labels a delegated Approval with its Subagent', (
+      WidgetTester tester,
+    ) async {
+      final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
+        tester,
+      );
+      channels.last.sendFromServer(
+        const DaemonDeltaMessage(
+          protocolVersion: 1,
+          threadId: kDefaultMainThreadId,
+          seq: 1,
+          event: DeltaApprovalEvent(approval: delegatedNote),
+        ),
+      );
+      await tester.pump();
+      await _openInbox(tester, 1);
+      expect(shoppingAvatarOn(delegatedNote), findsOneWidget);
+      expect(
+        find.descendant(
+          of: approvalCard(delegatedNote),
+          matching: find.text('Shopping wants to: Save a note'),
+        ),
+        findsOneWidget,
+      );
+    });
+
+    Approval stoppableApproval(ApprovalStatus status) => Approval(
+      id: 'apv-delegated',
+      agentName: 'Shopping',
+      agentId: 'shopping',
+      threadId: 'delegated:shopping:main',
+      delegatedFrom: kDefaultMainThreadId,
+      tool: 'alfred_save_note',
+      toolLabel: 'Save a note',
+      risk: ApprovalRisk.write,
+      arguments: const <String, Object?>{'text': 'Buy stamps'},
+      digest: _digest,
+      status: status,
+      createdAt: '2026-12-06T12:00:00.000Z',
+      expiresAt: '2026-12-13T12:00:00.000Z',
+    );
+
+    const AgentActivity askingShopping = AgentActivity(
+      agentId: 'main',
+      label: 'Asking Shopping…',
+      delegation: ActivityDelegation(
+        agentId: 'shopping',
+        threadId: 'delegated:shopping:main',
+      ),
+    );
+
+    testWidgets(
+      'Stop ends the Main Agent turn, and its cancelled Approval leaves the Thread',
+      (WidgetTester tester) async {
+        final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
+          tester,
+        );
+        expect(find.widgetWithText(OutlinedButton, 'Stop'), findsNothing);
+
+        sendActivity(channels.last, 1, askingShopping);
+        channels.last.sendFromServer(
+          DaemonDeltaMessage(
+            protocolVersion: 1,
+            threadId: kDefaultMainThreadId,
+            seq: 2,
+            event: DeltaApprovalEvent(
+              approval: stoppableApproval(ApprovalStatus.pending),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(find.byType(ApprovalCard), findsOneWidget);
+
+        await tester.tap(find.widgetWithText(OutlinedButton, 'Stop'));
+        await tester.pump(const Duration(milliseconds: 100));
+        final ClientMessage stop = await channels.last.nextClientMessage();
+        expect(stop, isA<ClientStopMessage>());
+        expect((stop as ClientStopMessage).threadId, kDefaultMainThreadId);
+
+        channels.last.sendFromServer(
+          DaemonDeltaMessage(
+            protocolVersion: 1,
+            threadId: kDefaultMainThreadId,
+            seq: 3,
+            event: DeltaApprovalEvent(
+              approval: stoppableApproval(ApprovalStatus.cancelled),
+            ),
+          ),
+        );
+        sendActivity(channels.last, 4, null);
+        await tester.pumpAndSettle();
+        expect(find.byType(ApprovalCard), findsNothing);
+        expect(find.byType(ActivityStatusLine), findsNothing);
+        expect(find.widgetWithText(OutlinedButton, 'Stop'), findsNothing);
+      },
+    );
+
+    testWidgets('a read-only delegated Thread offers no Stop', (
+      WidgetTester tester,
+    ) async {
+      final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
+        tester,
+      );
+      sendActivity(channels.last, 1, askingShopping);
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tap(find.text('Asking Shopping…'));
+      await openDelegatedThread(tester, channels);
+      channels.last.sendFromServer(
+        const DaemonDeltaMessage(
+          protocolVersion: 1,
+          threadId: 'delegated:shopping:main',
+          seq: 4,
+          event: DeltaActivityEvent(
+            activity: AgentActivity(agentId: 'shopping', label: 'Thinking…'),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('Thinking…'), findsOneWidget);
+      expect(find.widgetWithText(OutlinedButton, 'Stop'), findsNothing);
+    });
   });
 }

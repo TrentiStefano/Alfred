@@ -7,6 +7,7 @@ import { createVoiceEndpoint, type VoiceOptions } from "./voice.ts";
 import { createVoiceReply } from "./voice-reply.ts";
 import { profileHttp } from "./profile-http.ts";
 import type { ProfileAccess } from "./profiles.ts";
+import { agentsHttp, isAgentsPath } from "./agents-http.ts";
 import { startApprovalExpiry } from "./approval-answers.ts";
 import { webAppHandler } from "./web-app.ts";
 import { pushHttp, type PushEndpointPolicy } from "./push-http.ts";
@@ -89,8 +90,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   const runtime = options.agentRuntime ?? createStubAgentRuntime();
   const admission = createWorkAdmission();
   const auth = options.profiles === undefined ? undefined : profileHttp(options.profiles.store);
+  const agents = options.profiles === undefined ? undefined : agentsHttp(options.profiles);
   const permissions =
-    options.profiles === undefined ? undefined : permissionsHttp(options.profiles.store);
+    options.profiles === undefined ? undefined : permissionsHttp(options.profiles);
   const hostReleaseChecker =
     options.profiles === undefined
       ? undefined
@@ -159,6 +161,14 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       (path === "/auth/permissions" || path.startsWith("/auth/permissions/"))
     ) {
       void permissions(req, path, (status, payload) => {
+        sendJson(res, status, payload);
+      }).catch(() => {
+        sendFailure(res);
+      });
+      return;
+    }
+    if (agents !== undefined && isAgentsPath(path)) {
+      void agents(req, path, (status, payload) => {
         sendJson(res, status, payload);
       }).catch(() => {
         sendFailure(res);

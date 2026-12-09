@@ -1,10 +1,12 @@
 import type { RiskLevel } from "@alfred/plugin-sdk";
 import type { ToolSource } from "@alfred/protocol";
+import type { AgentDefinition, AgentModule } from "./agent-config.ts";
 
-/** A Tool Alfred registers for an Agent: its name, plain label, built-in Risk level and source. */
+/** A Tool Alfred registers for an Agent: its name, plain label, status label, Risk level and source. */
 export interface CatalogTool {
   readonly name: string;
   readonly label: string;
+  readonly activityLabel: string;
   readonly risk: RiskLevel;
   readonly source: ToolSource;
 }
@@ -17,6 +19,7 @@ const SEARXNG: ToolSource = { kind: "connector", name: "SearXNG" };
 export const SAVE_NOTE_TOOL = {
   name: "alfred_save_note",
   label: "Save a note",
+  activityLabel: "Saving a note…",
   risk: "write",
   source: NOTES_DEMO,
 } as const satisfies CatalogTool;
@@ -25,6 +28,7 @@ export const SAVE_NOTE_TOOL = {
 export const DELETE_NOTE_TOOL = {
   name: "alfred_delete_note",
   label: "Delete a note",
+  activityLabel: "Deleting a note…",
   risk: "destructive",
   source: NOTES_DEMO,
 } as const satisfies CatalogTool;
@@ -33,6 +37,7 @@ export const DELETE_NOTE_TOOL = {
 export const SHOPPING_BATCH_TOOL = {
   name: "shopping_list_add_batch",
   label: "Add to a Shopping List",
+  activityLabel: "Updating a Shopping List…",
   risk: "write",
   source: SHOPPING_LIST,
 } as const satisfies CatalogTool;
@@ -40,6 +45,7 @@ export const SHOPPING_BATCH_TOOL = {
 export const SEARXNG_SEARCH_TOOL = {
   name: "searxng_web_search",
   label: "Search the web",
+  activityLabel: "Searching the web…",
   risk: "read",
   source: SEARXNG,
 } as const satisfies CatalogTool;
@@ -56,6 +62,7 @@ export const TOOL_CATALOG: readonly CatalogTool[] = [
   {
     name: "shopping_list_find",
     label: "Find Shopping Lists",
+    activityLabel: "Checking the Shopping Lists…",
     risk: "read",
     source: SHOPPING_LIST,
   },
@@ -63,12 +70,14 @@ export const TOOL_CATALOG: readonly CatalogTool[] = [
   {
     name: "shopping_list_propose_batch",
     label: "Propose a Shopping List batch",
+    activityLabel: "Drafting Shopping List items…",
     risk: "write",
     source: SHOPPING_LIST,
   },
   {
     name: "shopping_list_suggest_pin",
     label: "Suggest pinning the Shopping List",
+    activityLabel: "Suggesting a Shopping List to pin…",
     risk: "write",
     source: SHOPPING_LIST,
   },
@@ -105,4 +114,21 @@ export function isGoverned(name: string): boolean {
  */
 export function isInstalled(tool: CatalogTool, enabledConnectors: readonly string[]): boolean {
   return tool.source.kind === "module" || enabledConnectors.includes(tool.source.name);
+}
+
+/** The Module each Agent-definition Module name stands for. */
+const MODULE_SOURCES: Readonly<Record<AgentModule, ToolSource>> = {
+  "shopping-list": SHOPPING_LIST,
+  "demo-notes": NOTES_DEMO,
+};
+
+/** Whether an Agent with `definition` has `tool`: one of its Modules' or Connectors' Tools. */
+export function agentHasTool(
+  definition: Pick<AgentDefinition, "modules" | "connectors">,
+  tool: CatalogTool,
+): boolean {
+  if (tool.source.kind === "connector") {
+    return definition.connectors.some((name) => name === tool.source.name);
+  }
+  return definition.modules.some((name) => MODULE_SOURCES[name].name === tool.source.name);
 }

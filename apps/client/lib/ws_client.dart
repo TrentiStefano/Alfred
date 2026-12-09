@@ -94,6 +94,11 @@ class AlfredWsClient extends ChangeNotifier {
 
   ThreadConnectionStatus _status = ThreadConnectionStatus.disconnected;
   ThreadSnapshot? _thread;
+
+  /// The Thread this client asks the daemon for; the Main Agent Thread when
+  /// null.
+  String? _threadId;
+  String? get threadId => _threadId;
   int? _lastSeq;
 
   /// Approval answers awaiting the daemon, by requestId → approvalId.
@@ -129,6 +134,20 @@ class AlfredWsClient extends ChangeNotifier {
       !_fatalProtocolError &&
       (_status == ThreadConnectionStatus.connected ||
           _status == ThreadConnectionStatus.error);
+
+  /// Serves [threadId] from now on, such as a Subagent's direct Thread: the
+  /// connection starts again on it, and the last Thread's state is dropped.
+  void openThread(String threadId) {
+    if (_disposed) return;
+    _threadId = threadId;
+    _thread = null;
+    _lastSeq = null;
+    _pendingSubmission = null;
+    _answering.clear();
+    _approvalErrorMessage = null;
+    _turnErrorMessage = null;
+    connect();
+  }
 
   void connect() {
     if (_disposed) {
@@ -181,6 +200,7 @@ class AlfredWsClient extends ChangeNotifier {
       final ClientHelloMessage hello = ClientHelloMessage(
         protocolVersion: kExpectedProtocolVersion,
         sessionToken: sessionToken,
+        threadId: _threadId,
         client: const HelloClientInfo(
           name: 'alfred-client',
           version: '1.0.0',
@@ -323,6 +343,7 @@ class AlfredWsClient extends ChangeNotifier {
     );
     List<Approval>? approvals = currentThread?.approvals;
     List<QueuedMessage>? queued = currentThread?.queued;
+    AgentActivity? activity = currentThread?.activity;
     ThreadConnectionStatus nextStatus = _status;
     bool turnFailed = false;
 
@@ -334,6 +355,25 @@ class AlfredWsClient extends ChangeNotifier {
         }
       case DeltaQueuedEvent(:final List<QueuedMessage> messages):
         queued = messages;
+      case DeltaActivityEvent(activity: final AgentActivity? next):
+        activity = next;
+      case DeltaHandoffEvent(
+        :final String messageId,
+        :final HandoffSuggestion handoff,
+        :final String createdAt,
+      ):
+        if (!messages.any((ThreadMessage m) => m.id == messageId)) {
+          messages.add(
+            ThreadMessage(
+              id: messageId,
+              role: ThreadMessageRole.agent,
+              text: '',
+              status: ThreadMessageStatus.complete,
+              handoff: handoff,
+              createdAt: createdAt,
+            ),
+          );
+        }
       case DeltaTurnStartEvent(:final String messageId):
         final DeltaTurnStartEvent start = message.event as DeltaTurnStartEvent;
         if (start.requestId != null &&
@@ -460,6 +500,9 @@ class AlfredWsClient extends ChangeNotifier {
     _thread = ThreadSnapshot(
       id: currentThread?.id ?? message.threadId,
       agentName: currentThread?.agentName ?? kDefaultMainAgentName,
+      agentId: currentThread?.agentId,
+      kind: currentThread?.kind,
+      delegatedFrom: currentThread?.delegatedFrom,
       status: turnFailed
           ? ThreadStatus.error
           : nextStatus == ThreadConnectionStatus.streaming
@@ -468,6 +511,7 @@ class AlfredWsClient extends ChangeNotifier {
       messages: List<ThreadMessage>.unmodifiable(messages),
       approvals: approvals,
       queued: queued,
+      activity: activity,
     );
     notifyListeners();
   }
@@ -493,6 +537,11 @@ class AlfredWsClient extends ChangeNotifier {
         message.code == ProtocolErrorCode.handshakeRequired) {
       _errorMessage = formatted;
       _status = ThreadConnectionStatus.error;
+      // A Thread the Profile does not have stays unknown however often we ask.
+      if (message.code == ProtocolErrorCode.unknownThread) {
+        _allowAutoReconnect = false;
+        _cancelReconnectTimer();
+      }
     } else {
       // e.g. runtime_error / unknown_thread on a live, handshaked socket: a turn problem.
       _turnErrorMessage = formatted;
@@ -609,6 +658,9 @@ class AlfredWsClient extends ChangeNotifier {
   List<QueuedMessage> get queuedMessages =>
       _thread?.queued ?? const <QueuedMessage>[];
 
+  /// What the Thread's Agent is doing right now; null while it is not working.
+  AgentActivity? get activity => _thread?.activity;
+
   /// Approvals the Thread is waiting for, oldest first.
   List<Approval> get pendingApprovals =>
       _thread?.approvals ?? const <Approval>[];
@@ -658,6 +710,28 @@ class AlfredWsClient extends ChangeNotifier {
     return List<Approval>.unmodifiable(next);
   }
 
+  /// Whether the Agent is working on a turn in this Thread that the Profile
+  /// may stop. A delegated Thread is read-only: its Main Agent Thread stops it.
+  bool get canStop =>
+      !_disposed &&
+      _channel != null &&
+      _handshaked &&
+      !_fatalProtocolError &&
+      _thread?.kind != ThreadKind.delegated &&
+      (_thread?.activity != null ||
+          _status == ThreadConnectionStatus.streaming);
+
+  /// Stops the Agent's current turn in the active Thread, cancelling its
+  /// in-flight Delegations. The Thread's deltas show the turn ending.
+  void stopTurn() {
+    final WebSocketChannel? channel = _channel;
+    if (!canStop || channel == null) return;
+    final String threadId = _thread?.id ?? _threadId ?? kDefaultMainThreadId;
+    channel.sink.add(
+      jsonEncode(ClientStopMessage(threadId: threadId).toJson()),
+    );
+  }
+
   /// Sends an Owner prompt on the active Thread with a unique `requestId`.
   String? submitPrompt(String text) {
     final WebSocketChannel? channel = _channel;
@@ -665,7 +739,7 @@ class AlfredWsClient extends ChangeNotifier {
       return null;
     }
     final String requestId = _requestIdGenerator();
-    final String threadId = _thread?.id ?? kDefaultMainThreadId;
+    final String threadId = _thread?.id ?? _threadId ?? kDefaultMainThreadId;
     final ClientSubmitMessage submit = ClientSubmitMessage(
       threadId: threadId,
       requestId: requestId,

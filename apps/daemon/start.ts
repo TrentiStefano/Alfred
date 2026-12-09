@@ -3,7 +3,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ProfileCredentialsSchema } from "@alfred/protocol";
 import {
+  OWNER_ID,
+  agentSqlitePath,
   createPiDurableAgentRuntime,
+  createPodmanEnvironmentHost,
   installSignalShutdown,
   openProfileRuntimes,
   openProfiles,
@@ -11,8 +14,9 @@ import {
   startApprovalNotifications,
   startDaemonServer,
   vapidKeySource,
+  type AgentEnvironment,
+  type ProfileAgent,
 } from "./index.ts";
-import { loadMainAgentDefinition } from "./lib/agent-config.ts";
 import { SEARXNG_SEARCH_TOOL } from "./lib/tool-catalog.ts";
 import { watchHostDrainControl } from "./lib/host-drain-control.ts";
 
@@ -80,57 +84,64 @@ if (process.argv[2] === "rotate-push-keys") {
   await serve();
 }
 
-function createOwnerRuntime(sqlitePath: string, store: ReturnType<typeof openProfiles>) {
+/**
+ * One Agent's runtime, with the Modules its definition names. Its Connectors run in its own
+ * Environment, which the daemon opens only for an Agent with Connectors it installs.
+ */
+function createAgentRuntime(
+  sqlitePath: string,
+  profileId: string,
+  store: ReturnType<typeof openProfiles>,
+  agent: ProfileAgent,
+  environment: AgentEnvironment | undefined,
+) {
+  const { modules } = agent.definition;
   return createPiDurableAgentRuntime({
     sqlitePath,
+    agent,
     ...(localAgentModel === undefined ? {} : { localModel: localAgentModel }),
-    shoppingLists: { store, profileId: "owner" },
-    approvals: { store: store.approvals, notes: store.demoNotes, profileId: "owner" },
-    searxng: {
-      enabled: searxngEnabled,
-      ...(process.env.ALFRED_SEARXNG_IMAGE !== undefined
-        ? { image: process.env.ALFRED_SEARXNG_IMAGE }
-        : {}),
-      ...(process.env.ALFRED_SEARXNG_CONTAINER !== undefined
-        ? { containerName: process.env.ALFRED_SEARXNG_CONTAINER }
-        : {}),
-      ...(process.env.ALFRED_PODMAN_PATH !== undefined
-        ? { podmanPath: process.env.ALFRED_PODMAN_PATH }
-        : {}),
-      ...(process.env.ALFRED_PODMAN_CONNECTION !== undefined
-        ? { podmanConnection: process.env.ALFRED_PODMAN_CONNECTION }
-        : {}),
+    ...(modules.includes("shopping-list") ? { shoppingLists: { store, profileId } } : {}),
+    approvals: {
+      store: store.approvals,
+      ...(modules.includes("demo-notes") ? { notes: store.demoNotes } : {}),
+      profileId,
+    },
+    ...(environment === undefined ? {} : { environment }),
+  });
+}
+
+/** One rootless Podman container per Agent with Connectors, from the pinned Environment image. */
+function environmentHost() {
+  return createPodmanEnvironmentHost({
+    image: process.env.ALFRED_SEARXNG_IMAGE,
+    ...(process.env.ALFRED_PODMAN_PATH !== undefined
+      ? { podmanPath: process.env.ALFRED_PODMAN_PATH }
+      : {}),
+    ...(process.env.ALFRED_PODMAN_CONNECTION !== undefined
+      ? { podmanConnection: process.env.ALFRED_PODMAN_CONNECTION }
+      : {}),
+    // A container that cannot start fails only its own Agent's Tool calls; the log says which.
+    onError: (spec, error) => {
+      process.stderr.write(
+        `alfred-daemon could not start the Environment of Agent ${spec.agentId} of Profile ${spec.profileId}: ${error.message}\n`,
+      );
     },
   });
 }
 
-function createProfileRuntime(
-  sqlitePath: string,
-  profileId: string,
-  store: ReturnType<typeof openProfiles>,
-) {
-  const { model } = loadMainAgentDefinition();
-  return createPiDurableAgentRuntime({
-    sqlitePath,
-    ...(localAgentModel === undefined ? {} : { localModel: localAgentModel }),
-    shoppingLists: { store, profileId },
-    approvals: { store: store.approvals, notes: store.demoNotes, profileId },
-    agentDefinitionPath: fileURLToPath(new URL("./agents/profile.example.md", import.meta.url)),
-    ...(model === undefined ? {} : { modelSpec: model }),
-  });
-}
-
 async function serve() {
-  const profiles = openProfileRuntimes(
-    dataDir,
-    (sqlitePath, owner, profileId, store) =>
-      owner
-        ? createOwnerRuntime(sqlitePath, store)
-        : createProfileRuntime(sqlitePath, profileId, store),
+  // Reads every Profile's Subagent files now: an invalid one stops the daemon, naming the file.
+  const profiles = openProfileRuntimes(dataDir, createAgentRuntime, {
     // The Permissions page shows a Connector's Tools as available only while it is installed.
-    { enabledConnectors: searxngEnabled ? [SEARXNG_SEARCH_TOOL.source.name] : [] },
-  );
-  if (existsSync(join(dataDir, "main.sqlite"))) await profiles.runtimeFor("owner");
+    enabledConnectors: searxngEnabled ? [SEARXNG_SEARCH_TOOL.source.name] : [],
+    ...(searxngEnabled ? { environments: environmentHost() } : {}),
+  });
+  // The Owner's Agents resume interrupted work at once; other runtimes open on first use.
+  for (const agent of profiles.agentsOf(OWNER_ID)) {
+    if (existsSync(agentSqlitePath(dataDir, OWNER_ID, agent.id))) {
+      await profiles.runtimeFor(OWNER_ID, agent.id);
+    }
+  }
   const serveWeb = existsSync(join(webRoot, "index.html"));
   const vapidKeys = vapidKeySource(vapidKeyPath, vapidSubject);
   const stopNotifications = startApprovalNotifications({
@@ -146,7 +157,7 @@ async function serve() {
   const recognitionUrl = process.env.ALFRED_SPEECH_RECOGNITION_URL?.trim();
   const synthesisUrl = process.env.ALFRED_SPEECH_SYNTHESIS_URL?.trim();
   const server = await startDaemonServer({
-    ...(localAgentModel === undefined || !recognitionUrl
+    ...(!recognitionUrl
       ? {}
       : { voice: { recognitionUrl, ...(synthesisUrl ? { synthesisUrl } : {}) } }),
     host,

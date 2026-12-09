@@ -155,7 +155,7 @@ describe("Approval loop for a parked Tool call", () => {
     const { clock } = hooks;
     const profiles = openProfileRuntimes(
       dir,
-      (sqlitePath, _owner, profileId, store) =>
+      (sqlitePath, profileId, store) =>
         createPiDurableAgentRuntime({
           sqlitePath,
           models,
@@ -857,7 +857,7 @@ describe("Owner messages sent while an Approval waits", () => {
     ]);
     const models = createModels();
     models.setProvider(faux.provider);
-    const profiles = openProfileRuntimes(dir, (sqlitePath, _owner, profileId, store) =>
+    const profiles = openProfileRuntimes(dir, (sqlitePath, profileId, store) =>
       createPiDurableAgentRuntime({
         sqlitePath,
         models,

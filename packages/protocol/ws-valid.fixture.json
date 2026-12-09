@@ -49,6 +49,15 @@
       "decision": "approve",
       "digest": "3f1c9a2be4d07a6655c1d0b8e9f2a7c4d3b1e0f9a8c7b6d5e4f3a2b1c0d9e8f7",
       "allowFromNowOn": true
+    },
+    "helloDirectThread": {
+      "type": "hello",
+      "protocolVersion": 1,
+      "threadId": "direct:shopping"
+    },
+    "stop": {
+      "type": "stop",
+      "threadId": "main"
     }
   },
   "daemon": {
@@ -446,6 +455,234 @@
         "profile": "example-member",
         "from": true,
         "to": false
+      }
+    },
+    "snapshotDirectThread": {
+      "type": "snapshot",
+      "protocolVersion": 1,
+      "seq": 0,
+      "thread": {
+        "id": "direct:shopping",
+        "agentName": "Shopping",
+        "agentId": "shopping",
+        "kind": "direct",
+        "status": "idle",
+        "messages": []
+      }
+    },
+    "snapshotDelegatedThread": {
+      "type": "snapshot",
+      "protocolVersion": 1,
+      "seq": 3,
+      "thread": {
+        "id": "delegated:shopping:main",
+        "agentName": "Shopping",
+        "agentId": "shopping",
+        "kind": "delegated",
+        "delegatedFrom": "main",
+        "status": "idle",
+        "messages": [
+          {
+            "id": "entry-1",
+            "role": "owner",
+            "text": "Is tea on the Shopping List?",
+            "status": "complete",
+            "requestId": "delegate:7:call-1",
+            "createdAt": "2026-12-06T12:00:00.000Z"
+          },
+          {
+            "id": "entry-2",
+            "role": "agent",
+            "text": "Yes, tea is on the shared list.",
+            "status": "complete",
+            "createdAt": "2026-12-06T12:00:01.000Z"
+          }
+        ]
+      }
+    },
+    "deltaApprovalFromSubagent": {
+      "type": "delta",
+      "protocolVersion": 1,
+      "threadId": "direct:shopping",
+      "seq": 4,
+      "event": {
+        "kind": "approval",
+        "approval": {
+          "id": "apv-010",
+          "agentName": "Shopping",
+          "agentId": "shopping",
+          "threadId": "direct:shopping",
+          "tool": "shopping_list_add_batch",
+          "toolLabel": "Add items to a Shopping List",
+          "risk": "write",
+          "arguments": {
+            "list": "Shared list",
+            "items": ["Tea"]
+          },
+          "digest": "3f1c9a2be4d07a6655c1d0b8e9f2a7c4d3b1e0f9a8c7b6d5e4f3a2b1c0d9e8f7",
+          "status": "pending",
+          "createdAt": "2026-12-06T12:00:00.000Z",
+          "expiresAt": "2026-12-13T12:00:00.000Z"
+        }
+      }
+    },
+    "deltaApprovalDelegated": {
+      "type": "delta",
+      "protocolVersion": 1,
+      "threadId": "main",
+      "seq": 5,
+      "event": {
+        "kind": "approval",
+        "approval": {
+          "id": "apv-011",
+          "agentName": "Shopping",
+          "agentId": "shopping",
+          "threadId": "delegated:shopping:main",
+          "delegatedFrom": "main",
+          "tool": "alfred_save_note",
+          "toolLabel": "Save a note",
+          "risk": "write",
+          "arguments": {
+            "text": "Buy tea"
+          },
+          "digest": "3f1c9a2be4d07a6655c1d0b8e9f2a7c4d3b1e0f9a8c7b6d5e4f3a2b1c0d9e8f7",
+          "status": "pending",
+          "createdAt": "2026-12-06T12:00:00.000Z",
+          "expiresAt": "2026-12-13T12:00:00.000Z"
+        }
+      }
+    },
+    "snapshotWithHandoff": {
+      "type": "snapshot",
+      "protocolVersion": 1,
+      "seq": 9,
+      "thread": {
+        "id": "main",
+        "agentName": "Alfred",
+        "agentId": "main",
+        "kind": "main",
+        "status": "idle",
+        "messages": [
+          {
+            "id": "entry-1",
+            "role": "owner",
+            "text": "Can you help me plan the weekly shop?",
+            "status": "complete",
+            "requestId": "req-010",
+            "createdAt": "2026-04-16T09:30:00.000Z"
+          },
+          {
+            "id": "entry-7",
+            "role": "agent",
+            "text": "",
+            "status": "complete",
+            "handoff": {
+              "agentId": "shopping",
+              "brief": "Plan the weekly shop: tea, oats and apples."
+            },
+            "createdAt": "2026-04-16T09:30:04.000Z"
+          },
+          {
+            "id": "entry-8",
+            "role": "agent",
+            "text": "Shopping can take this from here.",
+            "status": "complete",
+            "createdAt": "2026-04-16T09:30:05.000Z"
+          }
+        ]
+      }
+    },
+    "deltaHandoff": {
+      "type": "delta",
+      "protocolVersion": 1,
+      "threadId": "main",
+      "seq": 9,
+      "event": {
+        "kind": "handoff",
+        "messageId": "entry-7",
+        "handoff": {
+          "agentId": "shopping",
+          "brief": "Plan the weekly shop: tea, oats and apples."
+        },
+        "createdAt": "2026-04-16T09:30:04.000Z"
+      }
+    },
+    "deltaApprovalCancelled": {
+      "type": "delta",
+      "protocolVersion": 1,
+      "threadId": "main",
+      "seq": 12,
+      "event": {
+        "kind": "approval",
+        "approval": {
+          "id": "apv-004",
+          "agentName": "Notes",
+          "agentId": "notes",
+          "threadId": "delegated:notes:main",
+          "delegatedFrom": "main",
+          "tool": "alfred_save_note",
+          "toolLabel": "Save a note",
+          "risk": "write",
+          "arguments": {
+            "text": "Buy stamps"
+          },
+          "digest": "3f1c9a2be4d07a6655c1d0b8e9f2a7c4d3b1e0f9a8c7b6d5e4f3a2b1c0d9e8f7",
+          "status": "cancelled",
+          "createdAt": "2026-12-06T12:00:00.000Z",
+          "expiresAt": "2026-12-13T12:00:00.000Z"
+        }
+      }
+    },
+    "snapshotWithActivity": {
+      "type": "snapshot",
+      "protocolVersion": 1,
+      "seq": 3,
+      "thread": {
+        "id": "main",
+        "agentName": "Alfred",
+        "agentId": "main",
+        "kind": "main",
+        "status": "streaming",
+        "messages": [
+          {
+            "id": "entry-1",
+            "role": "owner",
+            "text": "What is the weather like?",
+            "status": "complete",
+            "requestId": "req-020",
+            "createdAt": "2026-12-06T12:00:00.000Z"
+          }
+        ],
+        "activity": {
+          "agentId": "main",
+          "label": "Searching the web…"
+        }
+      }
+    },
+    "deltaActivityDelegation": {
+      "type": "delta",
+      "protocolVersion": 1,
+      "threadId": "main",
+      "seq": 5,
+      "event": {
+        "kind": "activity",
+        "activity": {
+          "agentId": "main",
+          "label": "Asking Shopping…",
+          "delegation": {
+            "agentId": "shopping",
+            "threadId": "delegated:shopping:main"
+          }
+        }
+      }
+    },
+    "deltaActivityCleared": {
+      "type": "delta",
+      "protocolVersion": 1,
+      "threadId": "main",
+      "seq": 6,
+      "event": {
+        "kind": "activity"
       }
     }
   }

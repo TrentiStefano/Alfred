@@ -105,6 +105,29 @@
         "digest": "3f1c9a2be4d07a6655c1d0b8e9f2a7c4d3b1e0f9a8c7b6d5e4f3a2b1c0d9e8f7",
         "allowFromNowOn": "yes"
       }
+    },
+    {
+      "name": "hello_empty_thread_id",
+      "payload": {
+        "type": "hello",
+        "protocolVersion": 1,
+        "threadId": ""
+      }
+    },
+    {
+      "name": "stop_empty_thread_id",
+      "payload": {
+        "type": "stop",
+        "threadId": ""
+      }
+    },
+    {
+      "name": "stop_extra_field",
+      "payload": {
+        "type": "stop",
+        "threadId": "main",
+        "requestId": "req-1"
+      }
     }
   ],
   "daemon": [
@@ -431,6 +454,244 @@
           "from": null,
           "to": "read",
           "agent": "Alfred"
+        }
+      }
+    },
+    {
+      "name": "snapshot_unknown_thread_kind",
+      "payload": {
+        "type": "snapshot",
+        "protocolVersion": 1,
+        "seq": 0,
+        "thread": {
+          "id": "direct:shopping",
+          "agentName": "Shopping",
+          "agentId": "shopping",
+          "kind": "side",
+          "status": "idle",
+          "messages": []
+        }
+      }
+    },
+    {
+      "name": "delta_handoff_empty_brief",
+      "payload": {
+        "type": "delta",
+        "protocolVersion": 1,
+        "threadId": "main",
+        "seq": 9,
+        "event": {
+          "kind": "handoff",
+          "messageId": "entry-7",
+          "handoff": {
+            "agentId": "shopping",
+            "brief": ""
+          },
+          "createdAt": "2026-04-16T09:30:04.000Z"
+        }
+      }
+    },
+    {
+      "name": "delta_handoff_invalid_agent_id",
+      "payload": {
+        "type": "delta",
+        "protocolVersion": 1,
+        "threadId": "main",
+        "seq": 9,
+        "event": {
+          "kind": "handoff",
+          "messageId": "entry-7",
+          "handoff": {
+            "agentId": "Shopping List",
+            "brief": "Plan the weekly shop."
+          },
+          "createdAt": "2026-04-16T09:30:04.000Z"
+        }
+      }
+    },
+    {
+      "name": "snapshot_handoff_extra_key",
+      "payload": {
+        "type": "snapshot",
+        "protocolVersion": 1,
+        "seq": 0,
+        "thread": {
+          "id": "main",
+          "agentName": "Alfred",
+          "status": "idle",
+          "messages": [
+            {
+              "id": "entry-7",
+              "role": "agent",
+              "text": "",
+              "status": "complete",
+              "handoff": {
+                "agentId": "shopping",
+                "brief": "Plan the weekly shop.",
+                "sent": true
+              },
+              "createdAt": "2026-04-16T09:30:04.000Z"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "snapshot_empty_delegated_from",
+      "payload": {
+        "type": "snapshot",
+        "protocolVersion": 1,
+        "seq": 0,
+        "thread": {
+          "id": "delegated:shopping:main",
+          "agentName": "Shopping",
+          "agentId": "shopping",
+          "kind": "delegated",
+          "delegatedFrom": "",
+          "status": "idle",
+          "messages": []
+        }
+      }
+    },
+    {
+      "name": "delta_activity_blank_label",
+      "payload": {
+        "type": "delta",
+        "protocolVersion": 1,
+        "threadId": "main",
+        "seq": 5,
+        "event": {
+          "kind": "activity",
+          "activity": {
+            "agentId": "main",
+            "label": ""
+          }
+        }
+      }
+    },
+    {
+      "name": "delta_activity_invalid_agent_id",
+      "payload": {
+        "type": "delta",
+        "protocolVersion": 1,
+        "threadId": "main",
+        "seq": 5,
+        "event": {
+          "kind": "activity",
+          "activity": {
+            "agentId": "Main Agent",
+            "label": "Thinking…"
+          }
+        }
+      }
+    },
+    {
+      "name": "delta_activity_delegation_missing_thread",
+      "payload": {
+        "type": "delta",
+        "protocolVersion": 1,
+        "threadId": "main",
+        "seq": 5,
+        "event": {
+          "kind": "activity",
+          "activity": {
+            "agentId": "main",
+            "label": "Asking Shopping…",
+            "delegation": {
+              "agentId": "shopping"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "snapshot_activity_extra_key",
+      "payload": {
+        "type": "snapshot",
+        "protocolVersion": 1,
+        "seq": 0,
+        "thread": {
+          "id": "main",
+          "agentName": "Alfred",
+          "status": "streaming",
+          "messages": [],
+          "activity": {
+            "agentId": "main",
+            "label": "Thinking…",
+            "progress": 0.5
+          }
+        }
+      }
+    },
+    {
+      "name": "approval_empty_delegated_from",
+      "payload": {
+        "type": "delta",
+        "protocolVersion": 1,
+        "threadId": "main",
+        "seq": 5,
+        "event": {
+          "kind": "approval",
+          "approval": {
+            "id": "apv-011",
+            "agentName": "Shopping",
+            "agentId": "shopping",
+            "threadId": "delegated:shopping:main",
+            "delegatedFrom": "",
+            "tool": "alfred_save_note",
+            "toolLabel": "Save a note",
+            "risk": "write",
+            "arguments": {
+              "text": "Buy tea"
+            },
+            "digest": "3f1c9a2be4d07a6655c1d0b8e9f2a7c4d3b1e0f9a8c7b6d5e4f3a2b1c0d9e8f7",
+            "status": "pending",
+            "createdAt": "2026-12-06T12:00:00.000Z",
+            "expiresAt": "2026-12-13T12:00:00.000Z"
+          }
+        }
+      }
+    },
+    {
+      "name": "approval_agent_id_not_an_agent_id",
+      "payload": {
+        "type": "delta",
+        "protocolVersion": 1,
+        "threadId": "main",
+        "seq": 5,
+        "event": {
+          "kind": "approval",
+          "approval": {
+            "id": "apv-011",
+            "agentName": "Shopping",
+            "agentId": "Shopping List",
+            "threadId": "delegated:shopping:main",
+            "tool": "alfred_save_note",
+            "toolLabel": "Save a note",
+            "risk": "write",
+            "arguments": {
+              "text": "Buy tea"
+            },
+            "digest": "3f1c9a2be4d07a6655c1d0b8e9f2a7c4d3b1e0f9a8c7b6d5e4f3a2b1c0d9e8f7",
+            "status": "pending",
+            "createdAt": "2026-12-06T12:00:00.000Z",
+            "expiresAt": "2026-12-13T12:00:00.000Z"
+          }
+        }
+      }
+    },
+    {
+      "name": "snapshot_agent_id_not_an_agent_id",
+      "payload": {
+        "type": "snapshot",
+        "protocolVersion": 1,
+        "seq": 0,
+        "thread": {
+          "id": "main",
+          "agentName": "Alfred",
+          "agentId": "Main Agent",
+          "status": "idle",
+          "messages": []
         }
       }
     }

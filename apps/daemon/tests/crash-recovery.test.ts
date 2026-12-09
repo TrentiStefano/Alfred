@@ -9,9 +9,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import {
   DEFAULT_MAIN_THREAD_ID,
+  ProfileSessionSchema,
   createHelloMessage,
   createSubmitMessage,
   parseDaemonMessage,
+  type Approval,
   type DaemonMessage,
   type SnapshotMessage,
 } from "@alfred/protocol";
@@ -23,6 +25,7 @@ interface DaemonEvent {
   port?: number;
   callCount?: number;
   prompt?: string;
+  notes?: string[];
 }
 
 interface SpawnedDaemon {
@@ -169,6 +172,8 @@ async function connectWs(port: number): Promise<WsClientHandle> {
           ? data.toString("utf8")
           : Buffer.concat(Array.isArray(data) ? data : [Buffer.from(data)]).toString("utf8");
     const parsed = parseDaemonMessage(JSON.parse(text));
+    // These tests follow the transcript; activity.test.ts covers the activity status line.
+    if (parsed.type === "delta" && parsed.event.kind === "activity") return;
     const waiter = waiters.shift();
     if (waiter !== undefined) {
       waiter(parsed);
@@ -431,4 +436,96 @@ describe("Daemon SIGKILL + Pi Durable resume() crash recovery", () => {
 
     await client2.close();
   }, 20_000);
+});
+
+describe("Daemon SIGKILL in the middle of a Delegation", () => {
+  const tempDirs: string[] = [];
+  const daemons: SpawnedDaemon[] = [];
+  const clients: WsClientHandle[] = [];
+
+  afterEach(async () => {
+    for (const client of clients.splice(0)) await client.close();
+    for (const daemon of daemons.splice(0)) await daemon.stopGracefully();
+    for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  async function start(dataDir: string, hangSubagent: boolean) {
+    const daemon = await spawnTestDaemon({
+      ALFRED_E2E_DATA_DIR: dataDir,
+      ALFRED_E2E_HANG_SUBAGENT: hangSubagent ? "true" : "false",
+      ALFRED_E2E_RETRY_BASE_MS: "25",
+    });
+    daemons.push(daemon);
+    const signIn = await fetch(`http://127.0.0.1:${String(daemon.port)}/auth/sign-in`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "fixture-owner", password: "synthetic-password" }),
+    });
+    const { token } = ProfileSessionSchema.parse(await signIn.json());
+    /** Opens the Main Agent Thread and returns its client and first snapshot. */
+    const open = async () => {
+      const client = await connectWs(daemon.port);
+      clients.push(client);
+      client.sendJson({ ...createHelloMessage(), sessionToken: token });
+      const snapshot = await client.nextMessage();
+      if (snapshot.type !== "snapshot")
+        throw new Error(`Expected a snapshot, got ${snapshot.type}`);
+      return { client, thread: snapshot.thread };
+    };
+    return { daemon, open };
+  }
+
+  async function nextApproval(client: WsClientHandle): Promise<Approval> {
+    for (;;) {
+      const message = await client.nextMessage();
+      if (message.type === "delta" && message.event.kind === "approval") {
+        return message.event.approval;
+      }
+    }
+  }
+
+  it("finishes the Main Agent's turn after the restart, writing once", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "alfred-crash-delegation-"));
+    tempDirs.push(dataDir);
+
+    const first = await start(dataDir, true);
+    const { client } = await first.open();
+    client.sendJson(
+      createSubmitMessage({
+        threadId: DEFAULT_MAIN_THREAD_ID,
+        requestId: "req-crash-delegation",
+        text: "[delegate] Note that I need stamps.",
+      }),
+    );
+    const approval = await nextApproval(client);
+    expect(approval).toMatchObject({ agentId: "notes", tool: "alfred_save_note" });
+    client.sendJson({
+      type: "approval_decision",
+      requestId: "req-approve",
+      approvalId: approval.id,
+      decision: "approve",
+      digest: approval.digest,
+    });
+    // The Subagent's write ran; it is still answering when the process dies.
+    await first.daemon.waitForEvent((ev) => ev.event === "subagent_answering");
+    await first.daemon.killSigkill();
+    daemons.splice(daemons.indexOf(first.daemon), 1);
+    await client.close();
+
+    const second = await start(dataDir, false);
+    await expect
+      .poll(
+        async () => {
+          const { client: viewer, thread } = await second.open();
+          await viewer.close();
+          const last = thread.messages.at(-1);
+          return thread.status === "idle" && last?.role === "agent" ? last.text : undefined;
+        },
+        { timeout: 15_000 },
+      )
+      .toContain("Saved the note: Buy stamps");
+    second.daemon.sendCommand({ cmd: "notes" });
+    const notes = await second.daemon.waitForEvent((ev) => ev.event === "notes");
+    expect(notes.notes).toEqual(["Buy stamps"]);
+  }, 30_000);
 });

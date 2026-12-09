@@ -123,6 +123,7 @@ class ToolRules {
     this.standingApprovals = const <String>[],
     this.ownRisk,
     this.profileRisks = const <ProfileRisk>[],
+    this.agents = const <ToolAgent>[],
   });
 
   factory ToolRules.fromJson(Object? value) {
@@ -151,6 +152,11 @@ class ToolRules {
         for (final Object? entry
             in data['profileRisks'] as List<Object?>? ?? const <Object?>[])
           ProfileRisk.fromJson(entry),
+      ],
+      agents: <ToolAgent>[
+        for (final Object? entry
+            in data['agents'] as List<Object?>? ?? const <Object?>[])
+          ToolAgent.fromJson(entry),
       ],
     );
   }
@@ -187,6 +193,23 @@ class ToolRules {
 
   /// Each other Profile's stricter Risk level; only the Owner sees these.
   final List<ProfileRisk> profileRisks;
+
+  /// The signed-in Profile's Agents that have the Tool, by the names it gave
+  /// them. A Connector's Tools run in each one's own Environment.
+  final List<ToolAgent> agents;
+}
+
+/// One of the signed-in Profile's Agents that has a Tool.
+class ToolAgent {
+  const ToolAgent(this.id, this.name);
+
+  factory ToolAgent.fromJson(Object? value) {
+    final Map<String, Object?> data = value as Map<String, Object?>;
+    return ToolAgent(data['id'] as String, data['name'] as String);
+  }
+
+  final String id;
+  final String name;
 }
 
 /// A stricter Risk level one Profile set for its own calls to a Tool.
@@ -213,10 +236,64 @@ class PermissionsPage {
   final bool regrantNotice;
 }
 
+/// One of the signed-in Profile's Agents, as the daemon lists it.
+class AgentSummary {
+  const AgentSummary({
+    required this.id,
+    required this.subagent,
+    required this.description,
+    required this.threadId,
+    required this.appearance,
+    this.delegatedThreadId,
+  });
+
+  factory AgentSummary.fromJson(Object? value) {
+    final Map<String, Object?> data = value! as Map<String, Object?>;
+    final String kind = data['kind']! as String;
+    if (kind != 'main' && kind != 'sub') {
+      throw FormatException('Unknown Agent kind: $kind');
+    }
+    return AgentSummary(
+      id: data['id']! as String,
+      subagent: kind == 'sub',
+      description: data['description']! as String,
+      threadId: data['threadId']! as String,
+      delegatedThreadId: data['delegatedThreadId'] as String?,
+      appearance: AgentAppearance.fromJson(data['appearance']),
+    );
+  }
+
+  final String id;
+
+  /// Whether this is a Subagent rather than the Profile's Main Agent.
+  final bool subagent;
+  final String description;
+
+  /// The Agent's Thread with the Profile: the Main Agent Thread, or the
+  /// Subagent's single direct Thread.
+  final String threadId;
+
+  /// A Subagent the Main Agent may ask: its read-only Thread of the questions
+  /// the Main Agent Thread delegated to it.
+  final String? delegatedThreadId;
+  final AgentAppearance appearance;
+
+  /// This Agent as it looks once the Profile saved [appearance] for it.
+  AgentSummary withAppearance(AgentAppearance appearance) => AgentSummary(
+    id: id,
+    subagent: subagent,
+    description: description,
+    threadId: threadId,
+    delegatedThreadId: delegatedThreadId,
+    appearance: appearance,
+  );
+}
+
 class ProfileClient {
   ProfileClient(this.baseUri, this.httpClient);
 
-  static const String _appearancePath = '/auth/agents/main/appearance';
+  static String _appearancePath(String agentId) =>
+      '/auth/agents/$agentId/appearance';
 
   final Uri baseUri;
   final http.Client httpClient;
@@ -426,19 +503,34 @@ class ProfileClient {
         .toList(growable: false);
   }
 
+  /// The signed-in Profile's Agents, Main Agent first, then its Subagents.
+  Future<List<AgentSummary>> loadAgents(String token) async {
+    final Map<String, Object?> result =
+        await _request('/auth/agents', token: token) as Map<String, Object?>;
+    return (result['agents']! as List<Object?>)
+        .map(AgentSummary.fromJson)
+        .toList(growable: false);
+  }
+
   Future<AgentAppearance?> loadAgentAppearance(String token) async {
-    final Object? result = await _request(_appearancePath, token: token);
+    final Object? result = await _request(
+      _appearancePath('main'),
+      token: token,
+    );
     return result == null ? null : AgentAppearance.fromJson(result);
   }
 
+  /// Saves how one of the Profile's Agents looks: its Main Agent unless
+  /// [agentId] names a Subagent.
   Future<AgentAppearance> saveAgentAppearance(
     String token,
-    AgentAppearance appearance,
-  ) async {
+    AgentAppearance appearance, {
+    String agentId = 'main',
+  }) async {
     try {
       return AgentAppearance.fromJson(
         await _request(
-          _appearancePath,
+          _appearancePath(agentId),
           token: token,
           body: appearance.toJson(),
         ),

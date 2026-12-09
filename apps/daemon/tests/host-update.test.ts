@@ -9,6 +9,7 @@ import {
   openProfiles,
   startDaemonServer,
   type DaemonServer,
+  type ProfileAccess,
 } from "../index.ts";
 
 describe("Owner-only host update settings", () => {
@@ -33,9 +34,20 @@ describe("Owner-only host update settings", () => {
       temporaryProfile?.token ?? "",
       "profile-password-new-1234",
     );
-    const profiles = {
+    const mainAgent = {
+      id: "main",
+      kind: "main" as const,
+      name: "Alfred",
+      description: "",
+      threadId: "main",
+      tools: [],
+    };
+    const profiles: ProfileAccess = {
       store,
       runtimeFor: () => Promise.resolve(createStubAgentRuntime()),
+      agentsOf: () => [mainAgent],
+      agentOfThread: (_profileId, threadId) =>
+        threadId === "main" ? { agent: mainAgent } : undefined,
       waitForIdle: async () => {},
       close: () => {
         store.close();

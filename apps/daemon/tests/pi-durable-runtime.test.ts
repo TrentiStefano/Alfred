@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import { WebSocket } from "ws";
 import {
   createAssistantMessageEventStream,
@@ -32,16 +32,50 @@ import {
 } from "@alfred/protocol";
 import {
   createPiDurableAgentRuntime,
+  createPodmanEnvironmentHost,
   createSearxngConnector,
   createStubAgentRuntime,
   openProfileRuntimes,
   openProfiles,
   startDaemonServer,
+  type AgentEnvironment,
   type AgentRuntime,
   type DaemonServer,
 } from "../index.ts";
 
 const execFileAsync = promisify(execFile);
+
+/** A fake Environment of the Main Agent whose SearXNG answers with `search`. */
+function searxngEnvironment(search: (query: string) => Promise<string>): AgentEnvironment {
+  return {
+    id: "environment:owner:main",
+    name: "fake-owner-main",
+    connectors: ["SearXNG"],
+    async callTool({ args }) {
+      return { isError: false, text: await search(String(args.query)) };
+    },
+    close: () => Promise.resolve(),
+  };
+}
+
+/** The opt-in real Environment of the Owner's Main Agent, in a container named `<prefix>-owner-main`. */
+function podmanEnvironment(image: string, namePrefix?: string): AgentEnvironment {
+  return createPodmanEnvironmentHost({
+    image,
+    ...(namePrefix !== undefined ? { namePrefix } : {}),
+    ...(process.env.ALFRED_PODMAN_PATH !== undefined
+      ? { podmanPath: process.env.ALFRED_PODMAN_PATH }
+      : {}),
+    ...(process.env.ALFRED_PODMAN_CONNECTION !== undefined
+      ? { podmanConnection: process.env.ALFRED_PODMAN_CONNECTION }
+      : {}),
+  }).open({
+    id: "environment:owner:main",
+    profileId: "owner",
+    agentId: "main",
+    connectors: ["SearXNG"],
+  });
+}
 
 interface WsTestClient {
   nextMessage(): Promise<DaemonMessage>;
@@ -66,6 +100,8 @@ async function connectWs(port: number): Promise<WsTestClient> {
           ? data.toString("utf8")
           : Buffer.concat(Array.isArray(data) ? data : [Buffer.from(data)]).toString("utf8");
     const parsed = parseDaemonMessage(JSON.parse(text));
+    // These tests follow the transcript; activity.test.ts covers the activity status line.
+    if (parsed.type === "delta" && parsed.event.kind === "activity") return;
     const waiter = waiters.shift();
     if (waiter !== undefined) {
       waiter(parsed);
@@ -165,7 +201,7 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
     }
   });
 
-  it("uses the local model for the existing Main Agent Thread", async () => {
+  it("uses the local model when the Agent chooses it", async () => {
     const requests: unknown[] = [];
     const modelServer = createServer((request, response) => {
       const chunks: Buffer[] = [];
@@ -192,7 +228,7 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
           modelId: "voice-test",
           baseUrl: `http://127.0.0.1:${String(address.port)}/v1`,
         },
-        modelSpec: "hosted/model",
+        modelSpec: "alfred-local/voice-test",
         retry: { enabled: false },
       });
       const thread = runtime;
@@ -259,7 +295,7 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
           modelId: "drain-test",
           baseUrl: `http://127.0.0.1:${String(address.port)}/v1`,
         },
-        modelSpec: "hosted/model",
+        modelSpec: "alfred-local/drain-test",
         retry: { enabled: false },
       });
       server = await startDaemonServer({ host: "127.0.0.1", port: 0, agentRuntime: runtime });
@@ -330,15 +366,16 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
     }
   });
 
-  it("keeps a local Main Agent Thread off hosted models after restart without local settings", async () => {
+  it("answers a Thread recorded as local-only with the Agent's hosted model after an upgrade", async () => {
     const sqlitePath = join(makeTempDir(), "main.sqlite");
-    runtime = await createPiDurableAgentRuntime({
-      sqlitePath,
-      localModel: { modelId: "voice-test", baseUrl: "http://127.0.0.1:9931/v1" },
-    });
-    await runtime.close?.();
+    const legacy = new DatabaseSync(sqlitePath);
+    legacy.exec("CREATE TABLE alfred_local_threads (thread TEXT PRIMARY KEY NOT NULL)");
+    legacy
+      .prepare("INSERT INTO alfred_local_threads (thread) VALUES (?)")
+      .run(JSON.stringify([null, DEFAULT_MAIN_THREAD_ID]));
+    legacy.close();
     const faux = fauxProvider({ tokensPerSecond: 10000 });
-    faux.setResponses([fauxAssistantMessage("Cloud fallback")]);
+    faux.setResponses([fauxAssistantMessage("Hosted reply")]);
     const models = createModels();
     models.setProvider(faux.provider);
     runtime = await createPiDurableAgentRuntime({
@@ -350,21 +387,47 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
     const thread = runtime;
     await thread.submit({
       threadId: DEFAULT_MAIN_THREAD_ID,
-      requestId: "req-local-restart",
-      text: "Still private",
+      requestId: "req-after-upgrade",
+      text: "Anything new?",
     });
     await expect
       .poll(async () => (await thread.getSnapshot()).messages.at(-1))
-      .toMatchObject({ role: "agent", status: "error" });
+      .toMatchObject({ role: "agent", text: "Hosted reply", status: "complete" });
   });
 
-  it("registers SearXNG web search as a read-risk Tool", async () => {
-    const connector = createSearxngConnector({
-      enabled: true,
-      search: () => Promise.resolve("synthetic result"),
-    });
+  it("keeps using the Agent's hosted model while a local model is configured", async () => {
+    const sqlitePath = join(makeTempDir(), "main.sqlite");
+    const faux = fauxProvider({ tokensPerSecond: 10000 });
+    faux.setResponses([fauxAssistantMessage("Hosted first"), fauxAssistantMessage("Hosted again")]);
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const options = {
+      sqlitePath,
+      models,
+      localModel: { modelId: "voice-test", baseUrl: "http://127.0.0.1:9931/v1" },
+      modelSpec: `${faux.provider.id}/${faux.getModel().id}`,
+      retry: { enabled: false },
+    };
+    for (const [requestId, reply] of [
+      ["req-hosted-1", "Hosted first"],
+      ["req-hosted-2", "Hosted again"],
+    ] as const) {
+      runtime = await createPiDurableAgentRuntime(options);
+      const thread = runtime;
+      await thread.submit({ threadId: DEFAULT_MAIN_THREAD_ID, requestId, text: "Hello" });
+      await expect
+        .poll(async () => (await thread.getSnapshot()).messages.at(-1))
+        .toMatchObject({ role: "agent", text: reply, status: "complete" });
+      await thread.close?.();
+      runtime = undefined;
+    }
+  });
+
+  it("registers SearXNG web search as a read-risk Tool", () => {
+    const connector = createSearxngConnector(
+      searxngEnvironment(() => Promise.resolve("synthetic result")),
+    );
     expect(connector.searchToolContract).toEqual({ tool: "searxng_web_search", risk: "read" });
-    await connector.close();
   });
 
   it("executes the real Shopping List Tool through the authenticated Profile runtime", async () => {
@@ -450,7 +513,7 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
     ]);
     const models = createModels();
     models.setProvider(faux.provider);
-    shoppingProfiles = openProfileRuntimes(dir, (sqlitePath, _owner, profileId, store) =>
+    shoppingProfiles = openProfileRuntimes(dir, (sqlitePath, profileId, store) =>
       createPiDurableAgentRuntime({
         sqlitePath,
         models,
@@ -1082,7 +1145,8 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
     }
 
     const deltas = await collectTurnDeltas(client1);
-    expect(deltas.map((d) => d.seq)).toEqual(deltas.map((_, idx) => idx + 1));
+    // Ascending; the gaps are the activity deltas this client skips.
+    expect(deltas.every((d, idx) => d.seq > (deltas[idx - 1]?.seq ?? 0))).toBe(true);
     const agentText = deltas
       .filter((d) => d.event.kind === "text_delta")
       .map((d) => (d.event.kind === "text_delta" ? d.event.delta : ""))
@@ -1163,14 +1227,11 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
       models,
       model: { provider: faux.provider.id, modelId: faux.getModel().id },
       retry: { enabled: false },
-      searxng: {
-        enabled: true,
-        search: (query) => {
-          searchCount += 1;
-          expect(query).toBe("Alfred");
-          return Promise.resolve(expectedSearch);
-        },
-      },
+      environment: searxngEnvironment((query) => {
+        searchCount += 1;
+        expect(query).toBe("Alfred");
+        return Promise.resolve(expectedSearch);
+      }),
     });
     server = await startDaemonServer({ host: "127.0.0.1", port: 0, agentRuntime: runtime });
 
@@ -1240,16 +1301,13 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
       models,
       model: { provider: faux.provider.id, modelId: faux.getModel().id },
       retry: { enabled: false },
-      searxng: {
-        enabled: true,
-        search: (query) => {
-          searchCalls += 1;
-          if (query === "first attempt") {
-            return Promise.reject(new Error("SearXNG Environment unavailable."));
-          }
-          return Promise.resolve("synthetic recovered result");
-        },
-      },
+      environment: searxngEnvironment((query) => {
+        searchCalls += 1;
+        if (query === "first attempt") {
+          return Promise.reject(new Error("SearXNG Environment unavailable."));
+        }
+        return Promise.resolve("synthetic recovered result");
+      }),
     });
     server = await startDaemonServer({ host: "127.0.0.1", port: 0, agentRuntime: runtime });
 
@@ -1298,20 +1356,13 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
     faux.setResponses([fauxAssistantMessage("Alfred is ready.")]);
     const models = createModels();
     models.setProvider(faux.provider);
-    let searchCount = 0;
 
+    // A disabled Connector gets no Environment.
     runtime = await createPiDurableAgentRuntime({
       sqlitePath: join(makeTempDir(), "search-disabled.sqlite"),
       models,
       model: { provider: faux.provider.id, modelId: faux.getModel().id },
       retry: { enabled: false },
-      searxng: {
-        enabled: false,
-        search: () => {
-          searchCount += 1;
-          return Promise.resolve("unexpected");
-        },
-      },
     });
     server = await startDaemonServer({ host: "127.0.0.1", port: 0, agentRuntime: runtime });
 
@@ -1333,7 +1384,6 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
         .map((delta) => (delta.event.kind === "text_delta" ? delta.event.delta : ""))
         .join(""),
     ).toBe("Alfred is ready.");
-    expect(searchCount).toBe(0);
     expect(faux.state.callCount).toBe(1);
     await client.close();
   });
@@ -1345,6 +1395,8 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
       if (image === undefined) {
         throw new Error("ALFRED_SEARXNG_IMAGE must identify the locally built pinned image.");
       }
+      const environment = podmanEnvironment(image);
+      onTestFinished(() => environment.close());
       const faux = fauxProvider({ tokensPerSecond: 10_000 });
       faux.setResponses([
         fauxAssistantMessage(
@@ -1367,19 +1419,7 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
         models,
         model: { provider: faux.provider.id, modelId: faux.getModel().id },
         retry: { enabled: false },
-        searxng: {
-          enabled: true,
-          image,
-          ...(process.env.ALFRED_SEARXNG_CONTAINER !== undefined
-            ? { containerName: process.env.ALFRED_SEARXNG_CONTAINER }
-            : {}),
-          ...(process.env.ALFRED_PODMAN_PATH !== undefined
-            ? { podmanPath: process.env.ALFRED_PODMAN_PATH }
-            : {}),
-          ...(process.env.ALFRED_PODMAN_CONNECTION !== undefined
-            ? { podmanConnection: process.env.ALFRED_PODMAN_CONNECTION }
-            : {}),
-        },
+        environment,
       });
       server = await startDaemonServer({ host: "127.0.0.1", port: 0, agentRuntime: runtime });
       const client = await connectWs(server.port);
@@ -1416,7 +1456,10 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
         process.env.ALFRED_PODMAN_CONNECTION !== undefined
           ? ["--connection", process.env.ALFRED_PODMAN_CONNECTION]
           : [];
-      const containerName = `alfred-searxng-recovery-${String(process.pid)}-${String(Date.now())}`;
+      const namePrefix = `alfred-recovery-${String(process.pid)}-${String(Date.now())}`;
+      const containerName = `${namePrefix}-owner-main`;
+      const environment = podmanEnvironment(image, namePrefix);
+      onTestFinished(() => environment.close());
       const faux = fauxProvider({ tokensPerSecond: 10_000 });
       faux.setResponses([
         fauxAssistantMessage(
@@ -1450,15 +1493,7 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
         models,
         model: { provider: faux.provider.id, modelId: faux.getModel().id },
         retry: { enabled: false },
-        searxng: {
-          enabled: true,
-          image,
-          containerName,
-          podmanPath: podman,
-          ...(process.env.ALFRED_PODMAN_CONNECTION !== undefined
-            ? { podmanConnection: process.env.ALFRED_PODMAN_CONNECTION }
-            : {}),
-        },
+        environment,
       });
       server = await startDaemonServer({ host: "127.0.0.1", port: 0, agentRuntime: runtime });
       const client = await connectWs(server.port);
@@ -1471,7 +1506,7 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
         "--name",
         containerName,
         "--label",
-        "io.alfred.connector=searxng",
+        "io.alfred.environment=environment:owner:main",
         "--network=none",
         "--read-only",
         "--cap-drop=ALL",

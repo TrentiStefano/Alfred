@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { PROTOCOL_VERSION } from "./version.ts";
-import { ProfileSessionTokenSchema } from "./profile.ts";
+import { AgentIdSchema, ProfileSessionTokenSchema } from "./profile.ts";
 import {
   ApprovalDecisionMessageSchema,
   ApprovalSchema,
@@ -47,6 +47,8 @@ export const HelloMessageSchema = z.strictObject({
   protocolVersion: z.number().int().positive(),
   client: HelloClientInfoSchema.exactOptional(),
   sessionToken: ProfileSessionTokenSchema.exactOptional(),
+  /** The Thread this connection serves; the Profile's Main Agent Thread when absent. */
+  threadId: z.string().min(1).exactOptional(),
 });
 export type HelloMessage = z.infer<typeof HelloMessageSchema>;
 
@@ -61,12 +63,38 @@ export const SubmitMessageSchema = z.strictObject({
 });
 export type SubmitMessage = z.infer<typeof SubmitMessageSchema>;
 
+/**
+ * Stop the Agent's current turn in a Thread the Profile talks in. Its queued messages are withdrawn,
+ * its in-flight Delegations are cancelled, and the Approvals they raised become `cancelled`.
+ */
+export const StopMessageSchema = z.strictObject({
+  type: z.literal("stop"),
+  threadId: z.string().min(1),
+});
+export type StopMessage = z.infer<typeof StopMessageSchema>;
+
 export const ClientMessageSchema = z.discriminatedUnion("type", [
   HelloMessageSchema,
   SubmitMessageSchema,
+  StopMessageSchema,
   ApprovalDecisionMessageSchema,
 ]);
 export type ClientMessage = z.infer<typeof ClientMessageSchema>;
+
+/**
+ * The Main Agent's suggestion to continue with one of the Profile's Subagents, carrying a brief the
+ * Main Agent wrote. Nothing is sent: the Profile may send the brief, edited or not, in that
+ * Subagent's direct Thread.
+ */
+export const HandoffSuggestionSchema = z.strictObject({
+  /** The Subagent, as `GET /auth/agents` lists it. */
+  agentId: AgentIdSchema,
+  brief: z
+    .string()
+    .min(1)
+    .refine((value) => value.trim().length > 0, "brief must not be blank"),
+});
+export type HandoffSuggestion = z.infer<typeof HandoffSuggestionSchema>;
 
 export const ThreadMessageSchema = z.strictObject({
   id: z.string().min(1),
@@ -74,6 +102,8 @@ export const ThreadMessageSchema = z.strictObject({
   text: z.string(),
   status: ThreadMessageStatusSchema,
   requestId: z.string().min(1).exactOptional(),
+  /** Set on an Agent item that is a Handoff suggestion rather than a reply. */
+  handoff: HandoffSuggestionSchema.exactOptional(),
   createdAt: z.iso.datetime(),
 });
 export type ThreadMessage = z.infer<typeof ThreadMessageSchema>;
@@ -90,15 +120,49 @@ export const QueuedMessageSchema = z.strictObject({
 });
 export type QueuedMessage = z.infer<typeof QueuedMessageSchema>;
 
+/**
+ * What a Thread is: the Main Agent Thread, a Subagent's direct Thread with the Profile, or a
+ * Subagent's read-only Thread for questions delegated by a Main Agent Thread.
+ */
+export const ThreadKindSchema = z.enum(["main", "direct", "delegated"]);
+export type ThreadKind = z.infer<typeof ThreadKindSchema>;
+
+/**
+ * What an Agent is doing right now in a Thread, for a live status line: the acting Agent and a short
+ * action label such as "Thinking…". During a Delegation it names the Subagent being asked and the
+ * delegated Thread where the Subagent works on the question.
+ */
+export const AgentActivitySchema = z.strictObject({
+  /** The acting Agent, as `GET /auth/agents` lists it. */
+  agentId: AgentIdSchema,
+  label: z.string().min(1),
+  delegation: z
+    .strictObject({
+      /** The Subagent asked, as `GET /auth/agents` lists it. */
+      agentId: AgentIdSchema,
+      /** The Subagent's delegated Thread answering the question. */
+      threadId: z.string().min(1),
+    })
+    .exactOptional(),
+});
+export type AgentActivity = z.infer<typeof AgentActivitySchema>;
+
 export const ThreadSnapshotSchema = z.strictObject({
   id: z.string().min(1),
   agentName: z.string().min(1),
+  /** The Agent this Thread belongs to, as listed by `GET /auth/agents`. */
+  agentId: AgentIdSchema.exactOptional(),
+  kind: ThreadKindSchema.exactOptional(),
+  /** For a delegated Thread: the Main Agent Thread whose questions it answers. */
+  delegatedFrom: z.string().min(1).exactOptional(),
   status: ThreadStatusSchema,
   messages: z.array(ThreadMessageSchema),
   /** Approvals this Thread is waiting for. */
   approvals: z.array(ApprovalSchema).exactOptional(),
   /** Owner messages waiting for the Agent, oldest first. */
   queued: z.array(QueuedMessageSchema).exactOptional(),
+  /** What the Agent is doing right now; absent while it is not working. */
+  activity: AgentActivitySchema.exactOptional(),
 });
 export type ThreadSnapshot = z.infer<typeof ThreadSnapshotSchema>;
 
@@ -158,6 +222,22 @@ export const DeltaQueuedEventSchema = z.strictObject({
 });
 export type DeltaQueuedEvent = z.infer<typeof DeltaQueuedEventSchema>;
 
+/** The Agent suggested a Handoff: a complete Agent item carrying it joins the Thread. */
+export const DeltaHandoffEventSchema = z.strictObject({
+  kind: z.literal("handoff"),
+  messageId: z.string().min(1),
+  handoff: HandoffSuggestionSchema,
+  createdAt: z.iso.datetime(),
+});
+export type DeltaHandoffEvent = z.infer<typeof DeltaHandoffEventSchema>;
+
+/** The Agent's activity changed; without `activity` the Agent stopped working. */
+export const DeltaActivityEventSchema = z.strictObject({
+  kind: z.literal("activity"),
+  activity: AgentActivitySchema.exactOptional(),
+});
+export type DeltaActivityEvent = z.infer<typeof DeltaActivityEventSchema>;
+
 export const DeltaEventSchema = z.discriminatedUnion("kind", [
   DeltaTurnStartEventSchema,
   DeltaTextDeltaEventSchema,
@@ -165,6 +245,8 @@ export const DeltaEventSchema = z.discriminatedUnion("kind", [
   DeltaTurnErrorEventSchema,
   DeltaApprovalEventSchema,
   DeltaQueuedEventSchema,
+  DeltaHandoffEventSchema,
+  DeltaActivityEventSchema,
 ]);
 export type DeltaEvent = z.infer<typeof DeltaEventSchema>;
 
@@ -231,6 +313,11 @@ export function createSubmitMessage(input: {
     requestId: input.requestId,
     text: input.text,
   });
+}
+
+/** Create and validate a `stop` frame. */
+export function createStopMessage(input: { threadId: string }): StopMessage {
+  return StopMessageSchema.parse({ type: "stop", threadId: input.threadId });
 }
 
 /** Create and validate a `snapshot` frame. */

@@ -5,8 +5,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
-import { DEFAULT_MAIN_THREAD_ID, ProfileSessionSchema } from "@alfred/protocol";
+import { createModels, fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import {
+  DEFAULT_MAIN_THREAD_ID,
+  ProfileSessionSchema,
+  createHelloMessage,
+  createSubmitMessage,
+  parseDaemonMessage,
+  type DaemonMessage,
+} from "@alfred/protocol";
+import {
+  createPiDurableAgentRuntime,
   createStubAgentRuntime,
   openProfileRuntimes,
   startDaemonServer,
@@ -17,10 +26,12 @@ let daemon: DaemonServer | undefined;
 let recognizer: WebSocketServer | undefined;
 let dataDir: string | undefined;
 let microphone: WebSocket | undefined;
+let thread: WebSocket | undefined;
 let synthesizer: ReturnType<typeof createServer> | undefined;
 
 afterEach(async () => {
   microphone?.terminate();
+  thread?.terminate();
   await daemon?.close();
   if (recognizer !== undefined) {
     for (const client of recognizer.clients) client.terminate();
@@ -171,4 +182,131 @@ it("streams a Profile's microphone to the local recognizer and returns editable 
     type: "session.update",
     session: { language: "it", sample_rate: 16_000 },
   });
+});
+
+it("runs Dictation, Voice mode and typed turns on the Agent's hosted model without a local model", async () => {
+  dataDir = mkdtempSync(join(tmpdir(), "alfred-voice-test-"));
+  const faux = fauxProvider({ tokensPerSecond: 10_000 });
+  faux.setResponses([
+    fauxAssistantMessage("Ho aggiunto il pane alla lista."),
+    fauxAssistantMessage("Done, the milk is on the list too."),
+  ]);
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const profiles = openProfileRuntimes(dataDir, (sqlitePath) =>
+    createPiDurableAgentRuntime({
+      sqlitePath,
+      models,
+      model: { provider: faux.provider.id, modelId: faux.getModel().id },
+      retry: { enabled: false },
+    }),
+  );
+  await profiles.store.bootstrap("owner", "example-voice-owner-password");
+  recognizer = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await once(recognizer, "listening");
+  const recognizerAddress = recognizer.address();
+  if (recognizerAddress === null || typeof recognizerAddress === "string") {
+    throw new Error("Missing recognizer port");
+  }
+  recognizer.on("connection", (socket) => {
+    socket.send(JSON.stringify({ type: "session.created" }));
+    socket.on("message", (data, binary) => {
+      if (binary) {
+        socket.send(
+          JSON.stringify({
+            type: "conversation.item.input_audio_transcription.completed",
+            transcript: "Aggiungi il pane",
+          }),
+        );
+      } else if ((wireJson(data) as { type: string }).type === "session.update") {
+        socket.send(JSON.stringify({ type: "session.updated" }));
+      }
+    });
+  });
+  const spoken: unknown[] = [];
+  synthesizer = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => {
+      chunks.push(chunk);
+    });
+    req.once("end", () => {
+      spoken.push(wireJson(chunks));
+      res.writeHead(200, { "content-type": "audio/wav" });
+      res.end("RIFF");
+    });
+  });
+  synthesizer.listen(0, "127.0.0.1");
+  await once(synthesizer, "listening");
+  const synthesizerAddress = synthesizer.address();
+  if (synthesizerAddress === null || typeof synthesizerAddress === "string") {
+    throw new Error("Missing synthesizer port");
+  }
+  daemon = await startDaemonServer({
+    profiles,
+    voice: {
+      recognitionUrl: `ws://127.0.0.1:${String(recognizerAddress.port)}/v1/audio/transcriptions/realtime`,
+      synthesisUrl: `http://127.0.0.1:${String(synthesizerAddress.port)}/v1/audio/speech`,
+    },
+  });
+  const origin = `http://127.0.0.1:${String(daemon.port)}`;
+  const { token } = await signIn(daemon.port);
+  expect(await (await fetch(`${origin}/voice/status`)).json()).toMatchObject({
+    dictation: true,
+    conversation: true,
+  });
+
+  microphone = new WebSocket(`ws://127.0.0.1:${String(daemon.port)}/voice`);
+  const heard: unknown[] = [];
+  microphone.on("message", (data) => heard.push(wireJson(data)));
+  await once(microphone, "open");
+  microphone.send(JSON.stringify({ type: "start", token, language: "it", mode: "voice" }));
+  await expect.poll(() => heard).toContainEqual({ type: "ready" });
+  microphone.send(Buffer.from([0, 0, 0, 0]));
+  await expect
+    .poll(() => heard)
+    .toContainEqual({ type: "final", text: "Aggiungi il pane", language: "it" });
+
+  thread = new WebSocket(`ws://127.0.0.1:${String(daemon.port)}/ws`);
+  const frames: DaemonMessage[] = [];
+  thread.on("message", (data) => frames.push(parseDaemonMessage(wireJson(data))));
+  await once(thread, "open");
+  thread.send(JSON.stringify({ ...createHelloMessage(), sessionToken: token }));
+  thread.send(
+    JSON.stringify(
+      createSubmitMessage({
+        threadId: DEFAULT_MAIN_THREAD_ID,
+        requestId: "voice-hosted-turn",
+        text: "Aggiungi il pane",
+      }),
+    ),
+  );
+  const speak = () =>
+    fetch(`${origin}/voice/reply`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ requestId: "voice-hosted-turn", language: "auto" }),
+    }).then(async (response) => ({ status: response.status, body: await response.text() }));
+  await expect.poll(speak).toEqual({ status: 200, body: "RIFF" });
+  expect(spoken).toEqual([
+    { input: "Ho aggiunto il pane alla lista.", language: "it", response_format: "wav" },
+  ]);
+
+  thread.send(
+    JSON.stringify(
+      createSubmitMessage({
+        threadId: DEFAULT_MAIN_THREAD_ID,
+        requestId: "typed-hosted-turn",
+        text: "Add milk as well",
+      }),
+    ),
+  );
+  await expect
+    .poll(() =>
+      frames
+        .map((frame) =>
+          frame.type === "delta" && frame.event.kind === "text_delta" ? frame.event.delta : "",
+        )
+        .join(""),
+    )
+    .toContain("Done, the milk is on the list too.");
 });

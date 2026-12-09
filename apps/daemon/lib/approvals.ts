@@ -7,9 +7,10 @@ import type {
   ApprovalStatus,
   ProtocolErrorCode,
 } from "@alfred/protocol";
+import { MAIN_AGENT_ID, OWNER_ID, type AgentOrigin } from "./agent-config.ts";
 import { SHOPPING_BATCH_TOOL } from "./tool-catalog.ts";
+import { delegatedFromOf } from "./delegation.ts";
 import {
-  OWNER_ID,
   RISK_ORDER,
   RuleChangeRefusal,
   createApprovalRules,
@@ -39,11 +40,19 @@ function canonical(value: Json): Json {
 }
 
 /**
- * Identifies one Tool call across its gate's reruns. Each Profile has its own Harness, so task ids
- * repeat between Profiles and the key includes the Profile.
+ * Identifies one Tool call across its gate's reruns. Each Agent of each Profile has its own Harness,
+ * so task ids repeat between them and the key includes both. The Main Agent's keys keep the shape
+ * they had before Subagents, so calls parked before an upgrade still find their Approval.
  */
-export function callKeyOf(profileId: string, taskId: unknown, callId: string): string {
-  return `${profileId}:${String(taskId)}:${callId}`;
+export function callKeyOf(
+  profileId: string,
+  taskId: unknown,
+  callId: string,
+  agentId: string = MAIN_AGENT_ID,
+): string {
+  return agentId === MAIN_AGENT_ID
+    ? `${profileId}:${String(taskId)}:${callId}`
+    : `${profileId}:${agentId}:${String(taskId)}:${callId}`;
 }
 
 /** What the Profile is shown for a call: the Tool and its label, the arguments and the Risk level. */
@@ -65,22 +74,22 @@ export function approvalDigest(shown: ShownCall): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
-export interface ParkedCall extends ShownCall {
+export interface ParkedCall extends ShownCall, AgentOrigin {
   callKey: string;
   taskId: number;
   /** The Profile whose Agent made the call. */
   profileId: string;
   /** The Profile that answers: the caller, or the Owner when an Owner rule applies. */
   deciderId: string;
-  agentName: string;
-  threadId: string;
 }
 
 /** An Approval a Profile just answered, and the parked task to wake. */
 export interface ClaimedAnswer {
   approval: Approval;
-  /** The Profile whose Agent made the call, whose Harness holds the parked task. */
+  /** The Profile whose Agent made the call. */
   profileId: string;
+  /** The Agent of that Profile whose Harness holds the parked task. */
+  agentId: string;
   taskId: number;
 }
 
@@ -108,6 +117,11 @@ export class ApprovalRefusal extends Error {
   }
 }
 
+/** The call key of the Approval for the Shopping List batch `operationId`. */
+export function shoppingBatchCallKey(operationId: string): string {
+  return `shopping:${operationId}`;
+}
+
 /** What an Approval stands for: a parked Tool call, or a Shopping List batch waiting to be applied. */
 export type ApprovalSource = "tool_call" | "shopping_list_batch";
 
@@ -116,7 +130,10 @@ interface Row {
   profile_id: string;
   decider_id: string;
   requested_by: string | null;
+  /** The name the Profile saved for the Agent, which overrides the one it asked with. */
+  saved_agent_name: string | null;
   task_id: number;
+  agent_id: string;
   agent_name: string;
   thread_id: string;
   tool: string;
@@ -133,10 +150,13 @@ interface Row {
 }
 
 function toApproval(row: Row): Approval {
+  const delegatedFrom = delegatedFromOf(row.agent_id, row.thread_id);
   return {
     id: row.id,
-    agentName: row.agent_name,
+    agentName: row.saved_agent_name ?? row.agent_name,
+    agentId: row.agent_id,
     threadId: row.thread_id,
+    ...(delegatedFrom !== undefined ? { delegatedFrom } : {}),
     tool: row.tool,
     toolLabel: row.tool_label,
     risk: row.risk,
@@ -160,7 +180,7 @@ function toApproval(row: Row): Approval {
  */
 export type ApprovalSettler = (
   ref: string,
-  decision: ApprovalDecision,
+  decision: ApprovalDecision | "cancel",
   profileId: string,
 ) => "applied" | "denied" | "refused";
 
@@ -169,19 +189,50 @@ function statusFor(decision: ApprovalDecision): "approved" | "rejected" {
   return decision === "approve" ? "approved" : "rejected";
 }
 
-export interface ShoppingBatchApproval {
+export interface ShoppingBatchApproval extends AgentOrigin {
   profileId: string;
   deciderId: string;
   /** The batch Tool's effective Risk level for the calling Profile, from the shared rules. */
   risk: ApprovalRisk;
   operationId: string;
-  agentName: string;
-  threadId: string;
   listName: string;
   items: string[];
+  /**
+   * The Tool call's task when the batch's call waits for the answer, such as in a delegated Thread:
+   * settling the Approval then wakes it. A batch made without one returns to its Agent at once.
+   */
+  taskId?: number;
 }
 
 type Listener = (approval: Approval) => void;
+
+/**
+ * Approvals tables made before Delegation could be cancelled refuse the `cancelled` status in their
+ * CHECK. SQLite cannot change a CHECK in place, so such a table is rebuilt once, rows and all.
+ */
+function allowCancelledStatus(db: DatabaseSync): void {
+  const table = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'approvals'")
+    .get() as { sql: string } | undefined;
+  if (table === undefined || table.sql.includes("'cancelled'")) return;
+  const rebuilt = table.sql
+    .replace(/^CREATE TABLE "?approvals"?/, "CREATE TABLE approvals_rebuilt")
+    .replace("'expired')", "'expired', 'cancelled')");
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec(rebuilt);
+    db.exec("INSERT INTO approvals_rebuilt SELECT * FROM approvals");
+    db.exec("DROP TABLE approvals");
+    db.exec("ALTER TABLE approvals_rebuilt RENAME TO approvals");
+    db.exec(
+      "CREATE INDEX IF NOT EXISTS approvals_waiting ON approvals (profile_id, thread_id, status)",
+    );
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
 
 /**
  * Durable Approval records and the rules that decide them, kept in the Profiles database beside the
@@ -208,7 +259,7 @@ export function createApprovalStore(
       risk TEXT NOT NULL CHECK (risk IN ('write', 'destructive')),
       arguments TEXT NOT NULL,
       digest TEXT NOT NULL,
-      status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected', 'expired')),
+      status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected', 'expired', 'cancelled')),
       note TEXT,
       created_at TEXT NOT NULL,
       expires_at TEXT NOT NULL,
@@ -235,6 +286,11 @@ export function createApprovalStore(
     db.exec("ALTER TABLE approvals ADD COLUMN decider_id TEXT");
     db.exec("UPDATE approvals SET decider_id = profile_id WHERE decider_id IS NULL");
   }
+  // Approvals from before Subagents all came from the Main Agent.
+  if (!columns.has("agent_id")) {
+    db.exec(`ALTER TABLE approvals ADD COLUMN agent_id TEXT NOT NULL DEFAULT '${MAIN_AGENT_ID}'`);
+  }
+  allowCancelledStatus(db);
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS approvals_source_ref ON approvals (source, source_ref)
       WHERE source_ref IS NOT NULL;
@@ -243,13 +299,17 @@ export function createApprovalStore(
   `);
 
   const listeners = new Map<string, Set<Listener>>();
+  const parkedBatchListeners = new Set<(call: ClaimedAnswer) => void>();
   const allProfileListeners = new Set<(approval: Approval, profileId: string) => void>();
   const settlers = new Map<ApprovalSource, ApprovalSettler>();
 
-  // An Approval routed to someone else names the Profile whose Agent asked.
+  // An Approval routed to someone else names the Profile whose Agent asked. Every Approval names
+  // its Agent as the Profile now calls it: the saved name, else the definition's.
   const SELECT = `
-    SELECT a.*, CASE WHEN a.decider_id <> a.profile_id THEN p.username END AS requested_by
-    FROM approvals a LEFT JOIN profiles p ON p.id = a.profile_id`;
+    SELECT a.*, CASE WHEN a.decider_id <> a.profile_id THEN p.username END AS requested_by,
+      ap.name AS saved_agent_name
+    FROM approvals a LEFT JOIN profiles p ON p.id = a.profile_id
+      LEFT JOIN agent_appearances ap ON ap.profile_id = a.profile_id AND ap.agent_id = a.agent_id`;
 
   const byId = (id: string) =>
     db.prepare(`${SELECT} WHERE a.id = ?`).get(id) as unknown as Row | undefined;
@@ -257,24 +317,23 @@ export function createApprovalStore(
     db.prepare(`${SELECT} WHERE a.call_key = ?`).get(callKey) as unknown as Row | undefined;
 
   function insert(
-    record: ShownCall & {
-      callKey: string;
-      taskId: number;
-      profileId: string;
-      deciderId: string;
-      agentName: string;
-      threadId: string;
-      source: ApprovalSource;
-      sourceRef: string | null;
-    },
+    record: ShownCall &
+      AgentOrigin & {
+        callKey: string;
+        taskId: number;
+        profileId: string;
+        deciderId: string;
+        source: ApprovalSource;
+        sourceRef: string | null;
+      },
   ): { approval: Approval; created: boolean } {
     const created = now();
     const inserted = db
       .prepare(
         `INSERT OR IGNORE INTO approvals
-           (id, call_key, profile_id, decider_id, task_id, agent_name, thread_id, tool, tool_label,
-            risk, arguments, digest, status, created_at, expires_at, source, source_ref)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
+           (id, call_key, profile_id, decider_id, task_id, agent_id, agent_name, thread_id, tool,
+            tool_label, risk, arguments, digest, status, created_at, expires_at, source, source_ref)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
       )
       .run(
         `apv-${randomUUID()}`,
@@ -282,6 +341,7 @@ export function createApprovalStore(
         record.profileId,
         record.deciderId,
         record.taskId,
+        record.agentId,
         record.agentName,
         record.threadId,
         record.tool,
@@ -300,7 +360,7 @@ export function createApprovalStore(
 
   function decide(
     id: string,
-    status: "approved" | "rejected" | "expired",
+    status: "approved" | "rejected" | "expired" | "cancelled",
     note: string | undefined,
   ): Approval | undefined {
     const changed = db
@@ -322,6 +382,22 @@ export function createApprovalStore(
         listener(approval, deciderId);
       }),
     ];
+    // A Shopping List batch whose Tool call waits is woken however its Approval was settled: from
+    // the inbox, from the Shopping List Page, or by expiring.
+    const row = approval.status === "pending" ? undefined : byId(approval.id);
+    if (row?.source === "shopping_list_batch" && row.task_id > 0) {
+      const woken: ClaimedAnswer = {
+        approval,
+        profileId: row.profile_id,
+        agentId: row.agent_id,
+        taskId: row.task_id,
+      };
+      for (const listener of parkedBatchListeners) {
+        calls.push(() => {
+          listener(woken);
+        });
+      }
+    }
     for (const call of calls) {
       try {
         call();
@@ -397,6 +473,15 @@ export function createApprovalStore(
       };
     },
 
+    /**
+     * Listen for the Shopping List batches whose Tool call waits for their Approval, as each is
+     * settled, to wake the call. Returns `stop`.
+     */
+    subscribeParkedBatches(listener: (call: ClaimedAnswer) => void): () => void {
+      parkedBatchListeners.add(listener);
+      return () => parkedBatchListeners.delete(listener);
+    },
+
     /** Applies answers to Approvals of `source` inside the answer's transaction. */
     settleWith(source: ApprovalSource, settler: ApprovalSettler): void {
       settlers.set(source, settler);
@@ -439,10 +524,11 @@ export function createApprovalStore(
      */
     parkShoppingBatch(batch: ShoppingBatchApproval): Approval {
       return insert({
-        callKey: `shopping:${batch.operationId}`,
-        taskId: 0,
+        callKey: shoppingBatchCallKey(batch.operationId),
+        taskId: batch.taskId ?? 0,
         profileId: batch.profileId,
         deciderId: batch.deciderId,
+        agentId: batch.agentId,
         agentName: batch.agentName,
         threadId: batch.threadId,
         tool: SHOPPING_BATCH_TOOL.name,
@@ -529,7 +615,12 @@ export function createApprovalStore(
         try {
           const expired = expire(row);
           if (expired !== undefined && row.source === "tool_call") {
-            woken.push({ approval: expired, profileId: row.profile_id, taskId: row.task_id });
+            woken.push({
+              approval: expired,
+              profileId: row.profile_id,
+              agentId: row.agent_id,
+              taskId: row.task_id,
+            });
           }
         } catch (error) {
           failed += 1;
@@ -537,6 +628,44 @@ export function createApprovalStore(
         }
       }
       return { woken, failed };
+    },
+
+    /**
+     * Marks every Approval still pending for a parked call or a Shopping List batch that `agentId` of
+     * `profileId` made in `threadId` as cancelled, and announces each: the work that asked was
+     * stopped, so they leave the inbox. A batch is cancelled in the same transaction. Returns them.
+     */
+    cancelPending(target: { profileId: string; agentId: string; threadId: string }): Approval[] {
+      const rows = db
+        .prepare(
+          `SELECT id, decider_id, source, source_ref FROM approvals
+             WHERE profile_id = ? AND agent_id = ? AND thread_id = ? AND status = 'pending'
+             ORDER BY created_at, id`,
+        )
+        .all(target.profileId, target.agentId, target.threadId) as unknown as Pick<
+        Row,
+        "id" | "decider_id" | "source" | "source_ref"
+      >[];
+      const cancelled: Approval[] = [];
+      for (const row of rows) {
+        db.exec("BEGIN IMMEDIATE");
+        let approval: Approval | undefined;
+        try {
+          const settler = row.source_ref === null ? undefined : settlers.get(row.source);
+          if (settler !== undefined && row.source_ref !== null) {
+            settler(row.source_ref, "cancel", target.profileId);
+          }
+          approval = decide(row.id, "cancelled", undefined);
+          db.exec("COMMIT");
+        } catch (error) {
+          db.exec("ROLLBACK");
+          throw error;
+        }
+        if (approval === undefined) continue;
+        cancelled.push(approval);
+        announce(approval, row.decider_id);
+      }
+      return cancelled;
     },
 
     /** How many Approvals wait for `deciderId`: the number on the app's badge. */
@@ -639,6 +768,7 @@ export function createApprovalStore(
         claimed = {
           approval: decided,
           profileId: row.profile_id,
+          agentId: row.agent_id,
           taskId: row.task_id,
           source: row.source,
         };

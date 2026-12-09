@@ -1,10 +1,21 @@
 import { z } from "zod";
+import { AgentIdSchema } from "./profile.ts";
 
 /** Only `write` and `destructive` Tool calls wait for an Approval. */
 export const ApprovalRiskSchema = z.enum(["write", "destructive"]);
 export type ApprovalRisk = z.infer<typeof ApprovalRiskSchema>;
 
-export const ApprovalStatusSchema = z.enum(["pending", "approved", "rejected", "expired"]);
+/**
+ * `cancelled`: the work that asked was stopped before anyone answered, for example a Delegation whose
+ * Main Agent turn the Profile stopped. Nothing waits for it any more.
+ */
+export const ApprovalStatusSchema = z.enum([
+  "pending",
+  "approved",
+  "rejected",
+  "expired",
+  "cancelled",
+]);
 export type ApprovalStatus = z.infer<typeof ApprovalStatusSchema>;
 
 /** SHA-256 hex of the Tool, arguments and Risk level that the Profile is shown. */
@@ -16,7 +27,15 @@ export const ApprovalNoteSchema = z.string().trim().min(1).max(500);
 export const ApprovalSchema = z.strictObject({
   id: z.string().min(1),
   agentName: z.string().min(1),
+  /** The requesting Agent, as listed by `GET /auth/agents`. */
+  agentId: AgentIdSchema.exactOptional(),
+  /** The Thread the call was made in. */
   threadId: z.string().min(1),
+  /**
+   * For a call a Subagent made while answering a delegated question: the Main Agent Thread that
+   * delegated it. The Approval belongs inline there as well as in its delegated Thread.
+   */
+  delegatedFrom: z.string().min(1).exactOptional(),
   tool: z.string().min(1),
   toolLabel: z.string().min(1),
   risk: ApprovalRiskSchema,

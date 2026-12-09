@@ -11,6 +11,7 @@ import type {
   ToolRules,
 } from "@alfred/protocol";
 import { TOOL_CATALOG, catalogTool, isGoverned, isInstalled } from "./tool-catalog.ts";
+import { OWNER_ID, type AgentOrigin } from "./agent-config.ts";
 
 /**
  * What a Tool call needs before it runs, decided when the call reaches its gate: nothing, or an
@@ -20,15 +21,16 @@ import { TOOL_CATALOG, catalogTool, isGoverned, isInstalled } from "./tool-catal
 export type ApprovalRoute =
   { ask: false; standing?: number } | { ask: true; risk: ApprovalRisk; deciderId: string };
 
+/** A Tool's rules as the store keeps them; the Permissions routes add which Agents have it. */
+export type StoredToolRules = Omit<ToolRules, "agents">;
+
 /**
  * A Tool call a Standing Approval let run, recorded against the history entry that granted it.
  */
-export interface StandingCallRecord {
+export interface StandingCallRecord extends AgentOrigin {
   callKey: string;
   profileId: string;
   tool: string;
-  agentName: string;
-  threadId: string;
   /** The history entry that granted the Standing Approval. */
   grantChangeId: number;
 }
@@ -41,9 +43,6 @@ function stricter(a: RiskLevel, b: RiskLevel): RiskLevel {
 
 /** Where the Owner's baseline for a Tool is kept, beside each Profile's own raises. */
 const OWNER_BASELINE = "";
-
-/** The Owner's Profile id. */
-export const OWNER_ID = "owner";
 
 /** Who changes a rule: a signed-in Profile, or Alfred itself (a migration or system change). */
 export type RuleActor = { id: string; owner: boolean } | "alfred";
@@ -260,7 +259,7 @@ export function createApprovalRules(
       .all(tool, OWNER_BASELINE, viewerId) as unknown as { profile: string; risk: RiskLevel }[];
   }
 
-  function rulesOf(tool: string, viewerId: string): ToolRules {
+  function rulesOf(tool: string, viewerId: string): StoredToolRules {
     const entry = catalogTool(tool);
     return {
       tool,
@@ -476,7 +475,7 @@ export function createApprovalRules(
 
   return {
     /** Every Tool Alfred knows, then Tools that keep rules but are no longer registered. */
-    toolRules(viewerId: string): ToolRules[] {
+    toolRules(viewerId: string): StoredToolRules[] {
       const registered = TOOL_CATALOG.map((tool) => tool.name);
       const unavailable = toolsWithRules().filter((tool) => catalogTool(tool) === undefined);
       return [...registered, ...unavailable].map((tool) => rulesOf(tool, viewerId));
@@ -487,7 +486,7 @@ export function createApprovalRules(
      * rule as it was records nothing. Never settles a waiting Approval: the gate reads the rules in
      * force when each call runs. Returns the Tool's rules as `actor` now sees them.
      */
-    change(actor: RuleActor, request: RuleChangeRequest): ToolRules {
+    change(actor: RuleActor, request: RuleChangeRequest): StoredToolRules {
       db.exec("BEGIN IMMEDIATE");
       let recorded: number | undefined;
       try {
@@ -558,11 +557,18 @@ export function createApprovalRules(
      * The record outlives the Standing Approval.
      */
     recordStandingCall(call: StandingCallRecord): void {
-      db.prepare("INSERT OR IGNORE INTO standing_calls VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+      db.prepare(
+        `INSERT OR IGNORE INTO standing_calls
+           SELECT ?, ?, ?, ?, COALESCE(
+             (SELECT name FROM agent_appearances WHERE profile_id = ? AND agent_id = ?), ?
+           ), ?, ?`,
+      ).run(
         call.callKey,
         new Date(now()).toISOString(),
         call.profileId,
         call.tool,
+        call.profileId,
+        call.agentId,
         call.agentName,
         call.threadId,
         call.grantChangeId,
