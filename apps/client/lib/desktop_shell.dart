@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:phosphor_icons/phosphor_icons.dart';
 
 import 'agent_appearance.dart';
+import 'alfred_theme.dart';
 import 'desktop_menu_bar.dart';
 import 'profile_client.dart' show AgentSummary;
 
@@ -92,15 +93,42 @@ class _DesktopShellState extends State<DesktopShell> {
   @override
   Widget build(BuildContext context) {
     final ColorScheme colors = Theme.of(context).colorScheme;
+    final bool highContrast = MediaQuery.highContrastOf(context);
+    Widget pane = IndexedStack(
+      index: _settingsSelected ? 1 : 0,
+      sizing: StackFit.expand,
+      children: <Widget>[
+        ExcludeFocus(excluding: _settingsSelected, child: widget.thread),
+        if (_settingsSelected) widget.settings else const SizedBox(),
+      ],
+    );
+    if (widget.showNavigation) {
+      pane = Padding(
+        padding: const EdgeInsets.all(8),
+        child: Material(
+          color: colors.surface,
+          clipBehavior: Clip.antiAlias,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AlfredRadii.panel),
+            side: BorderSide(
+              color: colors.outlineVariant.withValues(
+                alpha: highContrast ? 1 : 0.6,
+              ),
+            ),
+          ),
+          child: pane,
+        ),
+      );
+    }
     final Widget content = Row(
       children: <Widget>[
-        if (widget.showNavigation) ...<Widget>[
+        if (widget.showNavigation)
           Material(
             color: colors.surfaceContainerLow,
             child: SafeArea(
               right: false,
               child: SizedBox(
-                width: _collapsed ? 56 : 204,
+                width: _collapsed ? 60 : 240,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
@@ -132,7 +160,7 @@ class _DesktopShellState extends State<DesktopShell> {
                           ],
                         ),
                       ),
-                      const Divider(height: 1),
+                      const SizedBox(height: 4),
                     ],
                     Expanded(
                       child: ListView(
@@ -231,7 +259,7 @@ class _DesktopShellState extends State<DesktopShell> {
                         ],
                       ),
                     ),
-                    const Divider(height: 1),
+                    const SizedBox(height: 8),
                     Padding(
                       padding: const EdgeInsets.all(8),
                       child: Column(
@@ -293,23 +321,13 @@ class _DesktopShellState extends State<DesktopShell> {
               ),
             ),
           ),
-          const VerticalDivider(width: 1),
-        ],
-        Expanded(
-          child: IndexedStack(
-            index: _settingsSelected ? 1 : 0,
-            sizing: StackFit.expand,
-            children: <Widget>[
-              ExcludeFocus(excluding: _settingsSelected, child: widget.thread),
-              if (_settingsSelected) widget.settings else const SizedBox(),
-            ],
-          ),
-        ),
+        Expanded(child: pane),
       ],
     );
     final TargetPlatform? platform = widget.menuPlatform;
     final bool dark = Theme.of(context).brightness == Brightness.dark;
     return Scaffold(
+      backgroundColor: colors.surfaceContainerLow,
       body: platform == null
           ? content
           : DesktopMenuBar(
@@ -469,7 +487,7 @@ class _NavigationButton extends StatelessWidget {
             padding: EdgeInsets.symmetric(horizontal: collapsed ? 0 : 8),
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(4),
+              borderRadius: BorderRadius.circular(AlfredRadii.navRow),
             ),
             backgroundColor: selected ? colors.secondaryContainer : null,
             foregroundColor: selected

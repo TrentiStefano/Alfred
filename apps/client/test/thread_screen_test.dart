@@ -7,6 +7,7 @@ import 'package:alfred_client/agent_appearance.dart';
 import 'package:alfred_client/app.dart';
 import 'package:alfred_client/approval_card.dart';
 import 'package:alfred_client/desktop_title_bar.dart';
+import 'package:alfred_client/floating_surface.dart';
 import 'package:alfred_client/handoff_card.dart';
 import 'package:alfred_client/profile_client.dart';
 import 'package:alfred_client/push_bridge.dart';
@@ -2158,6 +2159,98 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Thread details'), findsNothing);
   });
+
+  testWidgets(
+    'Thread details renders as an 8px-inset 16px-radius card and AppBar obeys high-contrast',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(size: Size(1280, 800)),
+          child: AlfredApp(
+            daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+            webSocketChannelFactory: (Uri _) => channel,
+          ),
+        ),
+      );
+      await tester.pump();
+      channel.sendFromServer(
+        const DaemonSnapshotMessage(
+          protocolVersion: 1,
+          seq: 0,
+          thread: ThreadSnapshot(
+            id: 'main',
+            agentName: 'Alfred',
+            status: ThreadStatus.idle,
+            messages: <ThreadMessage>[],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.descendant(
+          of: find.byType(AppBar),
+          matching: find.byType(FloatingSurface),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(AppBar),
+          matching: find.byType(BackdropFilter),
+        ),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byTooltip('Show Thread details'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(VerticalDivider), findsNothing);
+      final Finder detailsCardFinder = find
+          .ancestor(
+            of: find.text('Thread details'),
+            matching: find.byType(Card),
+          )
+          .first;
+      final Card detailsCard = tester.widget<Card>(detailsCardFinder);
+      expect(
+        (detailsCard.shape! as RoundedRectangleBorder).borderRadius,
+        BorderRadius.circular(16),
+      );
+      final Rect threadScaffoldRect = tester.getRect(
+        find
+            .ancestor(of: find.byType(AppBar), matching: find.byType(Scaffold))
+            .first,
+      );
+      final Rect cardRect = tester.getRect(detailsCardFinder);
+      expect(threadScaffoldRect.right - cardRect.right, 8);
+      expect(threadScaffoldRect.bottom - cardRect.bottom, 8);
+
+      // High-contrast mode removes BackdropFilter blur and renders opaque chrome.
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(size: Size(1280, 800), highContrast: true),
+          child: AlfredApp(
+            daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+            webSocketChannelFactory: (Uri _) => _FakeWebSocketChannel(),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(
+        find.descendant(
+          of: find.byType(AppBar),
+          matching: find.byType(BackdropFilter),
+        ),
+        findsNothing,
+      );
+    },
+  );
 
   test('deriveWebSocketUri maps http/https base URIs to /ws', () {
     expect(

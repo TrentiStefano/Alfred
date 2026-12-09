@@ -6,12 +6,14 @@ import 'package:phosphor_icons/phosphor_icons.dart';
 
 import 'agent_appearance.dart';
 import 'agent_editor.dart';
+import 'alfred_theme.dart';
 import 'activity_status_line.dart';
 import 'approval_card.dart';
 import 'approvals_screen.dart';
 import 'desktop_menu_bar.dart';
 import 'desktop_shell.dart';
 import 'dictation_settings.dart';
+import 'floating_surface.dart';
 import 'handoff_card.dart';
 import 'health_screen.dart';
 import 'host_update_settings.dart';
@@ -678,8 +680,21 @@ class _ThreadScreenState extends State<ThreadScreen>
 
         final bool wide = MediaQuery.sizeOf(context).width >= 720;
         final TargetPlatform? menuPlatform = desktopMenuPlatform;
+        final ColorScheme appBarColors = Theme.of(context).colorScheme;
+        final bool highContrast = MediaQuery.highContrastOf(context);
         final Widget threadView = Scaffold(
           appBar: AppBar(
+            backgroundColor: Colors.transparent,
+            shape: const Border(),
+            flexibleSpace: FloatingSurface(
+              border: Border(
+                bottom: BorderSide(
+                  color: appBarColors.outlineVariant.withValues(
+                    alpha: highContrast ? 1 : 0.6,
+                  ),
+                ),
+              ),
+            ),
             title: wide
                 ? Text(agentName, overflow: TextOverflow.ellipsis)
                 : Row(
@@ -805,14 +820,12 @@ class _ThreadScreenState extends State<ThreadScreen>
                   ),
                 ),
               ),
-              if (wide && _showDetails) ...<Widget>[
-                const VerticalDivider(width: 1),
+              if (wide && _showDetails)
                 _ThreadDetails(
                   agentName: agentName,
                   thread: thread,
                   connection: status,
                 ),
-              ],
             ],
           ),
         );
@@ -1419,23 +1432,38 @@ class _ThreadDetails extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
+    final bool highContrast = MediaQuery.highContrastOf(context);
     final ThreadSnapshot? snapshot = thread;
-    return SizedBox(
-      width: 224,
-      child: ColoredBox(
-        color: theme.colorScheme.surfaceContainerLow,
-        child: ListView(
-          padding: const EdgeInsets.all(16),
-          children: <Widget>[
-            Text('Thread details', style: theme.textTheme.titleSmall),
-            const Divider(height: 24),
-            _detail(theme, 'Agent', agentName),
-            _detail(theme, 'Connection', connection.label),
-            if (snapshot != null) ...<Widget>[
-              _detail(theme, 'Thread ID', snapshot.id),
-              _detail(theme, 'Messages', '${snapshot.messages.length}'),
+    return Padding(
+      padding: const EdgeInsets.all(8),
+      child: SizedBox(
+        width: 224,
+        child: Card(
+          margin: EdgeInsets.zero,
+          elevation: 0,
+          color: theme.colorScheme.surfaceContainerLow,
+          clipBehavior: Clip.antiAlias,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AlfredRadii.card),
+            side: BorderSide(
+              color: theme.colorScheme.outlineVariant.withValues(
+                alpha: highContrast ? 1 : 0.6,
+              ),
+            ),
+          ),
+          child: ListView(
+            padding: const EdgeInsets.all(16),
+            children: <Widget>[
+              Text('Thread details', style: theme.textTheme.titleSmall),
+              const SizedBox(height: 16),
+              _detail(theme, 'Agent', agentName),
+              _detail(theme, 'Connection', connection.label),
+              if (snapshot != null) ...<Widget>[
+                _detail(theme, 'Thread ID', snapshot.id),
+                _detail(theme, 'Messages', '${snapshot.messages.length}'),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );
