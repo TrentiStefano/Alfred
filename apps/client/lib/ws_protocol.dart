@@ -485,6 +485,43 @@ class Approval {
   }
 }
 
+final RegExp _agentIdPattern = RegExp(r'^[a-z0-9][a-z0-9-]{0,63}$');
+
+/// The Main Agent's suggestion to continue with one of the Profile's
+/// Subagents, carrying a brief it wrote. Nothing is sent: the Profile may send
+/// the brief, edited or not, in that Subagent's direct Thread.
+class HandoffSuggestion {
+  const HandoffSuggestion({required this.agentId, required this.brief});
+
+  /// The Subagent, as the Agents list names it.
+  final String agentId;
+  final String brief;
+
+  static HandoffSuggestion fromJsonObject(Object? decoded, String context) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{'agentId', 'brief'},
+      context: context,
+    );
+    final String agentId = _expectNonEmptyString(
+      map['agentId'],
+      '$context.agentId',
+    );
+    if (!_agentIdPattern.hasMatch(agentId)) {
+      throw FormatException('$context.agentId is not an Agent id: $agentId');
+    }
+    final String brief = _expectNonEmptyString(map['brief'], '$context.brief');
+    if (brief.trim().isEmpty) {
+      throw FormatException('$context.brief must not be blank.');
+    }
+    return HandoffSuggestion(agentId: agentId, brief: brief);
+  }
+
+  Map<String, Object?> toJson() {
+    return <String, Object?>{'agentId': agentId, 'brief': brief};
+  }
+}
+
 class ThreadMessage {
   const ThreadMessage({
     required this.id,
@@ -493,6 +530,7 @@ class ThreadMessage {
     required this.status,
     required this.createdAt,
     this.requestId,
+    this.handoff,
   });
 
   final String id;
@@ -500,6 +538,9 @@ class ThreadMessage {
   final String text;
   final ThreadMessageStatus status;
   final String? requestId;
+
+  /// Set on an Agent item that is a Handoff suggestion rather than a reply.
+  final HandoffSuggestion? handoff;
   final String createdAt;
 
   static ThreadMessage fromJsonObject(Object? decoded) {
@@ -511,6 +552,7 @@ class ThreadMessage {
         'text',
         'status',
         'requestId',
+        'handoff',
         'createdAt',
       },
       context: 'ThreadMessage',
@@ -537,6 +579,12 @@ class ThreadMessage {
         map['requestId'],
         'ThreadMessage.requestId',
       ),
+      handoff: map['handoff'] == null
+          ? null
+          : HandoffSuggestion.fromJsonObject(
+              map['handoff'],
+              'ThreadMessage.handoff',
+            ),
       createdAt: createdAt,
     );
   }
@@ -548,6 +596,7 @@ class ThreadMessage {
       'text': text,
       'status': status.wireValue,
       if (requestId != null) 'requestId': requestId,
+      if (handoff != null) 'handoff': handoff!.toJson(),
       'createdAt': createdAt,
     };
   }
@@ -725,6 +774,7 @@ sealed class DeltaEvent {
       'turn_error' => DeltaTurnErrorEvent.fromJsonObject(map),
       'approval' => DeltaApprovalEvent.fromJsonObject(map),
       'queued' => DeltaQueuedEvent.fromJsonObject(map),
+      'handoff' => DeltaHandoffEvent.fromJsonObject(map),
       _ => throw FormatException('Unknown delta event kind: $kind'),
     };
   }
@@ -962,6 +1012,59 @@ final class DeltaQueuedEvent extends DeltaEvent {
       'messages': messages
           .map((QueuedMessage message) => message.toJson())
           .toList(growable: false),
+    };
+  }
+}
+
+/// The Agent suggested a Handoff: a complete Agent item carrying it joins the
+/// Thread.
+final class DeltaHandoffEvent extends DeltaEvent {
+  const DeltaHandoffEvent({
+    required this.messageId,
+    required this.handoff,
+    required this.createdAt,
+  });
+
+  final String messageId;
+  final HandoffSuggestion handoff;
+  final String createdAt;
+
+  static DeltaHandoffEvent fromJsonObject(Object? decoded) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{'kind', 'messageId', 'handoff', 'createdAt'},
+      context: 'delta.handoff',
+    );
+    _expectLiteral(map['kind'], 'handoff', 'delta.handoff.kind');
+    final String createdAt = _expectNonEmptyString(
+      map['createdAt'],
+      'delta.handoff.createdAt',
+    );
+    if (DateTime.tryParse(createdAt) == null) {
+      throw FormatException(
+        'delta.handoff.createdAt must be an ISO-8601 timestamp: $createdAt',
+      );
+    }
+    return DeltaHandoffEvent(
+      messageId: _expectNonEmptyString(
+        map['messageId'],
+        'delta.handoff.messageId',
+      ),
+      handoff: HandoffSuggestion.fromJsonObject(
+        map['handoff'],
+        'delta.handoff.handoff',
+      ),
+      createdAt: createdAt,
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() {
+    return <String, Object?>{
+      'kind': 'handoff',
+      'messageId': messageId,
+      'handoff': handoff.toJson(),
+      'createdAt': createdAt,
     };
   }
 }

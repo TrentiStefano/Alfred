@@ -29,6 +29,7 @@ class DesktopShell extends StatefulWidget {
     this.selectedSubagentId,
     this.onSelectMainAgent,
     this.onSelectSubagent,
+    this.onEditSubagent,
     this.delegatedSelected = false,
     this.onSelectDelegated,
   });
@@ -61,6 +62,9 @@ class DesktopShell extends StatefulWidget {
   final String? selectedSubagentId;
   final VoidCallback? onSelectMainAgent;
   final ValueChanged<AgentSummary>? onSelectSubagent;
+
+  /// Opens Edit Agent for one of [subagents].
+  final ValueChanged<AgentSummary>? onEditSubagent;
 
   /// Whether the open Thread is the selected Subagent's delegated Thread
   /// rather than its direct one.
@@ -155,52 +159,45 @@ class _DesktopShellState extends State<DesktopShell> {
                                 ],
                               ),
                             ),
-                          CallbackShortcuts(
-                            bindings: <ShortcutActivator, VoidCallback>{
-                              const SingleActivator(
-                                LogicalKeyboardKey.contextMenu,
-                              ): widget.onEditAgent,
-                              const SingleActivator(
-                                LogicalKeyboardKey.f10,
-                                shift: true,
-                              ): widget.onEditAgent,
-                            },
-                            child: GestureDetector(
-                              onSecondaryTapUp: (TapUpDetails details) =>
-                                  _showAgentMenu(details.globalPosition),
-                              child: _NavigationButton(
-                                label: widget.agent.name,
-                                icon: AgentAvatarImage(
-                                  avatar: widget.agent.avatar,
-                                  ink: widget.agent.ink,
-                                  size: 23,
-                                ),
-                                collapsed: _collapsed,
-                                selected:
-                                    !_settingsSelected &&
-                                    widget.selectedSubagentId == null,
-                                onPressed: _selectMainAgent,
-                              ),
-                            ),
-                          ),
-                          for (final AgentSummary subagent
-                              in widget.subagents) ...<Widget>[
-                            _NavigationButton(
-                              label: subagent.appearance.name,
+                          _editableAgent(
+                            onEdit: widget.onEditAgent,
+                            child: _NavigationButton(
+                              label: widget.agent.name,
                               icon: AgentAvatarImage(
-                                avatar: subagent.appearance.avatar,
-                                ink: subagent.appearance.ink,
+                                avatar: widget.agent.avatar,
+                                ink: widget.agent.ink,
                                 size: 23,
                               ),
                               collapsed: _collapsed,
                               selected:
                                   !_settingsSelected &&
-                                  widget.selectedSubagentId == subagent.id &&
-                                  !widget.delegatedSelected,
-                              onPressed: () {
-                                _selectSettings(false);
-                                widget.onSelectSubagent?.call(subagent);
-                              },
+                                  widget.selectedSubagentId == null,
+                              onPressed: _selectMainAgent,
+                            ),
+                          ),
+                          for (final AgentSummary subagent
+                              in widget.subagents) ...<Widget>[
+                            _editableAgent(
+                              onEdit: widget.onEditSubagent == null
+                                  ? null
+                                  : () => widget.onEditSubagent!(subagent),
+                              child: _NavigationButton(
+                                label: subagent.appearance.name,
+                                icon: AgentAvatarImage(
+                                  avatar: subagent.appearance.avatar,
+                                  ink: subagent.appearance.ink,
+                                  size: 23,
+                                ),
+                                collapsed: _collapsed,
+                                selected:
+                                    !_settingsSelected &&
+                                    widget.selectedSubagentId == subagent.id &&
+                                    !widget.delegatedSelected,
+                                onPressed: () {
+                                  _selectSettings(false);
+                                  widget.onSelectSubagent?.call(subagent);
+                                },
+                              ),
                             ),
                             if (subagent.delegatedThreadId != null)
                               Padding(
@@ -335,7 +332,7 @@ class _DesktopShellState extends State<DesktopShell> {
                   PhosphorIconsLight.pencilSimple,
                   () {
                     if (ModalRoute.isCurrentOf(context) == true) {
-                      widget.onEditAgent();
+                      _editOpenAgent();
                     }
                   },
                 ),
@@ -385,7 +382,39 @@ class _DesktopShellState extends State<DesktopShell> {
     setState(() => _settingsSelected = selected);
   }
 
-  Future<void> _showAgentMenu(Offset position) async {
+  /// Edits the Agent whose Thread is open.
+  void _editOpenAgent() {
+    final AgentSummary? open = widget.subagents
+        .where((AgentSummary agent) => agent.id == widget.selectedSubagentId)
+        .firstOrNull;
+    if (open == null) {
+      widget.onEditAgent();
+    } else {
+      widget.onEditSubagent?.call(open);
+    }
+  }
+
+  /// An Agent's row, whose context menu (right-click, the Menu key or
+  /// Shift+F10) offers Edit Agent when [onEdit] is set.
+  Widget _editableAgent({
+    required VoidCallback? onEdit,
+    required Widget child,
+  }) {
+    if (onEdit == null) return child;
+    return CallbackShortcuts(
+      bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.contextMenu): onEdit,
+        const SingleActivator(LogicalKeyboardKey.f10, shift: true): onEdit,
+      },
+      child: GestureDetector(
+        onSecondaryTapUp: (TapUpDetails details) =>
+            _showAgentMenu(details.globalPosition, onEdit),
+        child: child,
+      ),
+    );
+  }
+
+  Future<void> _showAgentMenu(Offset position, VoidCallback onEdit) async {
     final bool? edit = await showMenu<bool>(
       context: context,
       position: RelativeRect.fromSize(
@@ -405,7 +434,7 @@ class _DesktopShellState extends State<DesktopShell> {
         ),
       ],
     );
-    if (edit == true && mounted) widget.onEditAgent();
+    if (edit == true && mounted) onEdit();
   }
 }
 

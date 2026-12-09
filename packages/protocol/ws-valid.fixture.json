@@ -521,6 +521,61 @@
           "expiresAt": "2026-12-13T12:00:00.000Z"
         }
       }
+    },
+    "snapshotWithHandoff": {
+      "type": "snapshot",
+      "protocolVersion": 1,
+      "seq": 9,
+      "thread": {
+        "id": "main",
+        "agentName": "Alfred",
+        "agentId": "main",
+        "kind": "main",
+        "status": "idle",
+        "messages": [
+          {
+            "id": "entry-1",
+            "role": "owner",
+            "text": "Can you help me plan the weekly shop?",
+            "status": "complete",
+            "requestId": "req-010",
+            "createdAt": "2026-04-16T09:30:00.000Z"
+          },
+          {
+            "id": "entry-7",
+            "role": "agent",
+            "text": "",
+            "status": "complete",
+            "handoff": {
+              "agentId": "shopping",
+              "brief": "Plan the weekly shop: tea, oats and apples."
+            },
+            "createdAt": "2026-04-16T09:30:04.000Z"
+          },
+          {
+            "id": "entry-8",
+            "role": "agent",
+            "text": "Shopping can take this from here.",
+            "status": "complete",
+            "createdAt": "2026-04-16T09:30:05.000Z"
+          }
+        ]
+      }
+    },
+    "deltaHandoff": {
+      "type": "delta",
+      "protocolVersion": 1,
+      "threadId": "main",
+      "seq": 9,
+      "event": {
+        "kind": "handoff",
+        "messageId": "entry-7",
+        "handoff": {
+          "agentId": "shopping",
+          "brief": "Plan the weekly shop: tea, oats and apples."
+        },
+        "createdAt": "2026-04-16T09:30:04.000Z"
+      }
     }
   }
 }

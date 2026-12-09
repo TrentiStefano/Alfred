@@ -459,6 +459,69 @@
       }
     },
     {
+      "name": "delta_handoff_empty_brief",
+      "payload": {
+        "type": "delta",
+        "protocolVersion": 1,
+        "threadId": "main",
+        "seq": 9,
+        "event": {
+          "kind": "handoff",
+          "messageId": "entry-7",
+          "handoff": {
+            "agentId": "shopping",
+            "brief": ""
+          },
+          "createdAt": "2026-04-16T09:30:04.000Z"
+        }
+      }
+    },
+    {
+      "name": "delta_handoff_invalid_agent_id",
+      "payload": {
+        "type": "delta",
+        "protocolVersion": 1,
+        "threadId": "main",
+        "seq": 9,
+        "event": {
+          "kind": "handoff",
+          "messageId": "entry-7",
+          "handoff": {
+            "agentId": "Shopping List",
+            "brief": "Plan the weekly shop."
+          },
+          "createdAt": "2026-04-16T09:30:04.000Z"
+        }
+      }
+    },
+    {
+      "name": "snapshot_handoff_extra_key",
+      "payload": {
+        "type": "snapshot",
+        "protocolVersion": 1,
+        "seq": 0,
+        "thread": {
+          "id": "main",
+          "agentName": "Alfred",
+          "status": "idle",
+          "messages": [
+            {
+              "id": "entry-7",
+              "role": "agent",
+              "text": "",
+              "status": "complete",
+              "handoff": {
+                "agentId": "shopping",
+                "brief": "Plan the weekly shop.",
+                "sent": true
+              },
+              "createdAt": "2026-04-16T09:30:04.000Z"
+            }
+          ]
+        }
+      }
+    },
+    {
       "name": "snapshot_empty_delegated_from",
       "payload": {
         "type": "snapshot",

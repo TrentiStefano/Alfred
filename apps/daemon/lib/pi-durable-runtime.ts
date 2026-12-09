@@ -69,6 +69,7 @@ import {
   type Delegation,
   type DelegationOutcome,
 } from "./delegation.ts";
+import { createHandoffTool } from "./handoff-tool.ts";
 
 const ENTRY_SCAN_PAGE_SIZE = 256;
 const WATCH_WINDOW_MIN = 200;
@@ -107,7 +108,7 @@ export interface PiDurableAgentRuntimeOptions {
    * The Agent this runtime serves, with its definition and Thread. Without it, the runtime serves a
    * Main Agent loaded from `agentDefinitionPath`/`agentsDir` in the `threadId` Thread.
    */
-  agent?: Pick<ProfileAgent, "id" | "threadId" | "definition"> & {
+  agent?: Pick<ProfileAgent, "id" | "threadId" | "definition" | "subagents"> & {
     /** A Main Agent's way to its Profile's Subagents; with it, the Agent gets the `delegate` Tool. */
     delegation?: Delegation;
   };
@@ -182,6 +183,15 @@ function mapEntriesToMessages(
         text: projected.text,
         status: "complete",
         ...(projected.requestId !== undefined ? { requestId: projected.requestId } : {}),
+        createdAt: projected.createdAt,
+      });
+    } else if (projected.kind === "handoff") {
+      messages.push({
+        id: projected.messageId,
+        role: "agent",
+        text: "",
+        status: "complete",
+        handoff: projected.handoff,
         createdAt: projected.createdAt,
       });
     } else if (projected.kind === "agent") {
@@ -364,6 +374,11 @@ export async function createPiDurableAgentRuntime(
   if (searxng !== undefined) {
     registry.install(searxng.extension);
   }
+  // Only a Main Agent suggests a Handoff, to any of its Profile's Subagents.
+  const handoffTargets = agentId === MAIN_AGENT_ID ? (options.agent?.subagents ?? []) : [];
+  if (handoffTargets.length > 0) {
+    registry.install(createHandoffTool(handoffTargets));
+  }
   if (options.approvals !== undefined) {
     const { store, notes, profileId } = options.approvals;
     if (notes !== undefined) registry.install(createSaveNoteTool(notes, profileId, agentId));
@@ -523,6 +538,16 @@ export async function createPiDurableAgentRuntime(
             kind: "turn_finish",
             messageId: projected.messageId,
             status: "complete",
+          });
+          continue;
+        }
+
+        if (projected.kind === "handoff") {
+          emitDelta({
+            kind: "handoff",
+            messageId: projected.messageId,
+            handoff: projected.handoff,
+            createdAt: projected.createdAt,
           });
           continue;
         }

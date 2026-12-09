@@ -262,30 +262,39 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
         .get(profileId, agentId);
       return row === undefined ? null : AgentAppearanceSchema.parse(row);
     },
-    mainAgentAppearance(profileId: string): AgentAppearance | null {
-      return this.agentAppearance(profileId, MAIN_AGENT_ID);
-    },
     /** The name an Agent goes by for the Profile: the one it saved, or the definition's. */
     agentName(profileId: string, origin: AgentOrigin): string {
       return this.agentAppearance(profileId, origin.agentId)?.name ?? origin.agentName;
     },
-    saveMainAgentAppearance(profileId: string, appearance: AgentAppearance): boolean {
+    /**
+     * Saves how one of the Profile's Agents looks. False when another Agent of the Profile already
+     * goes by the name: a saved one, or one of `otherNames` (the names other Agents go by without
+     * a saved appearance).
+     */
+    saveAgentAppearance(
+      profileId: string,
+      agentId: string,
+      appearance: AgentAppearance,
+      otherNames: readonly string[] = [],
+    ): boolean {
       const { name, avatarId, ink } = appearance;
-      const nameKey = name.normalize("NFC").toLowerCase();
+      const nameKey = agentNameKey(name);
+      if (otherNames.some((other) => agentNameKey(other) === nameKey)) return false;
       return (
         db
           .prepare(
             `INSERT INTO agent_appearances (profile_id, agent_id, name, name_key, avatar_id, ink)
-             SELECT ?, 'main', ?, ?, ?, ?
+             SELECT ?, ?, ?, ?, ?, ?
              WHERE NOT EXISTS (
                SELECT 1 FROM agent_appearances
-               WHERE profile_id = ? AND name_key = ? AND agent_id <> 'main'
+               WHERE profile_id = ? AND name_key = ? AND agent_id <> ?
              )
              ON CONFLICT (profile_id, agent_id) DO UPDATE SET
                name = excluded.name, name_key = excluded.name_key,
                avatar_id = excluded.avatar_id, ink = excluded.ink`,
           )
-          .run(profileId, name, nameKey, avatarId, ink, profileId, nameKey).changes === 1
+          .run(profileId, agentId, name, nameKey, avatarId, ink, profileId, nameKey, agentId)
+          .changes === 1
       );
     },
     signOut(token: string): void {
@@ -1085,6 +1094,11 @@ function insertShoppingListItems(db: DatabaseSync, listId: string, items: string
     "INSERT INTO shopping_list_entries VALUES (?, ?, ?, 0, COALESCE((SELECT MAX(position) + 1 FROM shopping_list_entries WHERE list_id = ?), 0))",
   );
   for (const text of items) insert.run(randomUUID(), listId, text, listId);
+}
+
+/** Agent names compare case-insensitively, as one Unicode form. */
+function agentNameKey(name: string): string {
+  return name.normalize("NFC").toLowerCase();
 }
 
 export type ProfileStore = ReturnType<typeof openProfiles>;

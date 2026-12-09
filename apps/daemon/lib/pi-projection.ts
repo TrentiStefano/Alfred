@@ -4,13 +4,15 @@
 import type { AssistantMessage, UserMessage } from "@earendil-works/pi-ai";
 import {
   AssistantEntry,
+  ToolResultEntry,
   UserEntry,
   type EntryRecord,
   type InboxState,
   type LiveState,
   type RunFailure,
 } from "@earendil-works/pi-durable";
-import type { QueuedMessage } from "@alfred/protocol";
+import type { HandoffSuggestion, QueuedMessage } from "@alfred/protocol";
+import { HANDOFF_TOOL_NAME, handoffOf } from "./handoff-tool.ts";
 import { sanitizeErrorMessage } from "./sanitize-error.ts";
 
 /** Entry kind Alfred uses when it admits an Owner message into a Pi Durable conversation. */
@@ -37,6 +39,14 @@ export type ProjectedEntry =
       messageId: string;
       status: TerminalStatus;
       text: string;
+      createdAt: string;
+    }
+  | {
+      /** A Handoff the Main Agent suggested: a card in the Thread, not a turn. */
+      kind: "handoff";
+      entryId: number;
+      messageId: string;
+      handoff: HandoffSuggestion;
       createdAt: string;
     }
   | {
@@ -116,6 +126,23 @@ export function projectEntry(entry: EntryRecord): ProjectedEntry | undefined {
       ...(requestId !== undefined ? { requestId } : {}),
       createdAt: new Date(ownerMsg.timestamp).toISOString(),
     };
+  }
+
+  if (ToolResultEntry.is(entry)) {
+    const result = entry.model?.[0];
+    if (result?.role !== "toolResult" || result.toolName !== HANDOFF_TOOL_NAME || result.isError) {
+      return undefined;
+    }
+    const handoff = handoffOf(result.details);
+    return handoff === undefined
+      ? undefined
+      : {
+          kind: "handoff",
+          entryId: entry.id,
+          messageId: entryMessageId(entry),
+          handoff,
+          createdAt: new Date(result.timestamp).toISOString(),
+        };
   }
 
   if (!AssistantEntry.is(entry)) {

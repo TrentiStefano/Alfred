@@ -254,12 +254,22 @@ class AgentSummary {
   /// the Main Agent Thread delegated to it.
   final String? delegatedThreadId;
   final AgentAppearance appearance;
+
+  /// This Agent as it looks once the Profile saved [appearance] for it.
+  AgentSummary withAppearance(AgentAppearance appearance) => AgentSummary(
+    id: id,
+    subagent: subagent,
+    description: description,
+    threadId: threadId,
+    appearance: appearance,
+  );
 }
 
 class ProfileClient {
   ProfileClient(this.baseUri, this.httpClient);
 
-  static const String _appearancePath = '/auth/agents/main/appearance';
+  static String _appearancePath(String agentId) =>
+      '/auth/agents/$agentId/appearance';
 
   final Uri baseUri;
   final http.Client httpClient;
@@ -479,18 +489,24 @@ class ProfileClient {
   }
 
   Future<AgentAppearance?> loadAgentAppearance(String token) async {
-    final Object? result = await _request(_appearancePath, token: token);
+    final Object? result = await _request(
+      _appearancePath('main'),
+      token: token,
+    );
     return result == null ? null : AgentAppearance.fromJson(result);
   }
 
+  /// Saves how one of the Profile's Agents looks: its Main Agent unless
+  /// [agentId] names a Subagent.
   Future<AgentAppearance> saveAgentAppearance(
     String token,
-    AgentAppearance appearance,
-  ) async {
+    AgentAppearance appearance, {
+    String agentId = 'main',
+  }) async {
     try {
       return AgentAppearance.fromJson(
         await _request(
-          _appearancePath,
+          _appearancePath(agentId),
           token: token,
           body: appearance.toJson(),
         ),

@@ -11,6 +11,7 @@ import 'approvals_screen.dart';
 import 'desktop_menu_bar.dart';
 import 'desktop_shell.dart';
 import 'dictation_settings.dart';
+import 'handoff_card.dart';
 import 'health_screen.dart';
 import 'host_update_settings.dart';
 import 'notifications.dart';
@@ -516,6 +517,29 @@ class _ThreadScreenState extends State<ThreadScreen>
     _client.openThread(threadId);
   }
 
+  /// A Handoff card for [handoff], in its Subagent's look as last listed.
+  Widget _buildHandoff(HandoffSuggestion handoff) {
+    final AgentSummary? subagent = _agents
+        .where((AgentSummary agent) => agent.subagent)
+        .where((AgentSummary agent) => agent.id == handoff.agentId)
+        .firstOrNull;
+    return HandoffCard(
+      subagent: subagent?.appearance ?? AgentAppearance(name: handoff.agentId),
+      brief: handoff.brief,
+      onOpen: subagent == null ? null : () => _handOff(subagent, handoff),
+    );
+  }
+
+  /// Opens [subagent]'s direct Thread with the Handoff's brief as the draft.
+  /// The Profile edits and sends it, or not.
+  void _handOff(AgentSummary subagent, HandoffSuggestion handoff) {
+    _openAgent(subagent);
+    _composerController.value = TextEditingValue(
+      text: handoff.brief,
+      selection: TextSelection.collapsed(offset: handoff.brief.length),
+    );
+  }
+
   Future<AgentAppearance> _saveAgentAppearance(
     AgentAppearance appearance,
   ) async {
@@ -540,6 +564,36 @@ class _ThreadScreenState extends State<ThreadScreen>
     if (saved != null && mounted) {
       setState(() => _savedAppearance = saved);
     }
+  }
+
+  Future<void> _editSubagent(AgentSummary subagent) async {
+    final ProfileClient? profiles = _profiles;
+    final String? token = widget.sessionToken;
+    final AgentAppearance? saved = await showDialog<AgentAppearance>(
+      context: context,
+      builder: (BuildContext context) => AgentEditor(
+        appearance: subagent.appearance,
+        onSave: profiles == null || token == null
+            ? null
+            : (AgentAppearance appearance) => profiles.saveAgentAppearance(
+                token,
+                appearance,
+                agentId: subagent.id,
+              ),
+      ),
+    );
+    if (saved == null || !mounted) return;
+    // A list still loading would bring back the old look; this one is newer.
+    ++_agentsRequest;
+    setState(() {
+      _agents = <AgentSummary>[
+        for (final AgentSummary agent in _agents)
+          agent.id == subagent.id ? agent.withAppearance(saved) : agent,
+      ];
+      if (_subagent?.id == subagent.id) {
+        _subagent = _subagent!.withAppearance(saved);
+      }
+    });
   }
 
   void _toggleDetails() => setState(() => _showDetails = !_showDetails);
@@ -759,6 +813,7 @@ class _ThreadScreenState extends State<ThreadScreen>
           delegatedSelected: _delegated,
           onSelectDelegated: (AgentSummary subagent) =>
               _openAgent(subagent, delegated: true),
+          onEditSubagent: _editSubagent,
           showNavigation: wide,
           menuPlatform: menuPlatform,
           detailsVisible: _showDetails,
@@ -836,6 +891,8 @@ class _ThreadScreenState extends State<ThreadScreen>
           );
         }
         final ThreadMessage message = messages[index];
+        final HandoffSuggestion? handoff = message.handoff;
+        if (handoff != null) return _buildHandoff(handoff);
         return _MessageBubble(message: message, agentName: agentName);
       },
     );

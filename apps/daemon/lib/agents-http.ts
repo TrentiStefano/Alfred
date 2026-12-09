@@ -1,12 +1,21 @@
 import type { IncomingMessage } from "node:http";
-import type { AgentAppearance, AgentList } from "@alfred/protocol";
-import { bearerToken } from "./profile-http.ts";
+import { AgentAppearanceSchema, type AgentAppearance, type AgentList } from "@alfred/protocol";
+import { bearerToken, readJson } from "./profile-http.ts";
 import type { AgentListing, ProfileAccess } from "./profiles.ts";
 
 type Reply = (status: number, payload: unknown) => void;
 
 const SUBAGENT_AVATARS = ["pair-left", "pair-right"] as const;
 const SUBAGENT_INKS = ["blue", "green", "plum", "rust", "ochre"] as const;
+
+/** `/auth/agents/<id>/appearance`, or the Owner's `/auth/profiles/<username>/agents/<id>/appearance`. */
+const APPEARANCE_ROUTE =
+  /^\/auth\/(?:profiles\/([a-zA-Z0-9._-]{1,64})\/)?agents\/([a-z0-9][a-z0-9-]{0,63})\/appearance$/;
+
+/** Whether `path` is one of the routes {@link agentsHttp} serves. */
+export function isAgentsPath(path: string): boolean {
+  return path === "/auth/agents" || APPEARANCE_ROUTE.test(path);
+}
 
 /**
  * How an Agent looks before the Profile changes it. The Main Agent is solo and black; Subagents take
@@ -21,10 +30,20 @@ export function defaultAppearance(agent: AgentListing, subagentIndex: number): A
   };
 }
 
-/** `GET /auth/agents`: the signed-in Profile's Agents, each as it looks to the Profile. */
+/**
+ * `GET /auth/agents`: the signed-in Profile's Agents, each as it looks to the Profile.
+ * `GET|POST …/agents/<id>/appearance`: the appearance a Profile saved for one of its own Agents.
+ * Only the Owner reaches another Profile's Agents, through `/auth/profiles/<username>/…`.
+ */
 export function agentsHttp(profiles: Pick<ProfileAccess, "store" | "agentsOf">) {
-  return (req: IncomingMessage, reply: Reply): void => {
-    const identity = profiles.store.identity(bearerToken(req));
+  const { store } = profiles;
+  return async (req: IncomingMessage, path: string, reply: Reply): Promise<void> => {
+    const appearanceRoute = APPEARANCE_ROUTE.exec(path);
+    if (appearanceRoute !== null) {
+      await appearance(req, appearanceRoute[1], appearanceRoute[2] ?? "", reply);
+      return;
+    }
+    const identity = store.identity(bearerToken(req));
     if (identity === undefined) {
       reply(401, { error: "unauthorized" });
       return;
@@ -44,10 +63,55 @@ export function agentsHttp(profiles: Pick<ProfileAccess, "store" | "agentsOf">) 
           ? {}
           : { delegatedThreadId: agent.delegatedThreadId }),
         appearance:
-          profiles.store.agentAppearance(identity.id, agent.id) ??
+          store.agentAppearance(identity.id, agent.id) ??
           defaultAppearance(agent, Math.max(index - 1, 0)),
       })),
     };
     reply(200, list);
   };
+
+  async function appearance(
+    req: IncomingMessage,
+    username: string | undefined,
+    agentId: string,
+    reply: Reply,
+  ): Promise<void> {
+    const method = req.method;
+    if (method !== "GET" && method !== "POST") {
+      reply(404, { error: "not_found" });
+      return;
+    }
+    const body = method === "POST" ? await readJson(req) : undefined;
+    const target = store.appearanceProfile(bearerToken(req), username);
+    if (target === "unauthorized") {
+      reply(401, { error: "unauthorized" });
+      return;
+    }
+    const agents = target === "not_found" ? [] : profiles.agentsOf(target.id);
+    if (target === "not_found" || !agents.some((agent) => agent.id === agentId)) {
+      // Another Profile's Agents do not exist for this one.
+      reply(404, { error: "not_found" });
+      return;
+    }
+    if (method === "GET") {
+      reply(200, store.agentAppearance(target.id, agentId));
+      return;
+    }
+    const parsed = AgentAppearanceSchema.safeParse(body);
+    if (!parsed.success) {
+      reply(400, { error: "invalid_agent_appearance" });
+      return;
+    }
+    // Agents without a saved appearance go by their definition's name.
+    const defaultNames = agents
+      .filter(
+        (agent) => agent.id !== agentId && store.agentAppearance(target.id, agent.id) === null,
+      )
+      .map((agent) => agent.name);
+    if (!store.saveAgentAppearance(target.id, agentId, parsed.data, defaultNames)) {
+      reply(409, { error: "duplicate_agent_name" });
+      return;
+    }
+    reply(200, parsed.data);
+  }
 }
