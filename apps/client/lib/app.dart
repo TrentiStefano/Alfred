@@ -1,10 +1,12 @@
 import 'package:http/http.dart' as http;
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'agent_appearance.dart';
 import 'alfred_theme.dart';
 import 'profile_client.dart';
 import 'profile_screen.dart';
+import 'desktop_updates_platform.dart';
 import 'push_bridge.dart';
 import 'thread_screen.dart';
 import 'ws_client.dart';
@@ -71,35 +73,59 @@ class _AlfredAppState extends State<AlfredApp> {
       VoidCallback? profile,
       VoidCallback? expired, [
       Listenable? permissionsRequests,
-    ]) => ThreadScreen(
-      key: ObjectKey(session),
-      daemonBaseUri: widget.daemonBaseUri,
-      httpClient: widget.httpClient,
-      webSocketChannelFactory: widget.webSocketChannelFactory,
-      requestIdGenerator: widget.requestIdGenerator,
-      reconnectDelay: widget.reconnectDelay,
-      maxReconnectAttempts: widget.maxReconnectAttempts,
-      saveAgentAppearance: widget.saveAgentAppearance,
-      toggleTheme: () => setState(() {
-        _themeMode = _themeMode == ThemeMode.light
-            ? ThemeMode.dark
-            : ThemeMode.light;
-      }),
-      sessionToken: session?.token,
-      dictationStorage: switch ((widget.profileStorage, session)) {
-        (final ProfileSessionStorage storage, final ProfileSession signedIn) => (
-          storage: storage,
-          key:
-              'alfred-dictation-${widget.daemonBaseUri.origin}-${signedIn.profile.username}',
+    ]) => Stack(
+      children: <Widget>[
+        Positioned.fill(
+          child: ThreadScreen(
+            key: ObjectKey(session),
+            daemonBaseUri: widget.daemonBaseUri,
+            httpClient: widget.httpClient,
+            webSocketChannelFactory: widget.webSocketChannelFactory,
+            requestIdGenerator: widget.requestIdGenerator,
+            reconnectDelay: widget.reconnectDelay,
+            maxReconnectAttempts: widget.maxReconnectAttempts,
+            saveAgentAppearance: widget.saveAgentAppearance,
+            toggleTheme: () => setState(() {
+              _themeMode = _themeMode == ThemeMode.light
+                  ? ThemeMode.dark
+                  : ThemeMode.light;
+            }),
+            sessionToken: session?.token,
+            dictationStorage: switch ((widget.profileStorage, session)) {
+              (
+                final ProfileSessionStorage storage,
+                final ProfileSession signedIn,
+              ) =>
+                (
+                  storage: storage,
+                  key:
+                      'alfred-dictation-${widget.daemonBaseUri.origin}-${signedIn.profile.username}',
+                ),
+              _ => null,
+            },
+            owner: session?.profile.owner ?? false,
+            onProfile: profile,
+            onSessionExpired: expired,
+            initialApprovalId: _approvalLinkFor(session),
+            pushBridge: widget.pushBridge,
+            permissionsRequests: permissionsRequests,
+            desktopUpdateSettings:
+                !kIsWeb &&
+                    (defaultTargetPlatform == TargetPlatform.windows ||
+                        defaultTargetPlatform == TargetPlatform.macOS ||
+                        defaultTargetPlatform == TargetPlatform.linux)
+                ? createDesktopUpdatesSettings(client: widget.httpClient)
+                : null,
+          ),
         ),
-        _ => null,
-      },
-      owner: session?.profile.owner ?? false,
-      onProfile: profile,
-      onSessionExpired: expired,
-      initialApprovalId: _approvalLinkFor(session),
-      pushBridge: widget.pushBridge,
-      permissionsRequests: permissionsRequests,
+        if (!kIsWeb &&
+            (defaultTargetPlatform == TargetPlatform.windows ||
+                defaultTargetPlatform == TargetPlatform.macOS ||
+                defaultTargetPlatform == TargetPlatform.linux))
+          Offstage(
+            child: createDesktopUpdateMonitor(client: widget.httpClient),
+          ),
+      ],
     );
     return MaterialApp(
       title: 'Alfred',

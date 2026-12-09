@@ -23,6 +23,7 @@ import { ApprovalRefusal } from "./approvals.ts";
 import type { ProfileAccess } from "./profiles.ts";
 import type { createVoiceEndpoint } from "./voice.ts";
 import { rawDataToUtf8 } from "./ws-data.ts";
+import type { WorkAdmission } from "./work-admission.ts";
 
 interface ConnectionState {
   socket: WebSocket;
@@ -56,6 +57,7 @@ export function attachWebSocketServer(
   runtime: AgentRuntime,
   profiles?: ProfileAccess,
   voice?: ReturnType<typeof createVoiceEndpoint>,
+  admission?: WorkAdmission,
 ): { close(): Promise<void> } {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
   const connections = new Set<ConnectionState>();
@@ -254,6 +256,20 @@ export function attachWebSocketServer(
       return;
     }
 
+    const leaveWork = admission?.enter();
+    if (admission !== undefined && leaveWork === undefined) {
+      sendMessage(
+        conn.socket,
+        createErrorMessage({
+          code: "invalid_state",
+          message: "Alfred is preparing a host update. Try again shortly.",
+          threadId: message.threadId,
+          requestId: message.requestId,
+        }),
+      );
+      return;
+    }
+
     conn.submittingCount += 1;
     try {
       const result = await conn.runtime.submit({
@@ -295,6 +311,7 @@ export function attachWebSocketServer(
         }),
       );
     } finally {
+      leaveWork?.();
       conn.submittingCount -= 1;
       flushPendingSubmitDeltas(conn);
     }

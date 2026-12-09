@@ -6,14 +6,16 @@ export interface HealthResponse {
   ok: boolean;
   service: string;
   protocolVersion: number;
+  releaseVersion?: string;
 }
 
 /** Build the canonical daemon `/health` payload. */
-export function createHealthResponse(ok = true): HealthResponse {
+export function createHealthResponse(ok = true, releaseVersion?: string): HealthResponse {
   return {
     ok,
     service: DAEMON_SERVICE_NAME,
     protocolVersion: PROTOCOL_VERSION,
+    ...(releaseVersion === undefined ? {} : { releaseVersion }),
   };
 }
 
@@ -35,5 +37,6 @@ export function parseHealthResponse(input: unknown): HealthResponse {
     ok: record.ok,
     service: record.service,
     protocolVersion: record.protocolVersion,
+    ...(typeof record.releaseVersion === "string" ? { releaseVersion: record.releaseVersion } : {}),
   };
 }

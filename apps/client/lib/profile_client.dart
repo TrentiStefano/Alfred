@@ -59,6 +59,37 @@ class ProfileSession {
   final AlfredProfile profile;
 }
 
+class HostUpdateSettings {
+  const HostUpdateSettings({
+    required this.enabled,
+    required this.installedVersion,
+    required this.availableVersion,
+    required this.releaseNotes,
+    required this.checkedAt,
+    required this.checkError,
+    required this.showNotice,
+  });
+
+  factory HostUpdateSettings.fromJson(Map<String, Object?> data) =>
+      HostUpdateSettings(
+        enabled: data['enabled'] as bool? ?? false,
+        installedVersion: data['installedVersion'] as String?,
+        availableVersion: data['availableVersion'] as String?,
+        releaseNotes: data['releaseNotes'] as String?,
+        checkedAt: data['checkedAt'] as String?,
+        checkError: data['checkError'] as String?,
+        showNotice: data['showNotice'] as bool? ?? false,
+      );
+
+  final bool enabled;
+  final String? installedVersion;
+  final String? availableVersion;
+  final String? releaseNotes;
+  final String? checkedAt;
+  final String? checkError;
+  final bool showNotice;
+}
+
 class ProfileRequestFailure implements Exception {
   const ProfileRequestFailure(this.status, [this.code]);
   final int status;
@@ -242,6 +273,44 @@ class ProfileClient {
     )) as Map<String, Object?>;
   }
 
+  Future<HostUpdateSettings> loadHostUpdateSettings(String token) async =>
+      HostUpdateSettings.fromJson(
+        await _request('/auth/host-updates', token: token)
+            as Map<String, Object?>,
+      );
+
+  Future<HostUpdateSettings> setHostUpdateChecks(
+    String token, {
+    required bool enabled,
+  }) async => HostUpdateSettings.fromJson(
+    await _request(
+      '/auth/host-updates',
+      token: token,
+      method: 'PUT',
+      body: <String, Object?>{'enabled': enabled},
+    ) as Map<String, Object?>,
+  );
+
+  Future<HostUpdateSettings> checkHostUpdates(String token) async =>
+      HostUpdateSettings.fromJson(
+        await _request(
+          '/auth/host-updates/check',
+          token: token,
+          body: <String, Object?>{},
+        ) as Map<String, Object?>,
+      );
+
+  Future<HostUpdateSettings> dismissHostUpdate(
+    String token,
+    String version,
+  ) async => HostUpdateSettings.fromJson(
+    await _request(
+      '/auth/host-updates/dismiss',
+      token: token,
+      body: <String, Object?>{'version': version},
+    ) as Map<String, Object?>,
+  );
+
   Future<Map<String, Object?>> shoppingList(String token) async =>
       (await _request('/auth/shopping-list', token: token))
           as Map<String, Object?>;
@@ -397,6 +466,7 @@ class ProfileClient {
     String path, {
     String? token,
     Map<String, Object?>? body,
+    String? method,
   }) async {
     final Uri uri = baseUri.resolve(path);
     final Map<String, String> headers = <String, String>{
@@ -404,7 +474,7 @@ class ProfileClient {
       if (body != null) 'content-type': 'application/json',
     };
     final http.Request request =
-        http.Request(body == null ? 'GET' : 'POST', uri)
+        http.Request(method ?? (body == null ? 'GET' : 'POST'), uri)
           ..followRedirects = false
           ..headers.addAll(headers);
     if (body != null) request.body = jsonEncode(body);

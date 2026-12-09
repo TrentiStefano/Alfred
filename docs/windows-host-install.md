@@ -14,6 +14,17 @@ $state = Join-Path $env:LOCALAPPDATA 'AlfredState'
 
 Pass the absolute path to your existing `.env` as the last argument if needed. Use absolute paths in host configuration. The scheduled task starts under your Windows account now and at future sign-ins, independently of the Desktop app. Keep your existing tailnet HTTPS route pointed at the daemon's loopback port.
 
+On a fresh state directory, run Owner setup once with the same state path before signing in. Use a password of at least 12 characters.
+
+```powershell
+$env:ALFRED_DATA_DIR = $state
+$owner = Get-Credential -Message "Create the Alfred Owner"
+@{ username = $owner.UserName; password = $owner.GetNetworkCredential().Password } |
+    ConvertTo-Json -Compress | .\host\alfred-daemon.cmd setup-owner
+```
+
+If you need to start an existing deployment manually, run `.\host\node\node.exe .\host\management\host-windows.ts start $deployment`.
+
 ## Upgrade on the host
 
 Open **Settings** as the Owner to see host releases and manage the separate automatic check preference. Download the Windows host installer, `release-manifest.json`, and `release-manifest.sig` for the same release from GitHub.
