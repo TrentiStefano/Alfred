@@ -33,7 +33,11 @@ export interface DelegateTarget {
 /** One delegated question, as the Main Agent's `delegate` call asks it. */
 export interface DelegateRequest {
   agentId: string;
-  question: string;
+  /**
+   * The question. Absent when rejoining a question asked before a restart, which its request id
+   * finds; the call parked only once the question was admitted.
+   */
+  question?: string;
   /** Deterministic per call (`delegate:<taskId>:<callId>`): a rerun finds the same submission. */
   requestId: string;
   /** The Main Agent Thread asking; its delegated Thread with the Subagent is linked to it. */
@@ -53,6 +57,22 @@ export interface Delegation {
    * arrives later as `DelegationSettled` on `request.taskId`. Rejects when the Subagent is unreachable.
    */
   ask(request: DelegateRequest): Promise<void>;
+  /**
+   * Stop the question `requestId` asked, queued or being answered, and cancel the Approvals its
+   * answer was waiting for. Asking again afterwards finds it settled.
+   */
+  cancel(request: Pick<DelegateRequest, "agentId" | "requestId" | "fromThreadId">): Promise<void>;
+}
+
+/** The request id of a `delegate` call: the same on every rerun of the call. */
+export function delegateRequestId(taskId: unknown, callId: string): string {
+  return `delegate:${String(taskId)}:${callId}`;
+}
+
+/** What a parked `delegate` call publishes for UIs, and how a restart finds it again. */
+export interface DelegateCallDetails {
+  agentId: string;
+  threadId: string;
 }
 
 /** One Tool result in a Subagent's answer. */
@@ -136,7 +156,8 @@ function text(value: string, isError = false): ToolExecutionResult {
 /**
  * The Main Agent's `delegate` Tool. A call hands the question to the Subagent's delegated Thread and
  * parks until the daemon signals `DelegationSettled`; once woken it returns that outcome. A rerun
- * after a crash asks again with the same request id, which finds the same submission.
+ * after a crash asks again with the same request id, which finds the same submission. A restart
+ * while it is parked runs no Tool code: the daemon rejoins the question from its details.
  */
 export function createDelegateTool(delegation: Delegation, fromThreadId: string) {
   const ids = delegation.subagents.map((agent) => agent.id) as [string, ...string[]];
@@ -158,15 +179,16 @@ export function createDelegateTool(delegation: Delegation, fromThreadId: string)
       if (settled?.kind === "value") return text(settled.value.text, settled.value.isError);
       const target = delegation.subagents.find((candidate) => candidate.id === agent);
       if (target === undefined) return text(`There is no Subagent "${agent}".`, true);
-      await api.details(
-        { agentId: target.id, threadId: delegatedThreadId(target.id, fromThreadId) },
-        context,
-      );
+      const details: DelegateCallDetails = {
+        agentId: target.id,
+        threadId: delegatedThreadId(target.id, fromThreadId),
+      };
+      await api.details({ ...details }, context);
       try {
         await delegation.ask({
           agentId: target.id,
           question,
-          requestId: `delegate:${String(api.taskId)}:${api.callId}`,
+          requestId: delegateRequestId(api.taskId, api.callId),
           fromThreadId,
           taskId: Number(api.taskId),
         });
@@ -175,6 +197,14 @@ export function createDelegateTool(delegation: Delegation, fromThreadId: string)
         return text(`${target.name} could not answer: ${reason}`, true);
       }
       return { kind: "sleep", signals: [DelegationSettled.key(ANSWER_KEY)] };
+    },
+    // Stopping the Main Agent's turn aborts the parked call: the Subagent stops answering too.
+    cancel: async ({ agent }, api) => {
+      await delegation.cancel({
+        agentId: agent,
+        requestId: delegateRequestId(api.taskId, api.callId),
+        fromThreadId,
+      });
     },
   } satisfies ToolRegistration<Schema<{ agent: string; question: string }>> & {
     risk: RiskLevel;

@@ -8,6 +8,7 @@ import {
   createHelloMessage,
   createRulesChangedMessage,
   createSnapshotMessage,
+  createStopMessage,
   createSubmitMessage,
   parseClientMessage,
   parseDaemonMessage,
@@ -21,6 +22,9 @@ describe("WebSocket wire protocol contract", () => {
       }),
     );
     expect(parseClientMessage(validFixture.client.helloMinimal)).toEqual(createHelloMessage());
+    expect(parseClientMessage(validFixture.client.stop)).toEqual(
+      createStopMessage({ threadId: "main" }),
+    );
     expect(parseClientMessage(validFixture.client.helloDirectThread)).toEqual({
       ...createHelloMessage(),
       threadId: "direct:shopping",
@@ -187,6 +191,9 @@ describe("WebSocket wire protocol contract", () => {
     );
     expect(parseDaemonMessage(validFixture.daemon.deltaApprovalRouted)).toEqual(
       validFixture.daemon.deltaApprovalRouted,
+    );
+    expect(parseDaemonMessage(validFixture.daemon.deltaApprovalCancelled)).toEqual(
+      validFixture.daemon.deltaApprovalCancelled,
     );
     expect(parseDaemonMessage(validFixture.daemon.errorApprovalMismatch)).toEqual(
       createErrorMessage({

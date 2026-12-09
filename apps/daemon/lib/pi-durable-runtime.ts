@@ -10,6 +10,7 @@ import {
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import {
   Harness,
+  LiveDoc,
   ToolResultEntry,
   createRegistry,
   defineDoc,
@@ -63,9 +64,12 @@ import { ApprovalAnswered, createApprovalGate, isApprovalRefusal } from "./appro
 import { createSaveNoteTool, type DemoNoteStore } from "./demo-note-tool.ts";
 import { GATED_TOOLS } from "./tool-catalog.ts";
 import {
+  DELEGATE_TOOL_NAME,
   DelegationSettled,
   createDelegateTool,
+  delegateRequestId,
   delegatedThreadId,
+  type DelegateCallDetails,
   type DelegatedAnswer,
   type DelegatedToolResult,
   type Delegation,
@@ -76,6 +80,15 @@ import { createHandoffTool } from "./handoff-tool.ts";
 const ENTRY_SCAN_PAGE_SIZE = 256;
 const WATCH_WINDOW_MIN = 200;
 const WATCH_WINDOW_MAX = 400;
+
+/** What a parked `delegate` call published, when it is one. */
+function parkedDelegation(details: unknown): DelegateCallDetails | undefined {
+  if (typeof details !== "object" || details === null) return undefined;
+  const { agentId, threadId } = details as Partial<Record<keyof DelegateCallDetails, unknown>>;
+  return typeof agentId === "string" && typeof threadId === "string"
+    ? { agentId, threadId }
+    : undefined;
+}
 
 /** A Subagent's delegated Threads: each Thread id with the conversation that holds it. */
 const DelegatedThreads = defineDoc<{ threads: Record<string, number> }>({
@@ -886,7 +899,56 @@ export async function createPiDurableAgentRuntime(
     return { status: "answered", answer, toolResults };
   }
 
+  /** The Approvals still pending for calls this Agent made in `threadId`, whose work was stopped. */
+  function cancelApprovals(threadId: string): void {
+    if (options.approvals === undefined) return;
+    options.approvals.store.cancelPending({
+      profileId: options.approvals.profileId,
+      agentId,
+      threadId,
+    });
+  }
+
   harness.resume();
+
+  // A restart runs no Tool code for a parked `delegate` call, so its wait for the Subagent's answer
+  // is rejoined here, from what the call published. The request id finds the question it asked.
+  if (delegation !== undefined) {
+    const live = await harness.snapshot(LiveDoc, conversation.id, BACKGROUND_CONTEXT);
+    for (const slot of live?.tools ?? []) {
+      const details = parkedDelegation(slot.details);
+      if (
+        slot.name !== DELEGATE_TOOL_NAME ||
+        slot.status !== "sleeping" ||
+        slot.taskId === undefined ||
+        details === undefined
+      ) {
+        continue;
+      }
+      const taskId = Number(slot.taskId);
+      const target = delegation.subagents.find((agent) => agent.id === details.agentId);
+      void delegation
+        .ask({
+          agentId: details.agentId,
+          requestId: delegateRequestId(slot.taskId, slot.callId),
+          fromThreadId: mainThreadId,
+          taskId,
+        })
+        .catch(async (error: unknown) => {
+          const reason = error instanceof Error ? error.message : String(error);
+          const name = target?.name ?? details.agentId;
+          await harness
+            .signal(
+              taskId as TaskId,
+              DelegationSettled,
+              "answer",
+              { text: `${name} could not answer: ${reason}`, isError: true },
+              BACKGROUND_CONTEXT,
+            )
+            .catch(() => undefined);
+        });
+    }
+  }
 
   let closePromise: Promise<void> | undefined;
 
@@ -958,12 +1020,19 @@ export async function createPiDurableAgentRuntime(
       await ensureModelsLoaded();
       const delegated = (await delegatedView(request.threadId)).conversation;
       // The request id makes the question idempotent: asking again finds the same submission.
+      const question = request.question;
       const submissionId = await delegated.commit(async (tx) => {
         const existing = await tx.submissionByRequest(delegated.id, request.requestId);
         if (existing !== undefined) return existing.id;
+        if (question === undefined) {
+          throw new AgentRuntimeError("runtime_error", "The delegated question was lost.", {
+            threadId: request.threadId,
+            requestId: request.requestId,
+          });
+        }
         return delegated.admit(tx, {
           type: "input",
-          content: request.question,
+          content: question,
           requestId: request.requestId,
           entry: { kind: ALFRED_DELEGATION_ENTRY_KIND, data: { requestId: request.requestId } },
         });
@@ -978,6 +1047,36 @@ export async function createPiDurableAgentRuntime(
       return {
         settled: submission.wait(BACKGROUND_CONTEXT).then((record) => answerOf(delegated, record)),
       };
+    },
+
+    async cancelDelegation(request: Omit<DelegatedQuestion, "question">): Promise<void> {
+      if (agentId === MAIN_AGENT_ID || !request.threadId.startsWith(delegatedPrefix)) return;
+      const delegated = (await delegatedView(request.threadId)).conversation;
+      const submissionId = await delegated.commit(
+        async (tx) => (await tx.submissionByRequest(delegated.id, request.requestId))?.id,
+        BACKGROUND_CONTEXT,
+      );
+      if (submissionId === undefined) return;
+      // A queued question is withdrawn. One being answered is the delegated Thread's current run:
+      // stopping it aborts its parked calls, whose Approvals nobody needs to answer any more.
+      const aborted = await harness.abortSubmission(submissionId, BACKGROUND_CONTEXT, delegated.id);
+      if (aborted !== "already_placed") return;
+      await delegated.abort(BACKGROUND_CONTEXT);
+      cancelApprovals(request.threadId);
+    },
+
+    async stop(threadId: string): Promise<void> {
+      if (threadId !== mainThreadId) {
+        await viewFor(threadId);
+        throw new AgentRuntimeError(
+          "invalid_state",
+          "This Thread is read-only: only its Main Agent Thread can stop it.",
+          { threadId },
+        );
+      }
+      // Aborting the turn also aborts its parked `delegate` calls, whose `cancel` stops the Subagents.
+      await conversation.abort(BACKGROUND_CONTEXT);
+      cancelApprovals(mainThreadId);
     },
 
     async settleDelegation(taskId: number, outcome: DelegationOutcome): Promise<void> {

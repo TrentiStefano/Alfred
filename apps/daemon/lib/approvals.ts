@@ -203,6 +203,34 @@ export interface ShoppingBatchApproval {
 type Listener = (approval: Approval) => void;
 
 /**
+ * Approvals tables made before Delegation could be cancelled refuse the `cancelled` status in their
+ * CHECK. SQLite cannot change a CHECK in place, so such a table is rebuilt once, rows and all.
+ */
+function allowCancelledStatus(db: DatabaseSync): void {
+  const table = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'approvals'")
+    .get() as { sql: string } | undefined;
+  if (table === undefined || table.sql.includes("'cancelled'")) return;
+  const rebuilt = table.sql
+    .replace(/^CREATE TABLE "?approvals"?/, "CREATE TABLE approvals_rebuilt")
+    .replace("'expired')", "'expired', 'cancelled')");
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec(rebuilt);
+    db.exec("INSERT INTO approvals_rebuilt SELECT * FROM approvals");
+    db.exec("DROP TABLE approvals");
+    db.exec("ALTER TABLE approvals_rebuilt RENAME TO approvals");
+    db.exec(
+      "CREATE INDEX IF NOT EXISTS approvals_waiting ON approvals (profile_id, thread_id, status)",
+    );
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+/**
  * Durable Approval records and the rules that decide them, kept in the Profiles database beside the
  * Profiles they belong to. The record is the source of truth for an answer: a parked call's gate
  * obeys it when it wakes, and a Shopping List batch is applied in the same transaction that records
@@ -227,7 +255,7 @@ export function createApprovalStore(
       risk TEXT NOT NULL CHECK (risk IN ('write', 'destructive')),
       arguments TEXT NOT NULL,
       digest TEXT NOT NULL,
-      status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected', 'expired')),
+      status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected', 'expired', 'cancelled')),
       note TEXT,
       created_at TEXT NOT NULL,
       expires_at TEXT NOT NULL,
@@ -258,6 +286,7 @@ export function createApprovalStore(
   if (!columns.has("agent_id")) {
     db.exec(`ALTER TABLE approvals ADD COLUMN agent_id TEXT NOT NULL DEFAULT '${MAIN_AGENT_ID}'`);
   }
+  allowCancelledStatus(db);
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS approvals_source_ref ON approvals (source, source_ref)
       WHERE source_ref IS NOT NULL;
@@ -325,7 +354,7 @@ export function createApprovalStore(
 
   function decide(
     id: string,
-    status: "approved" | "rejected" | "expired",
+    status: "approved" | "rejected" | "expired" | "cancelled",
     note: string | undefined,
   ): Approval | undefined {
     const changed = db
@@ -568,6 +597,32 @@ export function createApprovalStore(
         }
       }
       return { woken, failed };
+    },
+
+    /**
+     * Marks every Approval still pending for a parked call that `agentId` of `profileId` made in
+     * `threadId` as cancelled, and announces each: the work that asked was stopped, so they leave the
+     * inbox. Returns them.
+     */
+    cancelPending(target: { profileId: string; agentId: string; threadId: string }): Approval[] {
+      const rows = db
+        .prepare(
+          `SELECT id, decider_id FROM approvals
+             WHERE profile_id = ? AND agent_id = ? AND thread_id = ? AND status = 'pending'
+               AND source = 'tool_call' ORDER BY created_at, id`,
+        )
+        .all(target.profileId, target.agentId, target.threadId) as unknown as {
+        id: string;
+        decider_id: string;
+      }[];
+      const cancelled: Approval[] = [];
+      for (const row of rows) {
+        const approval = decide(row.id, "cancelled", undefined);
+        if (approval === undefined) continue;
+        cancelled.push(approval);
+        announce(approval, row.decider_id);
+      }
+      return cancelled;
     },
 
     /** How many Approvals wait for `deciderId`: the number on the app's badge. */

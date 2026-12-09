@@ -141,6 +141,26 @@ export function attachWebSocketServer(
     }
   }
 
+  /** Stop the Agent's turn; the Thread's deltas show it ending, so success sends nothing else. */
+  async function stopTurn(conn: ConnectionState, threadId: string): Promise<void> {
+    try {
+      if (conn.runtime.stop === undefined) {
+        throw new AgentRuntimeError("invalid_state", "This Agent cannot be stopped.", { threadId });
+      }
+      await conn.runtime.stop(threadId);
+    } catch (error) {
+      if (!authorized(conn)) return;
+      sendMessage(
+        conn.socket,
+        createErrorMessage({
+          code: error instanceof AgentRuntimeError ? error.code : "runtime_error",
+          message: error instanceof Error ? error.message : "Stopping failed.",
+          threadId,
+        }),
+      );
+    }
+  }
+
   async function handleClientMessage(conn: ConnectionState, raw: string): Promise<void> {
     let message: ClientMessage;
     try {
@@ -288,6 +308,11 @@ export function attachWebSocketServer(
 
     if (message.type === "approval_decision") {
       await answerApproval(conn, message);
+      return;
+    }
+
+    if (message.type === "stop") {
+      await stopTurn(conn, message.threadId);
       return;
     }
 

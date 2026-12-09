@@ -103,7 +103,8 @@ export function openProfileRuntimes(
   /**
    * Delegation crosses Harnesses: the question goes into the Subagent's delegated Thread, and once it
    * settles the Main Agent's parked `delegate` call is signalled with the outcome. Only the Profile's
-   * own Subagents are reachable.
+   * own Subagents are reachable. Each Subagent answers one delegated question at a time: its delegated
+   * Thread queues the rest. Questions to different Subagents run at once, each in its own Harness.
    */
   function delegationOf(profileId: string, agents: readonly ProfileAgent[]): Delegation {
     const subagents = delegateTargets(agents);
@@ -119,7 +120,7 @@ export function openProfileRuntimes(
         const { settled } = await runtime.delegate({
           threadId: delegatedThreadId(target.id, request.fromThreadId),
           requestId: request.requestId,
-          question: request.question,
+          ...(request.question !== undefined ? { question: request.question } : {}),
         });
         // A wait cut short by a shutdown signals nothing: the call stays parked for the next start.
         void settled
@@ -128,6 +129,14 @@ export function openProfileRuntimes(
             await main.settleDelegation?.(request.taskId, delegationOutcome(target, answer));
           })
           .catch(() => undefined);
+      },
+      async cancel(request) {
+        if (!subagents.some((candidate) => candidate.id === request.agentId)) return;
+        const runtime = await runtimeFor(profileId, request.agentId);
+        await runtime.cancelDelegation?.({
+          threadId: delegatedThreadId(request.agentId, request.fromThreadId),
+          requestId: request.requestId,
+        });
       },
     };
   }

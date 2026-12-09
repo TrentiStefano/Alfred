@@ -146,6 +146,7 @@ sealed class ClientMessage {
     return switch (type) {
       'hello' => ClientHelloMessage.fromJsonObject(map),
       'submit' => ClientSubmitMessage.fromJsonObject(map),
+      'stop' => ClientStopMessage.fromJsonObject(map),
       'approval_decision' => ClientApprovalDecisionMessage.fromJsonObject(map),
       _ => throw FormatException('Unknown client message type: $type'),
     };
@@ -243,6 +244,31 @@ final class ClientSubmitMessage extends ClientMessage {
       'requestId': requestId,
       'text': text,
     };
+  }
+}
+
+/// Stops the Agent's current turn in [threadId], cancelling its in-flight
+/// Delegations.
+final class ClientStopMessage extends ClientMessage {
+  const ClientStopMessage({required this.threadId});
+
+  final String threadId;
+
+  static ClientStopMessage fromJsonObject(Object? decoded) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{'type', 'threadId'},
+      context: 'stop',
+    );
+    _expectLiteral(map['type'], 'stop', 'stop.type');
+    return ClientStopMessage(
+      threadId: _expectNonEmptyString(map['threadId'], 'stop.threadId'),
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() {
+    return <String, Object?>{'type': 'stop', 'threadId': threadId};
   }
 }
 
@@ -362,7 +388,10 @@ enum ApprovalStatus {
   pending('pending'),
   approved('approved'),
   rejected('rejected'),
-  expired('expired');
+  expired('expired'),
+
+  /// The work that asked was stopped before anyone answered.
+  cancelled('cancelled');
 
   const ApprovalStatus(this.wireValue);
   final String wireValue;

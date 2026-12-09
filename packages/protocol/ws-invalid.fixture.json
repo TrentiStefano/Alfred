@@ -113,6 +113,21 @@
         "protocolVersion": 1,
         "threadId": ""
       }
+    },
+    {
+      "name": "stop_empty_thread_id",
+      "payload": {
+        "type": "stop",
+        "threadId": ""
+      }
+    },
+    {
+      "name": "stop_extra_field",
+      "payload": {
+        "type": "stop",
+        "threadId": "main",
+        "requestId": "req-1"
+      }
     }
   ],
   "daemon": [

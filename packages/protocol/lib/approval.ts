@@ -4,7 +4,17 @@ import { z } from "zod";
 export const ApprovalRiskSchema = z.enum(["write", "destructive"]);
 export type ApprovalRisk = z.infer<typeof ApprovalRiskSchema>;
 
-export const ApprovalStatusSchema = z.enum(["pending", "approved", "rejected", "expired"]);
+/**
+ * `cancelled`: the work that asked was stopped before anyone answered, for example a Delegation whose
+ * Main Agent turn the Profile stopped. Nothing waits for it any more.
+ */
+export const ApprovalStatusSchema = z.enum([
+  "pending",
+  "approved",
+  "rejected",
+  "expired",
+  "cancelled",
+]);
 export type ApprovalStatus = z.infer<typeof ApprovalStatusSchema>;
 
 /** SHA-256 hex of the Tool, arguments and Risk level that the Profile is shown. */

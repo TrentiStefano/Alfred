@@ -40,16 +40,20 @@ export function notApprovedText(note: string | undefined): string {
 export const EXPIRED_TEXT =
   "Nobody answered the Approval for this call within 7 days, so it expired and the call was not run.";
 
+export const CANCELLED_TEXT =
+  "The work that asked for this call was stopped, so its Approval was cancelled and the call was not run.";
+
 export const RULES_CHANGED_TEXT =
   "The Approval rules for this call changed after it was approved, so it was not run. Ask again if it is still needed.";
 
 /**
- * Whether a Tool result is the gate refusing a call: rejected, expired, or outdated by the rules.
+ * Whether a Tool result is the gate refusing a call: rejected, expired, cancelled, or outdated by
+ * the rules.
  * Pi Durable wraps a blocked call's reason in its own text, so the reason is looked for inside it.
  */
 export function isApprovalRefusal(text: string): boolean {
-  return [notApprovedText(undefined), EXPIRED_TEXT, RULES_CHANGED_TEXT].some((reason) =>
-    text.includes(reason),
+  return [notApprovedText(undefined), EXPIRED_TEXT, CANCELLED_TEXT, RULES_CHANGED_TEXT].some(
+    (reason) => text.includes(reason),
   );
 }
 
@@ -128,6 +132,8 @@ export function createApprovalGate(options: ApprovalGateOptions) {
               return { block: notApprovedText(approval.note) };
             case "expired":
               return { block: EXPIRED_TEXT };
+            case "cancelled":
+              return { block: CANCELLED_TEXT };
             case "pending":
               return { sleep: { signals: [ApprovalAnswered.key(approval.id)] } };
           }

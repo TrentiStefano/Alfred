@@ -63,9 +63,20 @@ export const SubmitMessageSchema = z.strictObject({
 });
 export type SubmitMessage = z.infer<typeof SubmitMessageSchema>;
 
+/**
+ * Stop the Agent's current turn in a Thread the Profile talks in. Its queued messages are withdrawn,
+ * its in-flight Delegations are cancelled, and the Approvals they raised become `cancelled`.
+ */
+export const StopMessageSchema = z.strictObject({
+  type: z.literal("stop"),
+  threadId: z.string().min(1),
+});
+export type StopMessage = z.infer<typeof StopMessageSchema>;
+
 export const ClientMessageSchema = z.discriminatedUnion("type", [
   HelloMessageSchema,
   SubmitMessageSchema,
+  StopMessageSchema,
   ApprovalDecisionMessageSchema,
 ]);
 export type ClientMessage = z.infer<typeof ClientMessageSchema>;
@@ -272,6 +283,11 @@ export function createSubmitMessage(input: {
     requestId: input.requestId,
     text: input.text,
   });
+}
+
+/** Create and validate a `stop` frame. */
+export function createStopMessage(input: { threadId: string }): StopMessage {
+  return StopMessageSchema.parse({ type: "stop", threadId: input.threadId });
 }
 
 /** Create and validate a `snapshot` frame. */

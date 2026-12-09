@@ -38,7 +38,8 @@ export interface ThreadSubscription {
 export interface DelegatedQuestion {
   threadId: string;
   requestId: string;
-  question: string;
+  /** Absent to rejoin a question already admitted with `requestId`, such as after a restart. */
+  question?: string;
 }
 
 /** A Profile's answer to one of its pending Approvals, as it was shown (`digest`). */
@@ -60,6 +61,16 @@ export interface AgentRuntime {
    * once admitted; `settled` resolves with what the Thread produced for it.
    */
   delegate?(question: DelegatedQuestion): Promise<{ settled: Promise<DelegatedAnswer> }>;
+  /**
+   * A Subagent: stop the delegated question `requestId`, queued or being answered, and cancel the
+   * Approvals its delegated Thread was waiting for.
+   */
+  cancelDelegation?(question: Omit<DelegatedQuestion, "question">): Promise<void>;
+  /**
+   * Stop the Agent's current turn in a Thread the Profile talks in: queued messages are withdrawn,
+   * parked calls are cancelled with their Approvals. Resolves once the Thread is idle.
+   */
+  stop?(threadId: string): Promise<void>;
   /** A Main Agent: wake its parked `delegate` call (`taskId`) with the outcome. */
   settleDelegation?(taskId: number, outcome: DelegationOutcome): Promise<void>;
   close?(): Promise<void>;
