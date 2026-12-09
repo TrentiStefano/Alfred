@@ -43,6 +43,8 @@ export interface AgentRuntime {
     listener: (delta: ThreadDeltaEvent) => void,
   ): Promise<ThreadSubscription>;
   submit(input: SubmitInput): Promise<SubmitResult>;
+  /** Resolves after the Thread has no active or queued Agent work. */
+  waitForIdle?(): Promise<void>;
   /** Wake a parked Tool call after its Approval was answered or expired; the gate reads the outcome. */
   wakeApproval?(taskId: number, approvalId: string): Promise<void>;
   close?(): Promise<void>;
@@ -237,5 +239,6 @@ export function createStubAgentRuntime(options: StubAgentRuntimeOptions = {}): A
         deduplicated: false,
       });
     },
+    waitForIdle: async () => {},
   };
 }

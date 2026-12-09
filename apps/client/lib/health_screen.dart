@@ -25,6 +25,7 @@ class HealthCheckScreen extends StatefulWidget {
     this.notifications,
     this.dictationSettings,
     this.desktopUpdates,
+    this.hostSettings,
     this.onPermissions,
   });
 
@@ -36,6 +37,9 @@ class HealthCheckScreen extends StatefulWidget {
 
   /// Desktop release discovery and explicit installer handoff, when enabled.
   final Widget? desktopUpdates;
+
+  /// Owner-only host update controls, supplied by the signed-in Thread screen.
+  final Widget? hostSettings;
 
   /// How the client runs. Detected from the platform when omitted.
   final WebInstallState? installState;
@@ -173,6 +177,10 @@ class _HealthCheckScreenState extends State<HealthCheckScreen> {
                       onTap: widget.onPermissions,
                     ),
                   ),
+                ],
+                if (widget.hostSettings case final Widget settings) ...<Widget>[
+                  const SizedBox(height: 24),
+                  settings,
                 ],
                 if (_installState == WebInstallState.iosBrowserTab) ...<Widget>[
                   const SizedBox(height: 32),
