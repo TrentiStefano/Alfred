@@ -746,7 +746,6 @@ class _ThreadScreenState extends State<ThreadScreen>
                     onPressed: () => _openMobileNavigationSheet(
                       mainAgent: mainAgent,
                       subagents: subagents,
-                      canReconnect: canReconnect,
                     ),
                   ),
             actions: wide
@@ -782,6 +781,17 @@ class _ThreadScreenState extends State<ThreadScreen>
                 : <Widget>[
                     if (_client.pendingApprovals.isNotEmpty)
                       _approvalsButton()
+                    // A lost connection outranks the Shopping List: the
+                    // header is the phone's only way to reconnect.
+                    else if (canReconnect)
+                      IconButton(
+                        style: IconButton.styleFrom(
+                          shape: const CircleBorder(),
+                        ),
+                        icon: const Icon(Icons.refresh),
+                        tooltip: 'Reconnect',
+                        onPressed: _client.connect,
+                      )
                     else if (widget.sessionToken != null)
                       IconButton(
                         style: IconButton.styleFrom(
@@ -791,15 +801,6 @@ class _ThreadScreenState extends State<ThreadScreen>
                         icon: const Icon(Icons.shopping_basket_outlined),
                         onPressed: () =>
                             setState(() => _showShoppingList = true),
-                      )
-                    else if (canReconnect)
-                      IconButton(
-                        style: IconButton.styleFrom(
-                          shape: const CircleBorder(),
-                        ),
-                        icon: const Icon(Icons.refresh),
-                        tooltip: 'Reconnect',
-                        onPressed: _client.connect,
                       ),
                   ],
           ),
@@ -1064,7 +1065,6 @@ class _ThreadScreenState extends State<ThreadScreen>
   void _openMobileNavigationSheet({
     required AgentAppearance mainAgent,
     required List<AgentSummary> subagents,
-    required bool canReconnect,
   }) {
     unawaited(
       showModalBottomSheet<void>(
@@ -1078,281 +1078,22 @@ class _ThreadScreenState extends State<ThreadScreen>
             top: Radius.circular(AlfredRadii.sheet),
           ),
         ),
-        builder: (BuildContext sheetContext) {
-          final ThemeData theme = Theme.of(sheetContext);
-          final ColorScheme colors = theme.colorScheme;
-
-          Widget sectionHeader(String label) => Padding(
-            padding: const EdgeInsets.fromLTRB(8, 4, 8, 6),
-            child: Text(
-              label,
-              style: theme.textTheme.labelMedium?.copyWith(
-                color: colors.onSurfaceVariant,
-              ),
-            ),
-          );
-
-          Widget navRow({
-            required Widget leading,
-            required String label,
-            String? subtitle,
-            bool selected = false,
-            EdgeInsetsGeometry padding = const EdgeInsets.symmetric(
-              horizontal: 10,
-              vertical: 8,
-            ),
-            Widget? trailing,
-            required VoidCallback onTap,
-          }) {
-            return Material(
-              color: selected ? colors.secondaryContainer : Colors.transparent,
-              borderRadius: BorderRadius.circular(AlfredRadii.navRow),
-              clipBehavior: Clip.antiAlias,
-              child: InkWell(
-                onTap: onTap,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(minHeight: 44),
-                  child: Padding(
-                    padding: padding,
-                    child: Row(
-                      children: <Widget>[
-                        leading,
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: <Widget>[
-                              Text(
-                                label,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.bodyMedium?.copyWith(
-                                  fontWeight: selected
-                                      ? FontWeight.w600
-                                      : FontWeight.w500,
-                                ),
-                              ),
-                              if (subtitle != null)
-                                Text(
-                                  subtitle,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: theme.textTheme.bodySmall?.copyWith(
-                                    color: colors.onSurfaceVariant,
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                        if (trailing != null) ...<Widget>[
-                          const SizedBox(width: 8),
-                          trailing,
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            );
-          }
-
-          Widget agentRow({
-            required AgentAppearance appearance,
-            required bool selected,
-            required VoidCallback onSelect,
-            required VoidCallback onEdit,
-          }) {
-            return navRow(
-              leading: AgentAvatarImage(
-                avatar: appearance.avatar,
-                ink: appearance.ink,
-                size: 24,
-              ),
-              label: appearance.name,
-              selected: selected,
-              padding: const EdgeInsets.fromLTRB(10, 4, 4, 4),
-              trailing: IconButton(
-                icon: const Icon(PhosphorIconsLight.pencilSimple, size: 18),
-                tooltip: 'Edit ${appearance.name}',
-                onPressed: onEdit,
-              ),
-              onTap: onSelect,
-            );
-          }
-
-          return FloatingSurface(
-            borderRadius: const BorderRadius.vertical(
-              top: Radius.circular(AlfredRadii.sheet),
-            ),
-            border: Border(
-              top: BorderSide(color: colors.outlineVariant),
-              left: BorderSide(color: colors.outlineVariant),
-              right: BorderSide(color: colors.outlineVariant),
-            ),
-            child: SafeArea(
-              top: false,
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.85,
-                ),
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(12, 10, 12, 16),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      Center(
-                        child: Semantics(
-                          label: 'Drag handle',
-                          child: Container(
-                            width: 36,
-                            height: 4,
-                            margin: const EdgeInsets.only(bottom: 12),
-                            decoration: BoxDecoration(
-                              color: colors.outlineVariant,
-                              borderRadius: BorderRadius.circular(
-                                AlfredRadii.capsule,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                      sectionHeader('Agents'),
-                      agentRow(
-                        appearance: mainAgent,
-                        selected: _subagent == null,
-                        onSelect: () {
-                          Navigator.of(sheetContext).pop();
-                          _openAgent(null);
-                        },
-                        onEdit: () {
-                          Navigator.of(sheetContext).pop();
-                          unawaited(_editAgent(mainAgent));
-                        },
-                      ),
-                      for (final AgentSummary subagent
-                          in subagents) ...<Widget>[
-                        agentRow(
-                          appearance: subagent.appearance,
-                          selected: _subagent?.id == subagent.id && !_delegated,
-                          onSelect: () {
-                            Navigator.of(sheetContext).pop();
-                            _openAgent(subagent);
-                          },
-                          onEdit: () {
-                            Navigator.of(sheetContext).pop();
-                            unawaited(_editSubagent(subagent));
-                          },
-                        ),
-                        if (subagent.delegatedThreadId != null)
-                          Padding(
-                            padding: const EdgeInsets.only(left: 20),
-                            child: navRow(
-                              leading: Icon(
-                                PhosphorIconsLight.arrowBendDownRight,
-                                size: 18,
-                                color: subagent.appearance.ink.color,
-                              ),
-                              label:
-                                  '${subagent.appearance.name}: Delegated from ${mainAgent.name}',
-                              selected:
-                                  _subagent?.id == subagent.id && _delegated,
-                              onTap: () {
-                                Navigator.of(sheetContext).pop();
-                                _openAgent(subagent, delegated: true);
-                              },
-                            ),
-                          ),
-                      ],
-                      const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 8),
-                        child: Divider(height: 1),
-                      ),
-                      sectionHeader('Pages'),
-                      if (widget.sessionToken != null)
-                        navRow(
-                          leading: const Icon(
-                            Icons.shopping_basket_outlined,
-                            size: 20,
-                          ),
-                          label: 'Shopping List',
-                          trailing: _shoppingListPinned
-                              ? Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 3,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: colors.secondaryContainer,
-                                    borderRadius: BorderRadius.circular(
-                                      AlfredRadii.capsule,
-                                    ),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: <Widget>[
-                                      Icon(
-                                        Icons.push_pin,
-                                        size: 13,
-                                        color: colors.onSecondaryContainer,
-                                      ),
-                                      const SizedBox(width: 4),
-                                      Text(
-                                        'Pinned',
-                                        style: theme.textTheme.labelSmall
-                                            ?.copyWith(
-                                              color:
-                                                  colors.onSecondaryContainer,
-                                              fontWeight: FontWeight.w600,
-                                            ),
-                                      ),
-                                    ],
-                                  ),
-                                )
-                              : null,
-                          onTap: () {
-                            Navigator.of(sheetContext).pop();
-                            setState(() => _showShoppingList = true);
-                          },
-                        ),
-                      if (widget.onProfile case final VoidCallback onProfile)
-                        navRow(
-                          leading: const Icon(
-                            Icons.account_circle_outlined,
-                            size: 20,
-                          ),
-                          label: 'Profile',
-                          onTap: () {
-                            Navigator.of(sheetContext).pop();
-                            onProfile();
-                          },
-                        ),
-                      navRow(
-                        leading: const Icon(PhosphorIconsLight.gear, size: 20),
-                        label: 'Settings',
-                        subtitle: 'Daemon health',
-                        onTap: () {
-                          Navigator.of(sheetContext).pop();
-                          _openHealthScreen();
-                        },
-                      ),
-                      if (canReconnect)
-                        navRow(
-                          leading: const Icon(Icons.refresh, size: 20),
-                          label: 'Reconnect',
-                          onTap: () {
-                            Navigator.of(sheetContext).pop();
-                            _client.connect();
-                          },
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          );
-        },
+        builder: (BuildContext _) => _MobileNavigationSheet(
+          mainAgent: mainAgent,
+          subagents: subagents,
+          openSubagentId: _subagent?.id,
+          delegated: _delegated,
+          onOpenAgent: _openAgent,
+          onEditAgent: (AgentSummary? subagent) => unawaited(
+            subagent == null ? _editAgent(mainAgent) : _editSubagent(subagent),
+          ),
+          // Pages appear here only once pinned, as in the Desktop sidebar.
+          onShoppingList: widget.sessionToken != null && _shoppingListPinned
+              ? () => setState(() => _showShoppingList = true)
+              : null,
+          onProfile: widget.onProfile,
+          onSettings: _openHealthScreen,
+        ),
       ),
     );
   }
@@ -1985,6 +1726,274 @@ class _MobileAgentPill extends StatelessWidget {
                       ),
                     ],
                   ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The phone's Navigation sheet: Agents, their delegated Threads, pinned
+/// Pages, Profile and Settings. Each choice closes the sheet first.
+class _MobileNavigationSheet extends StatelessWidget {
+  const _MobileNavigationSheet({
+    required this.mainAgent,
+    required this.subagents,
+    required this.openSubagentId,
+    required this.delegated,
+    required this.onOpenAgent,
+    required this.onEditAgent,
+    required this.onShoppingList,
+    required this.onProfile,
+    required this.onSettings,
+  });
+
+  final AgentAppearance mainAgent;
+  final List<AgentSummary> subagents;
+
+  /// The Subagent whose Thread is open, or null for the Main Agent.
+  final String? openSubagentId;
+
+  /// Whether the open Thread is that Subagent's delegated Thread.
+  final bool delegated;
+
+  /// Opens an Agent's Thread; null opens the Main Agent.
+  final void Function(AgentSummary? subagent, {bool delegated}) onOpenAgent;
+
+  /// Edits an Agent's appearance; null edits the Main Agent.
+  final void Function(AgentSummary? subagent) onEditAgent;
+
+  /// Opens the Shopping List, or null when it is not pinned.
+  final VoidCallback? onShoppingList;
+  final VoidCallback? onProfile;
+  final VoidCallback onSettings;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme colors = theme.colorScheme;
+
+    Widget sectionHeader(String label) => Padding(
+      padding: const EdgeInsets.fromLTRB(8, 4, 8, 6),
+      child: Text(
+        label,
+        style: theme.textTheme.labelMedium?.copyWith(
+          color: colors.onSurfaceVariant,
+        ),
+      ),
+    );
+
+    Widget navRow({
+      required Widget leading,
+      required String label,
+      String? subtitle,
+      bool selected = false,
+      EdgeInsetsGeometry padding = const EdgeInsets.symmetric(
+        horizontal: 10,
+        vertical: 8,
+      ),
+      Widget? trailing,
+      required VoidCallback onTap,
+    }) {
+      return Material(
+        color: selected ? colors.secondaryContainer : Colors.transparent,
+        borderRadius: BorderRadius.circular(AlfredRadii.navRow),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 44),
+            child: Padding(
+              padding: padding,
+              child: Row(
+                children: <Widget>[
+                  leading,
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            fontWeight: selected
+                                ? FontWeight.w600
+                                : FontWeight.w500,
+                          ),
+                        ),
+                        if (subtitle != null)
+                          Text(
+                            subtitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  if (trailing != null) ...<Widget>[
+                    const SizedBox(width: 8),
+                    trailing,
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    Widget agentRow({
+      required AgentAppearance appearance,
+      required bool selected,
+      required VoidCallback onSelect,
+      required VoidCallback onEdit,
+    }) {
+      return navRow(
+        leading: AgentAvatarImage(
+          avatar: appearance.avatar,
+          ink: appearance.ink,
+          size: 24,
+        ),
+        label: appearance.name,
+        selected: selected,
+        padding: const EdgeInsets.fromLTRB(10, 4, 4, 4),
+        trailing: IconButton(
+          icon: const Icon(PhosphorIconsLight.pencilSimple, size: 18),
+          tooltip: 'Edit ${appearance.name}',
+          onPressed: onEdit,
+        ),
+        onTap: onSelect,
+      );
+    }
+
+    return FloatingSurface(
+      borderRadius: const BorderRadius.vertical(
+        top: Radius.circular(AlfredRadii.sheet),
+      ),
+      border: Border(
+        top: BorderSide(color: colors.outlineVariant),
+        left: BorderSide(color: colors.outlineVariant),
+        right: BorderSide(color: colors.outlineVariant),
+      ),
+      child: SafeArea(
+        top: false,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(context).height * 0.85,
+          ),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Center(
+                  child: Semantics(
+                    label: 'Drag handle',
+                    child: Container(
+                      width: 36,
+                      height: 4,
+                      margin: const EdgeInsets.only(bottom: 12),
+                      decoration: BoxDecoration(
+                        color: colors.outlineVariant,
+                        borderRadius: BorderRadius.circular(
+                          AlfredRadii.capsule,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                sectionHeader('Agents'),
+                agentRow(
+                  appearance: mainAgent,
+                  selected: openSubagentId == null,
+                  onSelect: () {
+                    Navigator.of(context).pop();
+                    onOpenAgent(null);
+                  },
+                  onEdit: () {
+                    Navigator.of(context).pop();
+                    onEditAgent(null);
+                  },
+                ),
+                for (final AgentSummary subagent in subagents) ...<Widget>[
+                  agentRow(
+                    appearance: subagent.appearance,
+                    selected: openSubagentId == subagent.id && !delegated,
+                    onSelect: () {
+                      Navigator.of(context).pop();
+                      onOpenAgent(subagent);
+                    },
+                    onEdit: () {
+                      Navigator.of(context).pop();
+                      onEditAgent(subagent);
+                    },
+                  ),
+                  if (subagent.delegatedThreadId != null)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 20),
+                      child: navRow(
+                        leading: Icon(
+                          PhosphorIconsLight.arrowBendDownRight,
+                          size: 18,
+                          color: subagent.appearance.ink.color,
+                        ),
+                        label:
+                            '${subagent.appearance.name}: Delegated from ${mainAgent.name}',
+                        selected: openSubagentId == subagent.id && delegated,
+                        onTap: () {
+                          Navigator.of(context).pop();
+                          onOpenAgent(subagent, delegated: true);
+                        },
+                      ),
+                    ),
+                ],
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 8),
+                  child: Divider(height: 1),
+                ),
+                sectionHeader('Pages'),
+                if (onShoppingList case final VoidCallback open)
+                  navRow(
+                    leading: const Icon(
+                      Icons.shopping_basket_outlined,
+                      size: 20,
+                    ),
+                    label: 'Shopping List',
+                    onTap: () {
+                      Navigator.of(context).pop();
+                      open();
+                    },
+                  ),
+                if (onProfile case final VoidCallback onProfile)
+                  navRow(
+                    leading: const Icon(
+                      Icons.account_circle_outlined,
+                      size: 20,
+                    ),
+                    label: 'Profile',
+                    onTap: () {
+                      Navigator.of(context).pop();
+                      onProfile();
+                    },
+                  ),
+                navRow(
+                  leading: const Icon(PhosphorIconsLight.gear, size: 20),
+                  label: 'Settings',
+                  subtitle: 'Daemon health',
+                  onTap: () {
+                    Navigator.of(context).pop();
+                    onSettings();
+                  },
                 ),
               ],
             ),

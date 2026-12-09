@@ -4265,7 +4265,8 @@ void main() {
         channels.last.closeFromServer(1006, 'connection_lost');
         await tester.pumpAndSettle();
         expect(find.byTooltip('Approvals: 1 waiting'), findsNothing);
-        expect(find.byTooltip('Shopping List'), findsOneWidget);
+        expect(find.byTooltip('Reconnect'), findsOneWidget);
+        expect(find.byTooltip('Shopping List'), findsNothing);
 
         // When signed out and disconnected, Right slot falls back to Reconnect.
         await tester.pumpWidget(const SizedBox.shrink());
@@ -4604,7 +4605,7 @@ void main() {
     );
 
     testWidgets(
-      'Navigation sheet opens Shopping List (with pinned indicator), Profile, Settings, and Reconnect at 390x844',
+      'Navigation sheet lists the Shopping List once pinned, Profile and Settings, and Reconnect stays in the header at 390x844',
       (WidgetTester tester) async {
         _setViewport(tester, const Size(390, 844));
         const String token = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -4687,28 +4688,31 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Open Navigation sheet -> Shopping List -> pin it -> return.
+        // Unpinned, the Navigation sheet lists no Pages.
         await tester.tap(find.byTooltip('Navigation'));
         await tester.pumpAndSettle();
         expect(find.text('Profile'), findsOneWidget);
         expect(find.text('Settings'), findsOneWidget);
         expect(find.text('Daemon health'), findsOneWidget);
+        expect(find.text('Shopping List'), findsNothing);
         expect(find.text('Reconnect'), findsNothing);
-        expect(find.text('Pinned'), findsNothing);
-
-        await tester.tap(find.text('Shopping List'));
+        await tester.tapAt(const Offset(195, 40));
         await tester.pumpAndSettle();
-        expect(find.text('Shopping List'), findsOneWidget);
+
+        // Pin the Shopping List from the header.
+        await tester.tap(find.byTooltip('Shopping List'));
+        await tester.pumpAndSettle();
         await tester.tap(find.byTooltip('Pin Shopping List Page'));
         await tester.pumpAndSettle();
         expect(pinned, isTrue);
         await tester.tap(find.byTooltip('Back to Thread'));
         await tester.pumpAndSettle();
 
-        // Reopen Navigation sheet: Shopping List shows pinned indicator.
+        // Pinned, it appears in the Navigation sheet, with no extra badge.
         await tester.tap(find.byTooltip('Navigation'));
         await tester.pumpAndSettle();
-        expect(find.text('Pinned'), findsOneWidget);
+        expect(find.text('Shopping List'), findsOneWidget);
+        expect(find.text('Pinned'), findsNothing);
 
         // Open Settings / Daemon health from the sheet.
         await tester.tap(find.text('Settings'));
@@ -4717,13 +4721,15 @@ void main() {
         await tester.tap(find.byTooltip('Back'));
         await tester.pumpAndSettle();
 
-        // Disconnect: Navigation sheet offers Reconnect and reconnects on tap.
+        // Disconnected: Reconnect is in the header, not the sheet.
         channels.last.closeFromServer(1006, 'connection_lost');
         await tester.pumpAndSettle();
         await tester.tap(find.byTooltip('Navigation'));
         await tester.pumpAndSettle();
-        expect(find.text('Reconnect'), findsOneWidget);
-        await tester.tap(find.text('Reconnect'));
+        expect(find.text('Reconnect'), findsNothing);
+        await tester.tapAt(const Offset(195, 40));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('Reconnect'));
         await tester.pump();
         expect(channels, hasLength(2));
       },
