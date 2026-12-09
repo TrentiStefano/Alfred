@@ -237,6 +237,9 @@ describe("WebSocket wire protocol contract", () => {
         },
       }),
     );
+    expect(parseDaemonMessage(validFixture.daemon.snapshotDelegatedThread)).toMatchObject({
+      thread: { kind: "delegated", delegatedFrom: "main", id: "delegated:shopping:main" },
+    });
     expect(parseDaemonMessage(validFixture.daemon.deltaApprovalFromSubagent)).toEqual(
       validFixture.daemon.deltaApprovalFromSubagent,
     );

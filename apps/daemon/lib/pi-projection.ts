@@ -18,6 +18,9 @@ import { sanitizeErrorMessage } from "./sanitize-error.ts";
 /** Entry kind Alfred uses when it admits an Owner message into a Pi Durable conversation. */
 export const ALFRED_OWNER_ENTRY_KIND = "alfred.owner";
 
+/** Entry kind of a question the Main Agent delegated, in a Subagent's delegated Thread. */
+export const ALFRED_DELEGATION_ENTRY_KIND = "alfred.delegation";
+
 export type TerminalStatus = "complete" | "error" | "interrupted";
 
 export type ProjectedEntry =
@@ -105,7 +108,11 @@ function entryMessageId(entry: EntryRecord): string {
 
 /** Classify one transcript entry, or `undefined` when it is not part of the visible Thread. */
 export function projectEntry(entry: EntryRecord): ProjectedEntry | undefined {
-  if (entry.kind === ALFRED_OWNER_ENTRY_KIND || UserEntry.is(entry)) {
+  if (
+    entry.kind === ALFRED_OWNER_ENTRY_KIND ||
+    entry.kind === ALFRED_DELEGATION_ENTRY_KIND ||
+    UserEntry.is(entry)
+  ) {
     const ownerMsg = entry.model?.[0];
     if (ownerMsg?.role !== "user") {
       return undefined;

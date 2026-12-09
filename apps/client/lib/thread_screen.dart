@@ -118,6 +118,9 @@ class _ThreadScreenState extends State<ThreadScreen>
 
   /// The Subagent whose direct Thread is open; null for the Main Agent Thread.
   AgentSummary? _subagent;
+
+  /// Whether the open Subagent Thread is its read-only delegated Thread.
+  bool _delegated = false;
   Timer? _draftRefreshTimer;
   Timer? _hostUpdateRefreshTimer;
   List<Map<String, Object?>> _shoppingDrafts = <Map<String, Object?>>[];
@@ -485,6 +488,7 @@ class _ThreadScreenState extends State<ThreadScreen>
             : agents
                   .where((AgentSummary agent) => agent.id == open)
                   .firstOrNull;
+        if (_subagent?.delegatedThreadId == null) _delegated = false;
       });
     } catch (_) {
       // Keep the Agents last listed; the Main Agent Thread works without them.
@@ -492,9 +496,12 @@ class _ThreadScreenState extends State<ThreadScreen>
   }
 
   /// Opens [subagent]'s direct Thread, or the Main Agent Thread when null.
-  void _openAgent(AgentSummary? subagent) {
-    if (subagent?.id == _subagent?.id) return;
+  /// With [delegated], opens the Subagent's read-only Thread of the questions
+  /// the Main Agent delegated to it instead.
+  void _openAgent(AgentSummary? subagent, {bool delegated = false}) {
+    if (subagent?.id == _subagent?.id && delegated == _delegated) return;
     final String threadId =
+        (delegated ? subagent?.delegatedThreadId : null) ??
         subagent?.threadId ??
         _agents
             .where((AgentSummary agent) => !agent.subagent)
@@ -503,6 +510,7 @@ class _ThreadScreenState extends State<ThreadScreen>
         kDefaultMainThreadId;
     setState(() {
       _subagent = subagent;
+      _delegated = delegated && subagent?.delegatedThreadId != null;
       _showShoppingList = false;
       _showApprovals = false;
     });
@@ -717,6 +725,8 @@ class _ThreadScreenState extends State<ThreadScreen>
                             message:
                                 '$agentName could not finish the last reply: ${_client.turnErrorMessage!}',
                           ),
+                        if (thread?.kind == ThreadKind.delegated)
+                          _DelegatedHeader(mainAgentName: mainAgent.name),
                         Expanded(
                           child: _buildMessages(thread, status, agentName),
                         ),
@@ -726,7 +736,13 @@ class _ThreadScreenState extends State<ThreadScreen>
                                 'Your answer was not accepted: ${_client.approvalErrorMessage!}',
                           ),
                         _buildWaiting(),
-                        _buildComposer(agentName),
+                        if (thread?.kind == ThreadKind.delegated)
+                          _DelegatedNote(
+                            agentName: agentName,
+                            mainAgentName: mainAgent.name,
+                          )
+                        else
+                          _buildComposer(agentName),
                       ],
                     ),
                   ),
@@ -794,6 +810,9 @@ class _ThreadScreenState extends State<ThreadScreen>
           selectedSubagentId: _subagent?.id,
           onSelectMainAgent: () => _openAgent(null),
           onSelectSubagent: _openAgent,
+          delegatedSelected: _delegated,
+          onSelectDelegated: (AgentSummary subagent) =>
+              _openAgent(subagent, delegated: true),
           onEditSubagent: _editSubagent,
           showNavigation: wide,
           menuPlatform: menuPlatform,
@@ -894,21 +913,37 @@ class _ThreadScreenState extends State<ThreadScreen>
     List<AgentSummary> subagents,
   ) {
     // A null value would read as a dismissed menu, so items carry Agent ids.
+    // A delegated Thread's item carries its Agent id after this prefix.
+    const String delegatedPrefix = 'delegated:';
     PopupMenuItem<String> item(
       AgentSummary? subagent,
-      AgentAppearance appearance,
-    ) => PopupMenuItem<String>(
-      value: subagent?.id ?? '',
+      AgentAppearance appearance, {
+      bool delegated = false,
+    }) => PopupMenuItem<String>(
+      value: delegated ? '$delegatedPrefix${subagent!.id}' : subagent?.id ?? '',
       child: Row(
         children: <Widget>[
-          AgentAvatarImage(
-            avatar: appearance.avatar,
-            ink: appearance.ink,
-            size: 22,
-          ),
+          if (delegated) const SizedBox(width: 20),
+          if (delegated)
+            Icon(
+              PhosphorIconsLight.arrowBendDownRight,
+              size: 18,
+              color: appearance.ink.color,
+            )
+          else
+            AgentAvatarImage(
+              avatar: appearance.avatar,
+              ink: appearance.ink,
+              size: 22,
+            ),
           const SizedBox(width: 10),
           Flexible(
-            child: Text(appearance.name, overflow: TextOverflow.ellipsis),
+            child: Text(
+              delegated
+                  ? '${appearance.name}: Delegated from ${mainAgent.name}'
+                  : appearance.name,
+              overflow: TextOverflow.ellipsis,
+            ),
           ),
         ],
       ),
@@ -916,13 +951,24 @@ class _ThreadScreenState extends State<ThreadScreen>
     return PopupMenuButton<String>(
       tooltip: 'Agents',
       icon: const Icon(PhosphorIconsLight.usersThree),
-      onSelected: (String id) => _openAgent(
-        subagents.where((AgentSummary agent) => agent.id == id).firstOrNull,
-      ),
+      onSelected: (String value) {
+        final bool delegated = value.startsWith(delegatedPrefix);
+        final String id = delegated
+            ? value.substring(delegatedPrefix.length)
+            : value;
+        _openAgent(
+          subagents.where((AgentSummary agent) => agent.id == id).firstOrNull,
+          delegated: delegated,
+        );
+      },
       itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
         item(null, mainAgent),
-        for (final AgentSummary subagent in subagents)
+        for (final AgentSummary subagent
+            in subagents) ...<PopupMenuEntry<String>>[
           item(subagent, subagent.appearance),
+          if (subagent.delegatedThreadId != null)
+            item(subagent, subagent.appearance, delegated: true),
+        ],
       ],
     );
   }
@@ -1553,6 +1599,55 @@ class _QueuedBubble extends StatelessWidget {
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Marks a Subagent's delegated Thread: it holds the Main Agent's questions.
+class _DelegatedHeader extends StatelessWidget {
+  const _DelegatedHeader({required this.mainAgentName});
+
+  final String mainAgentName;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      child: Row(
+        children: <Widget>[
+          const Icon(PhosphorIconsLight.arrowBendDownRight, size: 18),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              'Delegated from $mainAgentName',
+              style: Theme.of(context).textTheme.labelLarge,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Stands in for the composer: only the Main Agent asks in a delegated Thread.
+class _DelegatedNote extends StatelessWidget {
+  const _DelegatedNote({required this.agentName, required this.mainAgentName});
+
+  final String agentName;
+  final String mainAgentName;
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+        child: Text(
+          'Read-only: the questions $mainAgentName delegated to $agentName, and its answers.',
+          style: Theme.of(context).textTheme.bodySmall,
+          textAlign: TextAlign.center,
         ),
       ),
     );

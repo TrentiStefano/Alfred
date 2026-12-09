@@ -466,6 +466,36 @@
         "messages": []
       }
     },
+    "snapshotDelegatedThread": {
+      "type": "snapshot",
+      "protocolVersion": 1,
+      "seq": 3,
+      "thread": {
+        "id": "delegated:shopping:main",
+        "agentName": "Shopping",
+        "agentId": "shopping",
+        "kind": "delegated",
+        "delegatedFrom": "main",
+        "status": "idle",
+        "messages": [
+          {
+            "id": "entry-1",
+            "role": "owner",
+            "text": "Is tea on the Shopping List?",
+            "status": "complete",
+            "requestId": "delegate:7:call-1",
+            "createdAt": "2026-12-06T12:00:00.000Z"
+          },
+          {
+            "id": "entry-2",
+            "role": "agent",
+            "text": "Yes, tea is on the shared list.",
+            "status": "complete",
+            "createdAt": "2026-12-06T12:00:01.000Z"
+          }
+        ]
+      }
+    },
     "deltaApprovalFromSubagent": {
       "type": "delta",
       "protocolVersion": 1,

@@ -244,6 +244,7 @@ class AgentSummary {
     required this.description,
     required this.threadId,
     required this.appearance,
+    this.delegatedThreadId,
   });
 
   factory AgentSummary.fromJson(Object? value) {
@@ -257,6 +258,7 @@ class AgentSummary {
       subagent: kind == 'sub',
       description: data['description']! as String,
       threadId: data['threadId']! as String,
+      delegatedThreadId: data['delegatedThreadId'] as String?,
       appearance: AgentAppearance.fromJson(data['appearance']),
     );
   }
@@ -270,6 +272,10 @@ class AgentSummary {
   /// The Agent's Thread with the Profile: the Main Agent Thread, or the
   /// Subagent's single direct Thread.
   final String threadId;
+
+  /// A Subagent the Main Agent may ask: its read-only Thread of the questions
+  /// the Main Agent Thread delegated to it.
+  final String? delegatedThreadId;
   final AgentAppearance appearance;
 
   /// This Agent as it looks once the Profile saved [appearance] for it.

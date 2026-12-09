@@ -59,6 +59,9 @@ export function agentsHttp(profiles: Pick<ProfileAccess, "store" | "agentsOf">) 
         kind: agent.kind,
         description: agent.description,
         threadId: agent.threadId,
+        ...(agent.delegatedThreadId === undefined
+          ? {}
+          : { delegatedThreadId: agent.delegatedThreadId }),
         appearance:
           store.agentAppearance(identity.id, agent.id) ??
           defaultAppearance(agent, Math.max(index - 1, 0)),

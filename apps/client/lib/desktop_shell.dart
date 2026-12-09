@@ -30,6 +30,8 @@ class DesktopShell extends StatefulWidget {
     this.onSelectMainAgent,
     this.onSelectSubagent,
     this.onEditSubagent,
+    this.delegatedSelected = false,
+    this.onSelectDelegated,
   });
 
   final AgentAppearance agent;
@@ -63,6 +65,13 @@ class DesktopShell extends StatefulWidget {
 
   /// Opens Edit Agent for one of [subagents].
   final ValueChanged<AgentSummary>? onEditSubagent;
+
+  /// Whether the open Thread is the selected Subagent's delegated Thread
+  /// rather than its direct one.
+  final bool delegatedSelected;
+
+  /// Opens a Subagent's read-only Thread of the Main Agent's questions.
+  final ValueChanged<AgentSummary>? onSelectDelegated;
 
   @override
   State<DesktopShell> createState() => _DesktopShellState();
@@ -166,7 +175,8 @@ class _DesktopShellState extends State<DesktopShell> {
                               onPressed: _selectMainAgent,
                             ),
                           ),
-                          for (final AgentSummary subagent in widget.subagents)
+                          for (final AgentSummary subagent
+                              in widget.subagents) ...<Widget>[
                             _editableAgent(
                               onEdit: widget.onEditSubagent == null
                                   ? null
@@ -181,13 +191,43 @@ class _DesktopShellState extends State<DesktopShell> {
                                 collapsed: _collapsed,
                                 selected:
                                     !_settingsSelected &&
-                                    widget.selectedSubagentId == subagent.id,
+                                    widget.selectedSubagentId == subagent.id &&
+                                    !widget.delegatedSelected,
                                 onPressed: () {
                                   _selectSettings(false);
                                   widget.onSelectSubagent?.call(subagent);
                                 },
                               ),
                             ),
+                            if (subagent.delegatedThreadId != null)
+                              Padding(
+                                key: ValueKey<String>(
+                                  'delegated-${subagent.id}',
+                                ),
+                                padding: EdgeInsets.only(
+                                  left: _collapsed ? 0 : 20,
+                                ),
+                                child: _NavigationButton(
+                                  label:
+                                      '${subagent.appearance.name}: Delegated from ${widget.agent.name}',
+                                  icon: Icon(
+                                    PhosphorIconsLight.arrowBendDownRight,
+                                    size: 18,
+                                    color: subagent.appearance.ink.color,
+                                  ),
+                                  collapsed: _collapsed,
+                                  selected:
+                                      !_settingsSelected &&
+                                      widget.selectedSubagentId ==
+                                          subagent.id &&
+                                      widget.delegatedSelected,
+                                  onPressed: () {
+                                    _selectSettings(false);
+                                    widget.onSelectDelegated?.call(subagent);
+                                  },
+                                ),
+                              ),
+                          ],
                         ],
                       ),
                     ),

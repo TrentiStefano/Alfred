@@ -660,10 +660,14 @@ class ThreadSnapshot {
     this.queued,
     this.agentId,
     this.kind,
+    this.delegatedFrom,
   });
 
   final String id;
   final String agentName;
+
+  /// For a delegated Thread: the Main Agent Thread whose questions it holds.
+  final String? delegatedFrom;
 
   /// The Agent this Thread belongs to, as the Agents list names it.
   final String? agentId;
@@ -687,6 +691,7 @@ class ThreadSnapshot {
         'agentName',
         'agentId',
         'kind',
+        'delegatedFrom',
         'status',
         'messages',
         'approvals',
@@ -720,6 +725,10 @@ class ThreadSnapshot {
         'ThreadSnapshot.agentId',
       ),
       kind: map['kind'] == null ? null : ThreadKind.parse(map['kind']),
+      delegatedFrom: _expectOptionalNonEmptyString(
+        map['delegatedFrom'],
+        'ThreadSnapshot.delegatedFrom',
+      ),
       status: ThreadStatus.parse(map['status']),
       messages: rawMessages
           .map(ThreadMessage.fromJsonObject)
@@ -733,6 +742,7 @@ class ThreadSnapshot {
       'agentName': agentName,
       if (agentId != null) 'agentId': agentId,
       if (kind != null) 'kind': kind!.wireValue,
+      if (delegatedFrom != null) 'delegatedFrom': delegatedFrom,
       'status': status.wireValue,
       'messages': messages
           .map((ThreadMessage message) => message.toJson())

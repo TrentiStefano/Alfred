@@ -42,6 +42,11 @@ export const AgentSummarySchema = z.strictObject({
   description: z.string(),
   /** The Agent's Thread with the Profile: the Main Agent Thread, or a Subagent's direct Thread. */
   threadId: z.string().min(1),
+  /**
+   * A Subagent the Main Agent may delegate to: its read-only Thread of the questions the Main Agent
+   * Thread delegated to it.
+   */
+  delegatedThreadId: z.string().min(1).exactOptional(),
   appearance: AgentAppearanceSchema,
 });
 
