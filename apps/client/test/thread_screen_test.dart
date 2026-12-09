@@ -4290,7 +4290,7 @@ void main() {
     });
   });
 
-  group('iPhone header and Navigation sheet', () {
+  group('iPhone header and Navigation drawer', () {
     testWidgets(
       'displays 3-zone header at 390x844 with contextual right slot and no overflow',
       (WidgetTester tester) async {
@@ -4549,7 +4549,7 @@ void main() {
     );
 
     testWidgets(
-      'Navigation opens a 24px FloatingSurface sheet with drag handle, Agents, Edit Agent, and delegated Threads at 390x844',
+      'Navigation opens a left drawer with Agents, Edit Agent, and delegated Threads at 390x844',
       (WidgetTester tester) async {
         _setViewport(tester, const Size(390, 844));
         const String token = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -4640,7 +4640,7 @@ void main() {
         await tester.tap(find.byTooltip('Navigation'));
         await tester.pumpAndSettle();
 
-        // 24px top-rounded FloatingSurface modal sheet with drag handle.
+        // A left drawer: a FloatingSurface rounded on its right edge.
         final Finder sheetSurfaceFinder = find
             .ancestor(
               of: find.text('Agents'),
@@ -4652,15 +4652,11 @@ void main() {
         );
         expect(
           sheetSurface.borderRadius,
-          const BorderRadius.vertical(top: Radius.circular(AlfredRadii.sheet)),
-        );
-        expect(
-          find.descendant(
-            of: sheetSurfaceFinder,
-            matching: find.bySemanticsLabel('Drag handle'),
+          const BorderRadius.horizontal(
+            right: Radius.circular(AlfredRadii.sheet),
           ),
-          findsOneWidget,
         );
+        expect(tester.getTopLeft(sheetSurfaceFinder).dx, 0);
 
         // Main Agent, Subagent with Edit action, and delegated Thread listed.
         expect(
@@ -4772,8 +4768,141 @@ void main() {
       },
     );
 
+    Future<void> pumpPhoneThread(WidgetTester tester) async {
+      _setViewport(tester, const Size(390, 844));
+      final _MemorySessionStorage storage = _MemorySessionStorage()
+        ..token = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      final List<_FakeWebSocketChannel> channels = <_FakeWebSocketChannel>[];
+      await tester.pumpWidget(
+        AlfredApp(
+          daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+          profileStorage: storage,
+          maxReconnectAttempts: 0,
+          httpClient: MockClient((http.Request request) async {
+            return switch (request.url.path) {
+              '/auth/session' => http.Response(
+                '{"username":"test-owner","owner":true,"passwordChangeRequired":false}',
+                200,
+              ),
+              '/auth/agents/main/appearance' => http.Response('{}', 404),
+              '/auth/agents' => http.Response('{"agents":[]}', 200),
+              _ => http.Response('{}', 200),
+            };
+          }),
+          webSocketChannelFactory: (Uri _) {
+            final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+            channels.add(channel);
+            return channel;
+          },
+        ),
+      );
+      await tester.pump();
+      channels.last.sendFromServer(
+        const DaemonSnapshotMessage(
+          protocolVersion: 1,
+          seq: 0,
+          thread: ThreadSnapshot(
+            id: kDefaultMainThreadId,
+            agentName: kDefaultMainAgentName,
+            status: ThreadStatus.idle,
+            messages: <ThreadMessage>[],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('a left-edge drag pulls the drawer out with the finger, and a '
+        'short drag snaps back', (WidgetTester tester) async {
+      await pumpPhoneThread(tester);
+      expect(find.text('Agents'), findsNothing);
+
+      final TestGesture drag = await tester.startGesture(const Offset(5, 400));
+      await drag.moveBy(const Offset(60, 0));
+      await tester.pump();
+      final double partial = tester.getTopRight(find.byType(Drawer)).dx;
+      await drag.moveBy(const Offset(60, 0));
+      await tester.pump();
+      final double further = tester.getTopRight(find.byType(Drawer)).dx;
+      // Progressive: the drawer is part-way out and keeps following.
+      expect(partial, greaterThan(0));
+      expect(further, greaterThan(partial));
+      expect(find.text('Agents'), findsOneWidget);
+
+      // Letting go well short of halfway snaps it back shut.
+      await drag.moveBy(const Offset(-110, 0));
+      await tester.pump();
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(find.text('Agents'), findsNothing);
+
+      // A long drag opens it for good.
+      final TestGesture open = await tester.startGesture(const Offset(5, 400));
+      await open.moveBy(const Offset(250, 0));
+      await open.up();
+      await tester.pumpAndSettle();
+      expect(find.text('Agents'), findsOneWidget);
+    });
+
+    testWidgets('a drag that starts outside the edge strip does not open it', (
+      WidgetTester tester,
+    ) async {
+      await pumpPhoneThread(tester);
+      final TestGesture drag = await tester.startGesture(const Offset(80, 400));
+      await drag.moveBy(const Offset(250, 0));
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(find.text('Agents'), findsNothing);
+    });
+
+    testWidgets('the drawer closes on a leftward drag, a scrim tap, the back '
+        'gesture and an item tap', (WidgetTester tester) async {
+      await pumpPhoneThread(tester);
+
+      await tester.tap(find.byTooltip('Navigation'));
+      await tester.pumpAndSettle();
+      expect(find.text('Agents'), findsOneWidget);
+      await tester.dragFrom(const Offset(250, 400), const Offset(-200, 0));
+      await tester.pumpAndSettle();
+      expect(find.text('Agents'), findsNothing);
+
+      await tester.tap(find.byTooltip('Navigation'));
+      await tester.pumpAndSettle();
+      await tester.tapAt(const Offset(380, 400));
+      await tester.pumpAndSettle();
+      expect(find.text('Agents'), findsNothing);
+
+      await tester.tap(find.byTooltip('Navigation'));
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Agents'), findsNothing);
+
+      await tester.tap(find.byTooltip('Navigation'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Settings'));
+      await tester.pumpAndSettle();
+      expect(find.text('Agents'), findsNothing);
+      expect(find.text('Permissions'), findsOneWidget);
+    });
+
+    testWidgets('with reduced motion the drawer is out within a short beat', (
+      WidgetTester tester,
+    ) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      await pumpPhoneThread(tester);
+      await tester.tap(find.byTooltip('Navigation'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(tester.getTopLeft(find.byType(Drawer)).dx, 0);
+    });
+
     testWidgets(
-      'Navigation sheet lists the Shopping List once pinned, Profile and Settings, and Reconnect stays in the header at 390x844',
+      'Navigation drawer lists the Shopping List once pinned, Profile and Settings, and Reconnect stays in the header at 390x844',
       (WidgetTester tester) async {
         _setViewport(tester, const Size(390, 844));
         const String token = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -4856,7 +4985,7 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Unpinned, the Navigation sheet lists no Pages.
+        // Unpinned, the Navigation drawer lists no Pages.
         await tester.tap(find.byTooltip('Navigation'));
         await tester.pumpAndSettle();
         expect(find.text('Profile'), findsOneWidget);
@@ -4876,7 +5005,7 @@ void main() {
         await tester.tap(find.byTooltip('Back to Thread'));
         await tester.pumpAndSettle();
 
-        // Pinned, it appears in the Navigation sheet, with no extra badge.
+        // Pinned, it appears in the Navigation drawer, with no extra badge.
         await tester.tap(find.byTooltip('Navigation'));
         await tester.pumpAndSettle();
         expect(find.text('Shopping List'), findsOneWidget);

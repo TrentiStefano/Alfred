@@ -823,6 +823,33 @@ class _ThreadScreenState extends State<ThreadScreen>
         final Widget threadScaffold = Scaffold(
           // The transcript scrolls beneath the floating header.
           extendBodyBehindAppBar: true,
+          // The phone's Navigation menu: a left drawer pulled out by a drag
+          // from the left edge strip (20 pt plus the left safe-area inset),
+          // which follows the finger, or opened by the header button. Only
+          // the Thread has it; pushed pages own that edge for their back swipe.
+          drawer: wide
+              ? null
+              : _MobileNavigationDrawer(
+                  mainAgent: mainAgent,
+                  subagents: subagents,
+                  openSubagentId: _subagent?.id,
+                  delegated: _delegated,
+                  onOpenAgent: _openAgent,
+                  onEditAgent: (AgentSummary? subagent) => unawaited(
+                    subagent == null
+                        ? _editAgent(mainAgent)
+                        : _editSubagent(subagent),
+                  ),
+                  // Pages appear here only once pinned, as in the Desktop
+                  // sidebar.
+                  onShoppingList:
+                      widget.sessionToken != null && _shoppingListPinned
+                      ? _openShoppingList
+                      : null,
+                  onProfile: widget.onProfile,
+                  onSettings: _openHealthScreen,
+                ),
+          drawerEnableOpenDragGesture: !wide && isPhoneLayout(context),
           appBar: AppBar(
             backgroundColor: Colors.transparent,
             centerTitle: !wide,
@@ -849,13 +876,12 @@ class _ThreadScreenState extends State<ThreadScreen>
                   ),
             leading: wide
                 ? null
-                : IconButton(
-                    style: IconButton.styleFrom(shape: const CircleBorder()),
-                    icon: const Icon(PhosphorIconsLight.list),
-                    tooltip: 'Navigation',
-                    onPressed: () => _openMobileNavigationSheet(
-                      mainAgent: mainAgent,
-                      subagents: subagents,
+                : Builder(
+                    builder: (BuildContext header) => IconButton(
+                      style: IconButton.styleFrom(shape: const CircleBorder()),
+                      icon: const Icon(PhosphorIconsLight.list),
+                      tooltip: 'Navigation',
+                      onPressed: Scaffold.of(header).openDrawer,
                     ),
                   ),
             actions: wide
@@ -1207,43 +1233,6 @@ class _ThreadScreenState extends State<ThreadScreen>
       _showApprovals = true;
       _approvalsFocus = focus;
     });
-  }
-
-  /// Opens the rounded Navigation modal bottom sheet on narrow screens.
-  void _openMobileNavigationSheet({
-    required AgentAppearance mainAgent,
-    required List<AgentSummary> subagents,
-  }) {
-    unawaited(
-      showModalBottomSheet<void>(
-        context: context,
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        isScrollControlled: true,
-        useSafeArea: true,
-        shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(
-            top: Radius.circular(AlfredRadii.sheet),
-          ),
-        ),
-        builder: (BuildContext _) => _MobileNavigationSheet(
-          mainAgent: mainAgent,
-          subagents: subagents,
-          openSubagentId: _subagent?.id,
-          delegated: _delegated,
-          onOpenAgent: _openAgent,
-          onEditAgent: (AgentSummary? subagent) => unawaited(
-            subagent == null ? _editAgent(mainAgent) : _editSubagent(subagent),
-          ),
-          // Pages appear here only once pinned, as in the Desktop sidebar.
-          onShoppingList: widget.sessionToken != null && _shoppingListPinned
-              ? _openShoppingList
-              : null,
-          onProfile: widget.onProfile,
-          onSettings: _openHealthScreen,
-        ),
-      ),
-    );
   }
 
   /// The phone's way into the Approvals inbox while any wait, badged with how
@@ -1896,10 +1885,10 @@ class _MobileAgentPill extends StatelessWidget {
   }
 }
 
-/// The phone's Navigation sheet: Agents, their delegated Threads, pinned
-/// Pages, Profile and Settings. Each choice closes the sheet first.
-class _MobileNavigationSheet extends StatelessWidget {
-  const _MobileNavigationSheet({
+/// The phone's Navigation drawer: Agents, their delegated Threads, pinned
+/// Pages, Profile and Settings. Each choice closes the drawer first.
+class _MobileNavigationDrawer extends StatelessWidget {
+  const _MobileNavigationDrawer({
     required this.mainAgent,
     required this.subagents,
     required this.openSubagentId,
@@ -2035,43 +2024,25 @@ class _MobileNavigationSheet extends StatelessWidget {
       );
     }
 
-    return FloatingSurface(
-      borderRadius: const BorderRadius.vertical(
-        top: Radius.circular(AlfredRadii.sheet),
-      ),
-      border: Border(
-        top: BorderSide(color: colors.outlineVariant),
-        left: BorderSide(color: colors.outlineVariant),
-        right: BorderSide(color: colors.outlineVariant),
-      ),
-      child: SafeArea(
-        top: false,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.sizeOf(context).height * 0.85,
-          ),
+    return Drawer(
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      shape: const RoundedRectangleBorder(),
+      child: FloatingSurface(
+        borderRadius: const BorderRadius.horizontal(
+          right: Radius.circular(AlfredRadii.sheet),
+        ),
+        border: Border(
+          top: BorderSide(color: colors.outlineVariant),
+          bottom: BorderSide(color: colors.outlineVariant),
+          right: BorderSide(color: colors.outlineVariant),
+        ),
+        child: SafeArea(
           child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(12, 10, 12, 16),
             child: Column(
-              mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
-                Center(
-                  child: Semantics(
-                    label: 'Drag handle',
-                    child: Container(
-                      width: 36,
-                      height: 4,
-                      margin: const EdgeInsets.only(bottom: 12),
-                      decoration: BoxDecoration(
-                        color: colors.outlineVariant,
-                        borderRadius: BorderRadius.circular(
-                          AlfredRadii.capsule,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
                 sectionHeader('Agents'),
                 agentRow(
                   appearance: mainAgent,

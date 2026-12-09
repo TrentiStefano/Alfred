@@ -327,7 +327,7 @@ async function runViewportScenario(
     if (profile.name === "desktop") {
       await page.getByRole("button", { name: "Settings", exact: true }).first().click();
     } else {
-      // The phone reaches Settings through the Navigation sheet.
+      // The phone reaches Settings through the Navigation drawer.
       await page.getByRole("button", { name: "Navigation" }).click();
       await page.getByRole("button", { name: /^Settings/ }).click();
     }
