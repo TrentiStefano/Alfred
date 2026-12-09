@@ -17,8 +17,10 @@ import 'floating_surface.dart';
 import 'handoff_card.dart';
 import 'health_screen.dart';
 import 'host_update_settings.dart';
+import 'interruption_markers.dart';
 import 'notifications.dart';
 import 'permissions_screen.dart';
+import 'phone_route.dart';
 import 'push_bridge.dart';
 import 'profile_client.dart';
 import 'shopping_list_screen.dart';
@@ -110,8 +112,10 @@ class _ThreadScreenState extends State<ThreadScreen>
   /// Permissions from a link.
   int _settingsRequest = 0;
   // A notification's deep link opens the Approvals inbox on that Approval.
-  late bool _showApprovals = widget.initialApprovalId != null;
-  late String? _approvalsFocus = widget.initialApprovalId;
+  // On the phone it opens as a page instead; see [didChangeDependencies].
+  bool _showApprovals = false;
+  String? _approvalsFocus;
+  bool _deepLinkHandled = false;
   AgentAppearance? _savedAppearance;
   bool _appearanceLoaded = false;
   int _appearanceRequest = 0;
@@ -434,7 +438,23 @@ class _ThreadScreenState extends State<ThreadScreen>
   /// Opens the Permissions page from a link elsewhere, such as the Shopping
   /// List's settings: in Settings on the desktop, as a page on a phone.
   void _openPermissions() {
-    if (_profiles == null) return;
+    final ProfileClient? profiles = _profiles;
+    final String? token = widget.sessionToken;
+    if (profiles == null) return;
+    if (isPhoneLayout(context)) {
+      if (token == null) return;
+      unawaited(
+        pushPhonePage<void>(
+          context,
+          (BuildContext page) => _permissionsPage(
+            profiles,
+            token,
+            onBack: () => unawaited(Navigator.of(page).maybePop()),
+          ),
+        ),
+      );
+      return;
+    }
     setState(() {
       _showShoppingList = false;
       _showPermissions = true;
@@ -442,29 +462,104 @@ class _ThreadScreenState extends State<ThreadScreen>
     });
   }
 
+  Widget _permissionsPage(
+    ProfileClient profiles,
+    String token, {
+    required VoidCallback onBack,
+  }) => PermissionsScreen(
+    key: ValueKey<String>('permissions-$token'),
+    client: _client,
+    profiles: profiles,
+    token: token,
+    owner: widget.owner,
+    onBack: onBack,
+  );
+
+  Widget _shoppingListPage(String token, {required VoidCallback onBack}) =>
+      ShoppingListScreen(
+        key: ValueKey<String>('shopping-list-$token'),
+        baseUri: widget.daemonBaseUri,
+        token: token,
+        httpClient: widget.httpClient,
+        onBack: onBack,
+        onPinnedChanged: (bool pinned) =>
+            setState(() => _shoppingListPinned = pinned),
+        onOpenPermissions: _profiles == null ? null : _openPermissions,
+      );
+
+  Widget _approvalsPage({
+    required String? focusId,
+    required VoidCallback onBack,
+    required VoidCallback onShowAll,
+  }) => ApprovalsScreen(
+    client: _client,
+    focusId: focusId,
+    onBack: onBack,
+    onShowAll: onShowAll,
+    canAllowFromNowOn: _canAllowFromNowOn,
+    agentOf: _agentOf,
+  );
+
+  /// Opens the Shopping List: a page on the phone, in place on the Desktop.
+  void _openShoppingList() {
+    final String? token = widget.sessionToken;
+    if (!isPhoneLayout(context)) {
+      setState(() => _showShoppingList = true);
+      return;
+    }
+    if (token == null) return;
+    unawaited(
+      pushPhonePage<void>(
+        context,
+        (BuildContext page) => _shoppingListPage(
+          token,
+          onBack: () => unawaited(Navigator.of(page).maybePop()),
+        ),
+      ),
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_deepLinkHandled) return;
+    _deepLinkHandled = true;
+    final String? approvalId = widget.initialApprovalId;
+    if (approvalId == null) return;
+    // A notification's deep link opens the Approvals inbox on that Approval,
+    // with the Thread beneath on the phone.
+    if (isPhoneLayout(context)) {
+      WidgetsBinding.instance.addPostFrameCallback((Duration _) {
+        if (mounted) _openApprovals(focus: approvalId);
+      });
+    } else {
+      _showApprovals = true;
+      _approvalsFocus = approvalId;
+    }
+  }
+
   void _onPermissionsRequested() => _openPermissions();
 
   void _openHealthScreen() {
     unawaited(
-      Navigator.of(context).push<void>(
-        MaterialPageRoute<void>(
-          builder: (BuildContext _) => HealthCheckScreen(
-            daemonBaseUri: widget.daemonBaseUri,
-            httpClient: widget.httpClient,
-            toggleTheme: widget.toggleTheme,
-            notifications: _notifications,
-            desktopUpdates: widget.desktopUpdateSettings,
-            hostSettings: _hostSettings(),
-            dictationSettings: _voice == null
-                ? null
-                : DictationSettingsTile(settings: _dictation),
-            onPermissions: _profiles == null
-                ? null
-                : () {
-                    Navigator.of(context).pop();
-                    setState(() => _showPermissions = true);
-                  },
-          ),
+      pushPhonePage<void>(
+        context,
+        (BuildContext _) => HealthCheckScreen(
+          daemonBaseUri: widget.daemonBaseUri,
+          httpClient: widget.httpClient,
+          toggleTheme: widget.toggleTheme,
+          notifications: _notifications,
+          desktopUpdates: widget.desktopUpdateSettings,
+          hostSettings: _hostSettings(),
+          dictationSettings: _voice == null
+              ? null
+              : DictationSettingsTile(settings: _dictation),
+          onPermissions: _profiles == null
+              ? null
+              : () {
+                  Navigator.of(context).pop();
+                  _openPermissions();
+                },
         ),
       ),
     );
@@ -609,11 +704,27 @@ class _ThreadScreenState extends State<ThreadScreen>
     return saved;
   }
 
-  Future<void> _editAgent(AgentAppearance appearance) async {
-    final AgentAppearance? saved = await showDialog<AgentAppearance>(
+  /// Shows the Agent editor: a page on the phone, a dialog elsewhere.
+  Future<AgentAppearance?> _showAgentEditor(
+    AgentEditor Function(bool page) editor,
+  ) {
+    if (isPhoneLayout(context)) {
+      return pushPhonePage<AgentAppearance>(
+        context,
+        (BuildContext _) => editor(true),
+      );
+    }
+    return showDialog<AgentAppearance>(
       context: context,
-      builder: (BuildContext context) => AgentEditor(
+      builder: (BuildContext _) => editor(false),
+    );
+  }
+
+  Future<void> _editAgent(AgentAppearance appearance) async {
+    final AgentAppearance? saved = await _showAgentEditor(
+      (bool page) => AgentEditor(
         appearance: appearance,
+        asPage: page,
         onSave:
             widget.saveAgentAppearance ??
             (_appearanceLoaded ? _saveAgentAppearance : null),
@@ -627,10 +738,10 @@ class _ThreadScreenState extends State<ThreadScreen>
   Future<void> _editSubagent(AgentSummary subagent) async {
     final ProfileClient? profiles = _profiles;
     final String? token = widget.sessionToken;
-    final AgentAppearance? saved = await showDialog<AgentAppearance>(
-      context: context,
-      builder: (BuildContext context) => AgentEditor(
+    final AgentAppearance? saved = await _showAgentEditor(
+      (bool page) => AgentEditor(
         appearance: subagent.appearance,
+        asPage: page,
         onSave: profiles == null || token == null
             ? null
             : (AgentAppearance appearance) => profiles.saveAgentAppearance(
@@ -679,7 +790,7 @@ class _ThreadScreenState extends State<ThreadScreen>
             status == ThreadConnectionStatus.disconnected ||
             status == ThreadConnectionStatus.error;
 
-        final bool wide = MediaQuery.sizeOf(context).width >= 720;
+        final bool wide = MediaQuery.sizeOf(context).width >= kWideLayoutWidth;
         final TargetPlatform? menuPlatform = desktopMenuPlatform;
         final bool delegated = thread?.kind == ThreadKind.delegated;
         final List<Widget> banners = <Widget>[
@@ -753,8 +864,7 @@ class _ThreadScreenState extends State<ThreadScreen>
                       IconButton(
                         tooltip: 'Shopping List',
                         icon: const Icon(Icons.shopping_basket_outlined),
-                        onPressed: () =>
-                            setState(() => _showShoppingList = true),
+                        onPressed: _openShoppingList,
                       ),
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -798,8 +908,7 @@ class _ThreadScreenState extends State<ThreadScreen>
                         ),
                         tooltip: 'Shopping List',
                         icon: const Icon(Icons.shopping_basket_outlined),
-                        onPressed: () =>
-                            setState(() => _showShoppingList = true),
+                        onPressed: _openShoppingList,
                       ),
                   ],
           ),
@@ -916,48 +1025,35 @@ class _ThreadScreenState extends State<ThreadScreen>
               )
             : threadScaffold;
         final String? token = widget.sessionToken;
+        // On the phone these open as pages (see [pushPhonePage]); the flags
+        // below are the Desktop's in-place screens.
         final Widget? shoppingListPage = _showShoppingList && token != null
-            ? ShoppingListScreen(
-                key: ValueKey<String>('shopping-list-$token'),
-                baseUri: widget.daemonBaseUri,
-                token: token,
-                httpClient: widget.httpClient,
+            ? _shoppingListPage(
+                token,
                 onBack: () => setState(() => _showShoppingList = false),
-                onPinnedChanged: (bool pinned) =>
-                    setState(() => _shoppingListPinned = pinned),
-                onOpenPermissions: _profiles == null ? null : _openPermissions,
               )
             : null;
         final Widget? approvalsPage = _showApprovals
-            ? ApprovalsScreen(
-                client: _client,
+            ? _approvalsPage(
                 focusId: _approvalsFocus,
                 onBack: () => setState(() {
                   _showApprovals = false;
                   _approvalsFocus = null;
                 }),
                 onShowAll: () => setState(() => _approvalsFocus = null),
-                canAllowFromNowOn: _canAllowFromNowOn,
-                agentOf: _agentOf,
               )
             : null;
         final ProfileClient? profiles = _profiles;
         final Widget? permissionsPage =
             _showPermissions && token != null && profiles != null
-            ? PermissionsScreen(
-                key: ValueKey<String>('permissions-$token'),
-                client: _client,
-                profiles: profiles,
-                token: token,
-                owner: widget.owner,
+            ? _permissionsPage(
+                profiles,
+                token,
                 onBack: () => setState(() => _showPermissions = false),
               )
             : null;
         if (!wide && menuPlatform == null) {
-          return approvalsPage ??
-              permissionsPage ??
-              shoppingListPage ??
-              threadView;
+          return threadView;
         }
         final Widget mainView = approvalsPage ?? shoppingListPage ?? threadView;
         return DesktopShell(
@@ -977,7 +1073,7 @@ class _ThreadScreenState extends State<ThreadScreen>
           toggleThreadDetails: _toggleDetails,
           toggleTheme: widget.toggleTheme,
           onProfile: widget.onProfile,
-          onShoppingList: () => setState(() => _showShoppingList = true),
+          onShoppingList: _openShoppingList,
           onApprovals: _openApprovals,
           approvalsCount: _client.pendingApprovals.length,
           shoppingListPinned:
@@ -1059,6 +1155,9 @@ class _ThreadScreenState extends State<ThreadScreen>
       );
     }
 
+    final Map<String, int> interruptedAt = thread == null
+        ? const <String, int>{}
+        : interruptionOffsets(thread);
     return ListView.separated(
       padding: const EdgeInsets.all(16).add(padding),
       itemCount: messages.length + _shoppingDrafts.length,
@@ -1076,15 +1175,37 @@ class _ThreadScreenState extends State<ThreadScreen>
         final ThreadMessage message = messages[index];
         final HandoffSuggestion? handoff = message.handoff;
         if (handoff != null) return _buildHandoff(handoff);
-        return _MessageBubble(message: message, agent: agent);
+        return _MessageBubble(
+          message: message,
+          agent: agent,
+          interruptedAt: interruptedAt[message.id],
+        );
       },
     );
   }
 
-  void _openApprovals() {
+  void _openApprovals({String? focus}) {
+    if (isPhoneLayout(context)) {
+      final ValueNotifier<String?> focused = ValueNotifier<String?>(focus);
+      unawaited(
+        pushPhonePage<void>(
+          context,
+          (BuildContext page) => ValueListenableBuilder<String?>(
+            valueListenable: focused,
+            builder: (BuildContext _, String? focusId, Widget? _) =>
+                _approvalsPage(
+                  focusId: focusId,
+                  onBack: () => unawaited(Navigator.of(page).maybePop()),
+                  onShowAll: () => focused.value = null,
+                ),
+          ),
+        ).whenComplete(focused.dispose),
+      );
+      return;
+    }
     setState(() {
       _showApprovals = true;
-      _approvalsFocus = null;
+      _approvalsFocus = focus;
     });
   }
 
@@ -1116,7 +1237,7 @@ class _ThreadScreenState extends State<ThreadScreen>
           ),
           // Pages appear here only once pinned, as in the Desktop sidebar.
           onShoppingList: widget.sessionToken != null && _shoppingListPinned
-              ? () => setState(() => _showShoppingList = true)
+              ? _openShoppingList
               : null,
           onProfile: widget.onProfile,
           onSettings: _openHealthScreen,
@@ -2210,10 +2331,34 @@ class _ErrorBanner extends StatelessWidget {
 }
 
 class _MessageBubble extends StatelessWidget {
-  const _MessageBubble({required this.message, required this.agent});
+  const _MessageBubble({
+    required this.message,
+    required this.agent,
+    this.interruptedAt,
+  });
 
   final ThreadMessage message;
   final AgentAppearance agent;
+
+  /// Where in an Agent message the Profile stopped listening, if they did.
+  final int? interruptedAt;
+
+  /// The Agent's text, with the Interrupted marker where the Profile stopped.
+  Widget _agentText(BuildContext context, ColorScheme colors) {
+    final TextStyle style = TextStyle(color: colors.onSurface);
+    final int? cut = interruptedAt;
+    if (cut == null) return Text(message.text, style: style);
+    final String before = message.text.substring(0, cut).trimRight();
+    final String after = message.text.substring(cut).trimLeft();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        if (before.isNotEmpty) Text(before, style: style),
+        const _InterruptedMarker(),
+        if (after.isNotEmpty) Text(after, style: style),
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -2237,9 +2382,12 @@ class _MessageBubble extends StatelessWidget {
             ),
           );
 
+    final int? cut = interruptedAt;
     return Semantics(
       container: true,
-      label: '$speaker (${message.status.wireValue}): ${message.text}',
+      label:
+          '$speaker (${message.status.wireValue}): ${message.text}'
+          '${cut == null ? '' : ' (interrupted)'}',
       excludeSemantics: true,
       child: isOwner
           ? Align(
@@ -2298,11 +2446,40 @@ class _MessageBubble extends StatelessWidget {
                     ],
                   ),
                   const SizedBox(height: 6),
-                  Text(message.text, style: TextStyle(color: colors.onSurface)),
+                  _agentText(context, colors),
                   ?statusLine,
                 ],
               ),
             ),
+    );
+  }
+}
+
+/// The small marker after the last sentence the Profile heard.
+class _InterruptedMarker extends StatelessWidget {
+  const _InterruptedMarker();
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        key: const ValueKey<String>('interrupted-marker'),
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(Icons.pause_circle_outline, size: 14, color: colors.outline),
+          const SizedBox(width: 4),
+          Text(
+            'Interrupted',
+            style: TextStyle(
+              color: colors.outline,
+              fontSize: 11,
+              fontStyle: FontStyle.italic,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

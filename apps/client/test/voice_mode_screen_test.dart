@@ -102,6 +102,7 @@ void main() {
   late List<_FakeChannel> channels;
   late Completer<http.Response> reply;
   late VoiceInput voice;
+  late List<Map<String, Object?>> interruptions;
   var ended = 0;
   late List<Completer<void>> holds;
 
@@ -124,10 +125,17 @@ void main() {
     channels = <_FakeChannel>[];
     holds = <Completer<void>>[];
     reply = Completer<http.Response>();
+    interruptions = <Map<String, Object?>>[];
     voice = VoiceInput.available(
       daemon: Uri.parse('http://127.0.0.1:4040'),
       token: 't',
-      httpClient: MockClient((http.Request request) => reply.future),
+      httpClient: MockClient((http.Request request) {
+        if (request.url.path == '/voice/interrupt') {
+          interruptions.add(jsonDecode(request.body) as Map<String, Object?>);
+          return Future<http.Response>.value(http.Response('', 204));
+        }
+        return reply.future;
+      }),
       onFinal: (String _) {},
       onVoiceTurn: (String _) => 'req-1',
       onDraft: (String _) {},
@@ -636,6 +644,40 @@ void main() {
     await tester.pump();
     expect(phase(tester), 'Listening');
     expect(audio.started, 2);
+  });
+
+  testWidgets('tapping the shape while Speaking interrupts and listens again', (
+    WidgetTester tester,
+  ) async {
+    await pumpScreen(tester);
+    await toSpeaking(tester);
+    expect(phase(tester), 'Speaking');
+    await tester.tap(find.byKey(const ValueKey<String>('voice-shape-tap')));
+    await tester.pump();
+    await tester.pump();
+    expect(audio.interrupted, greaterThan(0));
+    expect(audio.started, 2, reason: 'the microphone reopens');
+    channels.last.send(<String, Object?>{'type': 'ready'});
+    await tester.pump();
+    expect(phase(tester), 'Listening');
+    expect(interruptions, <Map<String, Object?>>[
+      <String, Object?>{'requestId': 'req-1', 'afterSentence': -1},
+    ]);
+  });
+
+  testWidgets('tapping the shape while Thinking or Listening does nothing', (
+    WidgetTester tester,
+  ) async {
+    await pumpScreen(tester);
+    await tester.tap(find.byKey(const ValueKey<String>('voice-shape-tap')));
+    await tester.pump();
+    expect(phase(tester), 'Listening');
+    await toThinking(tester);
+    await tester.tap(find.byKey(const ValueKey<String>('voice-shape-tap')));
+    await tester.pump();
+    expect(phase(tester), 'Thinking');
+    expect(interruptions, isEmpty);
+    expect(audio.started, 1);
   });
 
   testWidgets('tapping End leaves Voice mode', (WidgetTester tester) async {

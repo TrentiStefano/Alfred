@@ -12,6 +12,7 @@ import {
   Harness,
   LiveDoc,
   ToolResultEntry,
+  UserEntry,
   createRegistry,
   defineDoc,
   type AgentChange,
@@ -31,6 +32,7 @@ import {
   DEFAULT_MAIN_THREAD_ID,
   type AgentActivity,
   type DeltaEvent,
+  type Interruption,
   type QueuedMessage,
   type ThreadMessage,
   type ThreadSnapshot,
@@ -47,6 +49,7 @@ import {
   AgentRuntimeError,
   type AgentRuntime,
   type DelegatedQuestion,
+  type RecordInterruptionInput,
   type SubmitInput,
   type SubmitResult,
   type ThreadDeltaEvent,
@@ -54,7 +57,11 @@ import {
 } from "./agent-runtime.ts";
 import {
   ALFRED_DELEGATION_ENTRY_KIND,
+  ALFRED_INTERRUPTION_ENTRY_KIND,
   ALFRED_OWNER_ENTRY_KIND,
+  interruptionNote,
+  interruptionOf,
+  type InterruptionRecord,
   projectEntry,
   projectLiveGeneration,
   projectQueued,
@@ -189,7 +196,7 @@ function mapEntriesToMessages(
 
   for (const entry of entries) {
     const projected = projectEntry(entry);
-    if (projected === undefined) {
+    if (projected === undefined || projected.kind === "interruption") {
       continue;
     }
     lastCreatedAt = projected.createdAt;
@@ -448,6 +455,15 @@ export async function createPiDurableAgentRuntime(
   await conversation.configure(agentChange, BACKGROUND_CONTEXT);
 
   /** One Thread this runtime serves: a conversation of its Harness, projected into Thread terms. */
+  /** The interruption as the protocol carries it, without the sentence only the Agent is told. */
+  function toInterruption(record: InterruptionRecord): Interruption {
+    return {
+      requestId: record.requestId,
+      afterSentence: record.afterSentence,
+      offset: record.offset,
+    };
+  }
+
   interface ThreadView {
     threadId: string;
     conversation: Conversation;
@@ -500,7 +516,7 @@ export async function createPiDurableAgentRuntime(
     for (const entry of cachedEntries) {
       lastProcessedEntryId = Math.max(lastProcessedEntryId, entry.id);
       const projected = projectEntry(entry);
-      if (projected === undefined) {
+      if (projected === undefined || projected.kind === "interruption") {
         continue;
       }
       lastCreatedAt = projected.createdAt;
@@ -560,6 +576,10 @@ export async function createPiDurableAgentRuntime(
 
         const projected = projectEntry(entry);
         if (projected === undefined) {
+          continue;
+        }
+        if (projected.kind === "interruption") {
+          emitDelta({ kind: "interrupted", interruption: toInterruption(projected.interruption) });
           continue;
         }
         lastCreatedAt = projected.createdAt;
@@ -760,6 +780,10 @@ export async function createPiDurableAgentRuntime(
 
     function snapshot(): ThreadSnapshot {
       const activity = activityOf(cachedLive);
+      const interruptions = cachedEntries.flatMap((entry) => {
+        const projected = projectEntry(entry);
+        return projected?.kind === "interruption" ? [toInterruption(projected.interruption)] : [];
+      });
       return {
         id: threadId,
         agentName: agentDef.name,
@@ -772,6 +796,7 @@ export async function createPiDurableAgentRuntime(
           : {}),
         ...(cachedQueued.length > 0 ? { queued: cachedQueued } : {}),
         ...(activity !== undefined ? { activity } : {}),
+        ...(interruptions.length > 0 ? { interruptions } : {}),
       };
     }
 
@@ -916,6 +941,23 @@ export async function createPiDurableAgentRuntime(
     return { status: "answered", answer, toolResults };
   }
 
+  /**
+   * Where the Profile stopped listening to the Agent's last spoken reply, unless they have said
+   * something since: the latest interruption entry after the latest Owner entry.
+   */
+  async function unheardReply(): Promise<InterruptionRecord | undefined> {
+    let cursor: Cursor | undefined;
+    do {
+      const page = await conversation.entries({}, ENTRY_SCAN_PAGE_SIZE, cursor, BACKGROUND_CONTEXT);
+      for (const entry of page.items) {
+        if (entry.kind === ALFRED_INTERRUPTION_ENTRY_KIND) return interruptionOf(entry.data);
+        if (entry.kind === ALFRED_OWNER_ENTRY_KIND || UserEntry.is(entry)) return undefined;
+      }
+      cursor = page.next;
+    } while (cursor !== undefined);
+    return undefined;
+  }
+
   /** The Approvals still pending for calls this Agent made in `threadId`, whose work was stopped. */
   function cancelApprovals(threadId: string): void {
     if (options.approvals === undefined) return;
@@ -993,6 +1035,8 @@ export async function createPiDurableAgentRuntime(
 
       await ensureModelsLoaded();
 
+      const interrupted = await unheardReply();
+      const note = interrupted === undefined ? undefined : interruptionNote(interrupted);
       const admission = await conversation.commit(async (tx) => {
         const existing = await tx.submissionByRequest(conversation.id, input.requestId);
         if (existing !== undefined) {
@@ -1008,11 +1052,20 @@ export async function createPiDurableAgentRuntime(
 
         const submissionId = await conversation.admit(tx, {
           type: "input",
-          content: input.text,
+          content:
+            note === undefined
+              ? input.text
+              : `${note}
+
+${input.text}`,
           requestId: input.requestId,
           entry: {
             kind: ALFRED_OWNER_ENTRY_KIND,
-            data: { requestId: input.requestId },
+            // The Thread shows what the Owner said; the note is only for the Agent.
+            data:
+              note === undefined
+                ? { requestId: input.requestId }
+                : { requestId: input.requestId, text: input.text },
           },
         });
         return { submissionId, deduplicated: false };
@@ -1024,6 +1077,36 @@ export async function createPiDurableAgentRuntime(
         submissionId: String(admission.submissionId),
         deduplicated: admission.deduplicated,
       };
+    },
+
+    async recordInterruption(input: RecordInterruptionInput): Promise<{ deduplicated: boolean }> {
+      if (input.threadId !== mainThreadId) {
+        await viewFor(input.threadId);
+        throw new AgentRuntimeError(
+          "invalid_state",
+          "Only the Main Agent Thread has spoken replies.",
+          { threadId: input.threadId, requestId: input.interruption.requestId },
+        );
+      }
+      const requestId = `interrupt:${input.interruption.requestId}`;
+      return conversation.commit(async (tx) => {
+        const existing = await tx.submissionByRequest(conversation.id, requestId);
+        if (existing !== undefined) return { deduplicated: true };
+        await conversation.admit(tx, {
+          type: "write",
+          requestId,
+          entry: {
+            kind: ALFRED_INTERRUPTION_ENTRY_KIND,
+            data: {
+              requestId: input.interruption.requestId,
+              afterSentence: input.interruption.afterSentence,
+              offset: input.interruption.offset,
+              ...(input.sentence === undefined ? {} : { sentence: input.sentence }),
+            },
+          },
+        });
+        return { deduplicated: false };
+      }, BACKGROUND_CONTEXT);
     },
 
     async delegate(request: DelegatedQuestion): Promise<{ settled: Promise<DelegatedAnswer> }> {

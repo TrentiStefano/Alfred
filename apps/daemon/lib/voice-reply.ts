@@ -39,7 +39,7 @@ function letters(text: string): number {
   return (text.match(/\p{L}/gu) ?? []).length;
 }
 
-function replyText(thread: ThreadSnapshot, requestId: string) {
+export function replyText(thread: ThreadSnapshot, requestId: string) {
   const ownerIndex = thread.messages.findLastIndex(
     (message) => message.role === "owner" && message.requestId === requestId,
   );

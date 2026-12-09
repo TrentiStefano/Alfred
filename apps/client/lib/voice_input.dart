@@ -121,6 +121,9 @@ class VoiceInput extends ChangeNotifier {
   /// -1. After an interrupt this marks where the Profile stopped listening.
   int lastFinishedIndex = -1;
 
+  /// The request id of the turn whose reply is being fetched or played.
+  String? _replyRequestId;
+
   _Stage _stage = _Stage.idle;
   final ListQueue<_Clip> _clips = ListQueue<_Clip>();
   bool _streamDone = false;
@@ -309,6 +312,7 @@ class VoiceInput extends ChangeNotifier {
     _streamDone = false;
     currentSentence = null;
     lastFinishedIndex = -1;
+    _replyRequestId = requestId;
     try {
       final http.AbortableRequest request =
           http.AbortableRequest(
@@ -438,8 +442,15 @@ class VoiceInput extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Stops Alfred speaking and, unless Muted, opens the microphone again. The
+  /// Thread keeps the whole reply and shows an Interrupted marker after the
+  /// last sentence that played to the end. Does nothing unless Speaking.
   void interrupt() {
     if (!speaking) return;
+    final String? requestId = _replyRequestId;
+    if (requestId != null) {
+      unawaited(_reportInterruption(requestId, lastFinishedIndex));
+    }
     _replyAbort?.complete();
     _replyAbort = null;
     _clips.clear();
@@ -453,6 +464,27 @@ class VoiceInput extends ChangeNotifier {
       notifyListeners();
     } else {
       unawaited(_openRecording());
+    }
+  }
+
+  /// Tells the daemon where the Profile stopped listening, so the Thread
+  /// keeps the marker on every device and the Agent hears of it with the next
+  /// turn. A failure only loses the marker: the Profile has moved on.
+  Future<void> _reportInterruption(String requestId, int afterSentence) async {
+    try {
+      await httpClient.post(
+        daemon.resolve('/voice/interrupt'),
+        headers: <String, String>{
+          'authorization': 'Bearer $token',
+          'content-type': 'application/json',
+        },
+        body: jsonEncode(<String, Object>{
+          'requestId': requestId,
+          'afterSentence': afterSentence,
+        }),
+      );
+    } on Object {
+      // The Thread reports its own connection state.
     }
   }
 

@@ -592,6 +592,56 @@
         ]
       }
     },
+    "snapshotWithInterruption": {
+      "type": "snapshot",
+      "protocolVersion": 1,
+      "seq": 14,
+      "thread": {
+        "id": "main",
+        "agentName": "Alfred",
+        "agentId": "main",
+        "kind": "main",
+        "status": "idle",
+        "messages": [
+          {
+            "id": "entry-1",
+            "role": "owner",
+            "text": "What is on the list?",
+            "status": "complete",
+            "requestId": "req-020",
+            "createdAt": "2026-04-16T09:30:00.000Z"
+          },
+          {
+            "id": "entry-2",
+            "role": "agent",
+            "text": "The bread is on the list. The milk is too.",
+            "status": "complete",
+            "createdAt": "2026-04-16T09:30:02.000Z"
+          }
+        ],
+        "interruptions": [
+          {
+            "requestId": "req-020",
+            "afterSentence": 0,
+            "offset": 25
+          }
+        ]
+      }
+    },
+    "deltaInterrupted": {
+      "type": "delta",
+      "protocolVersion": 1,
+      "threadId": "main",
+      "seq": 15,
+      "event": {
+        "kind": "interrupted",
+        "interruption": {
+          "requestId": "req-020",
+          "afterSentence": -1,
+          "offset": 0
+        }
+      }
+    },
     "deltaHandoff": {
       "type": "delta",
       "protocolVersion": 1,

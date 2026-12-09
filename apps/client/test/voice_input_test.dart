@@ -85,6 +85,7 @@ void main() {
   late StreamController<List<int>> body;
   late bool aborted;
   late int replyRequests;
+  late List<Map<String, Object?>> interruptions;
   late VoiceInput voice;
 
   Future<void> speakTurn() async {
@@ -106,6 +107,7 @@ void main() {
     body = StreamController<List<int>>();
     aborted = false;
     replyRequests = 0;
+    interruptions = <Map<String, Object?>>[];
     voice = VoiceInput.available(
       daemon: Uri.parse('http://127.0.0.1:4040'),
       token: 't',
@@ -117,7 +119,7 @@ void main() {
       onVoiceTurn: (String _) => 'turn-1',
       httpClient: MockClient.streaming((
         http.BaseRequest request,
-        http.ByteStream _,
+        http.ByteStream bodyStream,
       ) async {
         if (request.url.path == '/voice/status') {
           return http.StreamedResponse(
@@ -126,6 +128,14 @@ void main() {
             ),
             200,
           );
+        }
+        if (request.url.path == '/voice/interrupt') {
+          interruptions.add(
+            jsonDecode(utf8.decode(await bodyStream.toBytes()))
+                as Map<String, Object?>,
+          );
+          expect(request.headers['authorization'], 'Bearer t');
+          return http.StreamedResponse(const Stream<List<int>>.empty(), 204);
         }
         replyRequests++;
         unawaited(
@@ -186,8 +196,19 @@ void main() {
       expect(voice.currentSentence, isNull);
       expect(voice.lastFinishedIndex, 0);
       expect(voice.speaking, isFalse);
+      expect(interruptions, <Map<String, Object?>>[
+        <String, Object?>{'requestId': 'turn-1', 'afterSentence': 0},
+      ]);
     },
   );
+
+  test('interrupting when nothing is being spoken reports nothing', () async {
+    await speakTurn();
+    voice.interrupt();
+    await pumpEventQueue();
+    expect(aborted, isFalse);
+    expect(interruptions, isEmpty);
+  });
 
   test('ending voice mode cancels the request', () async {
     await speakTurn();
