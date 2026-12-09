@@ -25,6 +25,7 @@ import 'shopping_list_screen.dart';
 import 'ws_client.dart';
 import 'web_install.dart';
 import 'voice_input.dart';
+import 'voice_mode_screen.dart';
 import 'voice_audio.dart';
 import 'ws_protocol.dart';
 
@@ -708,18 +709,22 @@ class _ThreadScreenState extends State<ThreadScreen>
             ),
           _buildWaiting(),
         ];
-        final Widget threadView = Scaffold(
+        final Widget threadScaffold = Scaffold(
           // The transcript scrolls beneath the floating header.
           extendBodyBehindAppBar: true,
           appBar: AppBar(
             backgroundColor: Colors.transparent,
             centerTitle: !wide,
             shape: const Border(),
-            flexibleSpace: FloatingSurface(
-              border: Border(
-                bottom: BorderSide(color: FloatingSurface.hairline(context)),
-              ),
-            ),
+            flexibleSpace: wide
+                ? FloatingSurface(
+                    border: Border(
+                      bottom: BorderSide(
+                        color: FloatingSurface.hairline(context),
+                      ),
+                    ),
+                  )
+                : const _PhoneHeaderScrim(),
             title: wide
                 ? Text(agentName, overflow: TextOverflow.ellipsis)
                 : _MobileAgentPill(
@@ -882,6 +887,31 @@ class _ThreadScreenState extends State<ThreadScreen>
             ],
           ),
         );
+        final VoiceInput? voice = _voice;
+        // Voice mode covers the Thread, which keeps its state beneath.
+        final Widget threadView =
+            voice != null && voice.handsFree && voice.active
+            ? Stack(
+                children: <Widget>[
+                  threadScaffold,
+                  Positioned.fill(
+                    child: VoiceModeScreen(
+                      voice: voice,
+                      agent: agent,
+                      onEnd: voice.cancel,
+                      activity: thread?.activity == null
+                          ? null
+                          : _buildActivity(
+                              thread!.activity!,
+                              thread,
+                              agent,
+                              mainAgent,
+                            ),
+                    ),
+                  ),
+                ],
+              )
+            : threadScaffold;
         final String? token = widget.sessionToken;
         final Widget? shoppingListPage = _showShoppingList && token != null
             ? ShoppingListScreen(
@@ -2576,6 +2606,47 @@ class _DelegatedNote extends StatelessWidget {
           textAlign: TextAlign.center,
         ),
       ),
+    );
+  }
+}
+
+/// The phone header's backdrop: the scaffold background at the very top,
+/// behind the status bar, fading to transparent below the header so the
+/// transcript stays faintly visible. Under high contrast it is an opaque
+/// surface with a hairline instead.
+class _PhoneHeaderScrim extends StatelessWidget {
+  const _PhoneHeaderScrim();
+
+  @override
+  Widget build(BuildContext context) {
+    final Color background = Theme.of(context).scaffoldBackgroundColor;
+    if (MediaQuery.highContrastOf(context)) {
+      return DecoratedBox(
+        key: const ValueKey<String>('phone-header-scrim'),
+        decoration: BoxDecoration(
+          color: background,
+          border: Border(
+            bottom: BorderSide(color: FloatingSurface.hairline(context)),
+          ),
+        ),
+        child: const SizedBox.expand(),
+      );
+    }
+    return DecoratedBox(
+      key: const ValueKey<String>('phone-header-scrim'),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: <Color>[
+            background,
+            background.withValues(alpha: 0.9),
+            background.withValues(alpha: 0),
+          ],
+          stops: const <double>[0, 0.55, 1],
+        ),
+      ),
+      child: const SizedBox.expand(),
     );
   }
 }

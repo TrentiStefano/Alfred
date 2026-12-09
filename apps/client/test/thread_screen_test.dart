@@ -14,6 +14,7 @@ import 'package:alfred_client/profile_client.dart';
 import 'package:alfred_client/push_bridge.dart';
 import 'package:alfred_client/thread_screen.dart';
 import 'package:alfred_client/voice_audio.dart';
+import 'package:alfred_client/voice_mode_screen.dart';
 import 'package:alfred_client/ws_client.dart';
 import 'package:alfred_client/ws_protocol.dart';
 import 'package:flutter/gestures.dart';
@@ -467,6 +468,56 @@ Finder _inInbox(Finder finder) => find.descendant(
 );
 
 void main() {
+  group('phone header scrim', () {
+    final Finder scrim = find.byKey(
+      const ValueKey<String>('phone-header-scrim'),
+    );
+
+    testWidgets('fades from the top of the screen, behind the status bar', (
+      WidgetTester tester,
+    ) async {
+      _setViewport(tester, const Size(390, 844));
+      tester.view.padding = const FakeViewPadding(top: 47);
+      await _pumpWaitingThread(tester);
+
+      final Rect box = tester.getRect(scrim);
+      expect(box.top, 0);
+      expect(box.height, greaterThan(47 + 40));
+      expect(
+        tester.getTopLeft(find.byTooltip('Navigation')).dy,
+        greaterThanOrEqualTo(47),
+      );
+      final BoxDecoration decoration =
+          tester.widget<DecoratedBox>(scrim).decoration as BoxDecoration;
+      expect(decoration.gradient, isNotNull);
+      expect(decoration.color, isNull);
+    });
+
+    testWidgets('is an opaque surface under high contrast', (
+      WidgetTester tester,
+    ) async {
+      _setViewport(tester, const Size(390, 844));
+      tester.view.padding = const FakeViewPadding(top: 47);
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(highContrast: true);
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      await _pumpWaitingThread(tester);
+
+      final BoxDecoration decoration =
+          tester.widget<DecoratedBox>(scrim).decoration as BoxDecoration;
+      expect(decoration.gradient, isNull);
+      expect(decoration.color!.a, 1);
+    });
+
+    testWidgets('is absent on desktop', (WidgetTester tester) async {
+      _setViewport(tester, const Size(1280, 800));
+      await _pumpWaitingThread(tester);
+      expect(scrim, findsNothing);
+    });
+  });
+
   for (final (String layout, Size size) in <(String, Size)>[
     ('desktop', const Size(1280, 800)),
     ('iPhone', const Size(390, 844)),
@@ -4815,6 +4866,71 @@ void main() {
         expect(844 - islandRect.bottom, greaterThanOrEqualTo(34 + 16));
       },
     );
+    for (final Size size in const <Size>[Size(390, 844), Size(1280, 800)]) {
+      testWidgets(
+        'Start voice mode opens the Voice mode screen at ${size.width.toInt()}x${size.height.toInt()} and End returns to the Thread',
+        (WidgetTester tester) async {
+          _setViewport(tester, size);
+          final _FakeWebSocketChannel thread = _FakeWebSocketChannel();
+          await tester.pumpWidget(
+            MaterialApp(
+              home: ThreadScreen(
+                daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+                sessionToken: 'test-token',
+                voiceAudio: _FakeVoiceAudio(),
+                httpClient: MockClient(
+                  (http.Request request) async => switch (request.url.path) {
+                    '/voice/status' => http.Response(
+                      '{"dictation":true,"conversation":true}',
+                      200,
+                    ),
+                    '/health' => http.Response(
+                      '{"ok":true,"service":"alfred-daemon","protocolVersion":1}',
+                      200,
+                    ),
+                    _ => http.Response('{}', 404),
+                  },
+                ),
+                webSocketChannelFactory: (Uri uri) => uri.path == '/voice'
+                    ? _FakeWebSocketChannel(receiveRaw: (Object? _) {})
+                    : thread,
+              ),
+            ),
+          );
+          await tester.pump();
+          thread.sendFromServer(
+            const DaemonSnapshotMessage(
+              protocolVersion: 1,
+              seq: 0,
+              thread: ThreadSnapshot(
+                id: kDefaultMainThreadId,
+                agentName: kDefaultMainAgentName,
+                status: ThreadStatus.idle,
+                messages: <ThreadMessage>[],
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(find.byType(VoiceModeScreen), findsNothing);
+
+          await tester.tap(find.byTooltip('Start voice mode'));
+          await tester.pump();
+          expect(find.byType(VoiceModeScreen), findsOneWidget);
+          final Rect screen = tester.getRect(find.byType(VoiceModeScreen));
+          if (size.width < 720) {
+            expect(screen, Offset.zero & size);
+          } else {
+            expect(screen.width, lessThan(size.width));
+            expect(screen.width, greaterThan(size.width / 2));
+          }
+
+          await tester.tap(find.byTooltip('End voice mode'));
+          await tester.pumpAndSettle();
+          expect(find.byType(VoiceModeScreen), findsNothing);
+          expect(find.byType(TextField), findsOneWidget);
+        },
+      );
+    }
 
     testWidgets(
       'keeps speech language, Voice mode and Dictate in the phone pill with Dictate on the right when voice is enabled',

@@ -191,7 +191,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       sendNotFound(res);
       return;
     }
-    void webApp(method, path, res)
+    void webApp(method, path, res, req.headers["if-none-match"])
       .then((served) => {
         if (!served) sendNotFound(res);
       })
