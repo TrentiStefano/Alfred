@@ -14,6 +14,7 @@ import {
 } from "./index.ts";
 import { loadMainAgentDefinition } from "./lib/agent-config.ts";
 import { SEARXNG_SEARCH_TOOL } from "./lib/tool-catalog.ts";
+import { watchHostDrainControl } from "./lib/host-drain-control.ts";
 
 const localEnvPath = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", ".env");
 if (existsSync(localEnvPath)) {
@@ -150,6 +151,12 @@ async function serve() {
       : { voice: { recognitionUrl, ...(synthesisUrl ? { synthesisUrl } : {}) } }),
     host,
     port,
+    ...(process.env.ALFRED_RELEASE_VERSION === undefined
+      ? {}
+      : { releaseVersion: process.env.ALFRED_RELEASE_VERSION }),
+    ...(process.env.ALFRED_RELEASE_PUBLIC_KEY === undefined
+      ? {}
+      : { releasePublicKey: process.env.ALFRED_RELEASE_PUBLIC_KEY }),
     profiles,
     pushPublicKey: () => vapidKeys().publicKey,
     ...(serveWeb ? { webRoot } : {}),
@@ -166,5 +173,15 @@ async function serve() {
       return server.close();
     },
     onSignal: (signal) => process.stdout.write(`alfred-daemon shutting down on ${signal}\n`),
+  });
+  watchHostDrainControl({
+    directory: resolve(process.env.ALFRED_HOST_CONTROL_DIR ?? join(dataDir, "host-control")),
+    server,
+    beforeClose: stopNotifications,
+    onError: (error) => {
+      process.stderr.write(
+        `alfred-daemon host update control error: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+    },
   });
 }

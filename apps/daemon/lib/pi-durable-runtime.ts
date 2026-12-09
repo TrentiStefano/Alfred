@@ -729,6 +729,37 @@ export async function createPiDurableAgentRuntime(
       };
     },
 
+    async waitForIdle(this: AgentRuntime): Promise<void> {
+      let unsubscribe: (() => void) | undefined;
+      let settled = false;
+      await new Promise<void>((resolve) => {
+        const check = () => {
+          void this.getSnapshot().then((snapshot) => {
+            const approvalsWaiting =
+              snapshot.approvals?.some((approval) => approval.status === "pending") ?? false;
+            if (
+              !settled &&
+              snapshot.status === "idle" &&
+              (snapshot.queued?.length ?? 0) === 0 &&
+              !approvalsWaiting
+            ) {
+              settled = true;
+              unsubscribe?.();
+              resolve();
+            }
+          });
+        };
+        void this.subscribeThread(mainThreadId, () => {
+          check();
+        }).then((subscription) => {
+          unsubscribe = () => {
+            subscription.unsubscribe();
+          };
+          check();
+        });
+      });
+    },
+
     async wakeApproval(taskId: number, approvalId: string): Promise<void> {
       // `closed` or `not_found` means nothing is parked any more; the recorded outcome still stands.
       await harness.signal(taskId as TaskId, ApprovalAnswered, approvalId, {}, BACKGROUND_CONTEXT);

@@ -90,6 +90,8 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
     );
     CREATE TABLE IF NOT EXISTS shopping_list_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     INSERT OR IGNORE INTO shopping_list_settings VALUES ('enabled', 'false');
+    CREATE TABLE IF NOT EXISTS host_update_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    INSERT OR IGNORE INTO host_update_settings VALUES ('enabled', 'false');
     CREATE TABLE IF NOT EXISTS shopping_list_operations (
       id TEXT PRIMARY KEY, profile_id TEXT NOT NULL REFERENCES profiles(id),
       request_key TEXT NOT NULL, list_id TEXT NOT NULL REFERENCES shopping_lists(id),
@@ -841,6 +843,52 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
           .all() as { username: string; access: ShoppingListAccess }[],
       };
     },
+    hostUpdateSettings() {
+      return {
+        enabled:
+          db.prepare("SELECT value FROM host_update_settings WHERE key = 'enabled'").get()
+            ?.value === "true",
+        dismissedVersion:
+          db.prepare("SELECT value FROM host_update_settings WHERE key = 'dismissed_version'").get()
+            ?.value ?? null,
+        lastCheck: (() => {
+          const value = db
+            .prepare("SELECT value FROM host_update_settings WHERE key = 'last_check'")
+            .get()?.value;
+          if (typeof value !== "string") return null;
+          try {
+            return JSON.parse(value) as {
+              version: string | null;
+              notes: string | null;
+              checkedAt: string;
+              error?: string;
+            };
+          } catch {
+            return null;
+          }
+        })(),
+      };
+    },
+    saveHostReleaseCheck(result: {
+      version: string | null;
+      notes: string | null;
+      checkedAt: string;
+      error?: string;
+    }): void {
+      db.prepare(
+        "INSERT INTO host_update_settings(key, value) VALUES ('last_check', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+      ).run(JSON.stringify(result));
+    },
+    setHostUpdateChecks(enabled: boolean): void {
+      db.prepare(
+        "INSERT INTO host_update_settings(key, value) VALUES ('enabled', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+      ).run(enabled ? "true" : "false");
+    },
+    dismissHostUpdate(version: string): void {
+      db.prepare(
+        "INSERT INTO host_update_settings(key, value) VALUES ('dismissed_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+      ).run(version);
+    },
     async create(ownerToken: string, username: string, password: string) {
       const hash = await passwordHash(password);
       if (authenticate(ownerToken)?.id !== "owner") {
@@ -1010,5 +1058,6 @@ export type ProfileStore = ReturnType<typeof openProfiles>;
 export interface ProfileAccess {
   store: ProfileStore;
   runtimeFor(profileId: string): Promise<AgentRuntime>;
+  waitForIdle?(): Promise<void>;
   close(): Promise<void>;
 }

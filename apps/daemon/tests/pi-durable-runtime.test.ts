@@ -223,6 +223,66 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
     }
   });
 
+  it("waits for admitted Pi Durable work to finish after submission is queued", async () => {
+    let releaseResponse = () => {};
+    let notifyRequest: (() => void) | undefined;
+    const requestReceived = new Promise<void>((resolve) => {
+      notifyRequest = resolve;
+    });
+    const modelServer = createServer((_request, response) => {
+      notifyRequest?.();
+      releaseResponse = () => {
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.end(
+          'data: {"id":"completion","object":"chat.completion.chunk","created":0,"model":"drain-test","choices":[{"index":0,"delta":{"content":"Finished"},"finish_reason":null}]}\n\n' +
+            'data: {"id":"completion","object":"chat.completion.chunk","created":0,"model":"drain-test","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n' +
+            "data: [DONE]\n\n",
+        );
+      };
+    });
+    await new Promise<void>((resolve) => modelServer.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = modelServer.address();
+      if (address === null || typeof address === "string") throw new Error("Missing model port");
+      runtime = await createPiDurableAgentRuntime({
+        sqlitePath: join(makeTempDir(), "main.sqlite"),
+        localModel: {
+          modelId: "drain-test",
+          baseUrl: `http://127.0.0.1:${String(address.port)}/v1`,
+        },
+        modelSpec: "hosted/model",
+        retry: { enabled: false },
+      });
+      await runtime.submit({
+        threadId: DEFAULT_MAIN_THREAD_ID,
+        requestId: "req-drain-test",
+        text: "Wait until this Agent turn finishes.",
+      });
+
+      await requestReceived;
+      let drained = false;
+      const idle = runtime.waitForIdle?.().then(() => {
+        drained = true;
+      });
+      await Promise.resolve();
+      expect(drained).toBe(false);
+      releaseResponse();
+      if (idle !== undefined) await idle;
+
+      expect(await runtime.getSnapshot()).toMatchObject({
+        status: "idle",
+        messages: [{ role: "owner" }, { role: "agent", text: "Finished", status: "complete" }],
+      });
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        modelServer.close((error) => {
+          if (error === undefined) resolve();
+          else reject(error);
+        }),
+      );
+    }
+  });
+
   it("keeps a local Main Agent Thread off hosted models after restart without local settings", async () => {
     const sqlitePath = join(makeTempDir(), "main.sqlite");
     runtime = await createPiDurableAgentRuntime({
