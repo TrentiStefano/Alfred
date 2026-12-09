@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:alfred_client/activity_status_line.dart';
 import 'package:alfred_client/agent_appearance.dart';
+import 'package:alfred_client/alfred_theme.dart';
 import 'package:alfred_client/app.dart';
 import 'package:alfred_client/approval_card.dart';
 import 'package:alfred_client/desktop_title_bar.dart';
@@ -1970,7 +1971,9 @@ void main() {
       );
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), 'Private draft');
-      await tester.tap(find.byTooltip('Profile'));
+      await tester.tap(find.byTooltip('Navigation'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Profile'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Switch Profile'));
       await tester.pumpAndSettle();
@@ -1985,7 +1988,9 @@ void main() {
             .sessionToken,
         guestToken,
       );
-      await tester.tap(find.byTooltip('Profile'));
+      await tester.tap(find.byTooltip('Navigation'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Profile'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Sign out'));
       await tester.pumpAndSettle();
@@ -3069,7 +3074,9 @@ void main() {
     );
     await tester.pump();
 
-    await tester.tap(find.byTooltip('Daemon health'));
+    await tester.tap(find.byTooltip('Navigation'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Daemon health'));
     await tester.pumpAndSettle();
 
     expect(find.text('Daemon connected'), findsOneWidget);
@@ -3429,7 +3436,7 @@ void main() {
         tester,
       );
 
-      await tester.tap(find.byTooltip('Agents'));
+      await tester.tap(find.byTooltip('Navigation'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Shopping').last);
       await openShoppingThread(tester, channels);
@@ -3620,7 +3627,7 @@ void main() {
         tester,
       );
 
-      await tester.tap(find.byTooltip('Agents'));
+      await tester.tap(find.byTooltip('Navigation'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Shopping: Delegated from Alfred'));
       await openDelegatedThread(tester, channels);
@@ -4115,6 +4122,614 @@ void main() {
     });
   });
 
+  group('iPhone header and Navigation sheet', () {
+    testWidgets(
+      'displays 3-zone header at 390x844 with contextual right slot and no overflow',
+      (WidgetTester tester) async {
+        _setViewport(tester, const Size(390, 844));
+        const String token = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+        final _MemorySessionStorage storage = _MemorySessionStorage()
+          ..token = token;
+        final List<_FakeWebSocketChannel> channels = <_FakeWebSocketChannel>[];
+        await tester.pumpWidget(
+          AlfredApp(
+            daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+            profileStorage: storage,
+            maxReconnectAttempts: 0,
+            httpClient: MockClient((http.Request request) async {
+              return switch (request.url.path) {
+                '/auth/session' => http.Response(
+                  '{"username":"test-owner","owner":true,"passwordChangeRequired":false}',
+                  200,
+                ),
+                '/auth/agents/main/appearance' => http.Response('{}', 404),
+                '/auth/agents' => http.Response('{"agents":[]}', 200),
+                '/auth/shopping-list/drafts' => http.Response(
+                  '{"surfaces":[]}',
+                  200,
+                ),
+                _ => http.Response('{}', 200),
+              };
+            }),
+            webSocketChannelFactory: (Uri _) {
+              final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+              channels.add(channel);
+              return channel;
+            },
+          ),
+        );
+        await tester.pump();
+        channels.last.sendFromServer(
+          const DaemonSnapshotMessage(
+            protocolVersion: 1,
+            seq: 0,
+            thread: ThreadSnapshot(
+              id: kDefaultMainThreadId,
+              agentName: kDefaultMainAgentName,
+              status: ThreadStatus.idle,
+              messages: <ThreadMessage>[],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        // Left: Navigation trigger; Center: Agent pill; Right: Shopping List.
+        final Finder navButton = find.byTooltip('Navigation');
+        final Finder shoppingButton = find.byTooltip('Shopping List');
+        expect(navButton, findsOneWidget);
+        expect(shoppingButton, findsOneWidget);
+        expect(find.byTooltip('Profile'), findsNothing);
+        expect(find.byTooltip('Daemon health'), findsNothing);
+
+        final Finder appBar = find.byType(AppBar);
+        final Finder avatar = find.descendant(
+          of: appBar,
+          matching: find.byType(AgentAvatarImage),
+        );
+        expect(avatar, findsOneWidget);
+        expect(tester.widget<AgentAvatarImage>(avatar).size, 20);
+        expect(
+          find.descendant(of: appBar, matching: find.text('Alfred')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: appBar, matching: find.text('Connected')),
+          findsOneWidget,
+        );
+        expect(
+          find.bySemanticsLabel('Connection status: Connected'),
+          findsOneWidget,
+        );
+
+        // Agent pill uses capsule geometry and sits centered between Left & Right.
+        final Material pillMaterial = tester.widget<Material>(
+          find
+              .ancestor(
+                of: find.descendant(of: appBar, matching: find.text('Alfred')),
+                matching: find.byType(Material),
+              )
+              .first,
+        );
+        expect(pillMaterial.shape, isA<StadiumBorder>());
+        final Rect navRect = tester.getRect(navButton);
+        final Rect pillRect = tester.getRect(
+          find
+              .ancestor(
+                of: find.descendant(of: appBar, matching: find.text('Alfred')),
+                matching: find.byType(Material),
+              )
+              .first,
+        );
+        final Rect rightRect = tester.getRect(shoppingButton);
+        expect(navRect.right, lessThanOrEqualTo(pillRect.left));
+        expect(pillRect.right, lessThanOrEqualTo(rightRect.left));
+        expect((pillRect.center.dx - 195).abs(), lessThan(8));
+
+        // Waiting Approval replaces Shopping List in the Right slot.
+        channels.last.sendFromServer(
+          const DaemonDeltaMessage(
+            protocolVersion: 1,
+            threadId: kDefaultMainThreadId,
+            seq: 1,
+            event: DeltaApprovalEvent(approval: _pendingNote),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byTooltip('Approvals: 1 waiting'), findsOneWidget);
+        expect(find.byTooltip('Shopping List'), findsNothing);
+
+        // Clearing the Approval and disconnecting shows Reconnect in the Right slot.
+        channels.last.sendFromServer(
+          DaemonDeltaMessage(
+            protocolVersion: 1,
+            threadId: kDefaultMainThreadId,
+            seq: 2,
+            event: DeltaApprovalEvent(
+              approval: Approval(
+                id: _pendingNote.id,
+                agentName: _pendingNote.agentName,
+                threadId: _pendingNote.threadId,
+                tool: _pendingNote.tool,
+                toolLabel: _pendingNote.toolLabel,
+                risk: _pendingNote.risk,
+                arguments: _pendingNote.arguments,
+                digest: _pendingNote.digest,
+                status: ApprovalStatus.approved,
+                createdAt: _pendingNote.createdAt,
+                expiresAt: _pendingNote.expiresAt,
+              ),
+            ),
+          ),
+        );
+        channels.last.closeFromServer(1006, 'connection_lost');
+        await tester.pumpAndSettle();
+        expect(find.byTooltip('Approvals: 1 waiting'), findsNothing);
+        expect(find.byTooltip('Shopping List'), findsOneWidget);
+
+        // When signed out and disconnected, Right slot falls back to Reconnect.
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpWidget(
+          AlfredApp(
+            daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+            maxReconnectAttempts: 0,
+            webSocketChannelFactory: (Uri _) {
+              final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+              channels.add(channel);
+              return channel;
+            },
+          ),
+        );
+        await tester.pump();
+        channels.last.closeFromServer(1006, 'connection_lost');
+        await tester.pumpAndSettle();
+        expect(find.byTooltip('Reconnect'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'tapping the centered Agent pill at 390x844 edits the active Agent and long names truncate cleanly',
+      (WidgetTester tester) async {
+        _setViewport(tester, const Size(390, 844));
+        const String token = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+        final _MemorySessionStorage storage = _MemorySessionStorage()
+          ..token = token;
+        Map<String, Object?>? savedAppearance;
+        final List<_FakeWebSocketChannel> channels = <_FakeWebSocketChannel>[];
+        await tester.pumpWidget(
+          AlfredApp(
+            daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+            profileStorage: storage,
+            httpClient: MockClient((http.Request request) async {
+              if (request.url.path == '/auth/session') {
+                return http.Response(
+                  '{"username":"test-owner","owner":true,"passwordChangeRequired":false}',
+                  200,
+                );
+              }
+              if (request.url.path == '/auth/agents/main/appearance') {
+                if (request.method == 'POST') {
+                  savedAppearance =
+                      jsonDecode(request.body) as Map<String, Object?>;
+                  return http.Response(request.body, 200);
+                }
+                return http.Response(jsonEncode(savedAppearance), 200);
+              }
+              if (request.url.path == '/auth/agents') {
+                return http.Response('{"agents":[]}', 200);
+              }
+              if (request.url.path == '/auth/shopping-list/drafts') {
+                return http.Response('{"surfaces":[]}', 200);
+              }
+              return http.Response('{}', 200);
+            }),
+            webSocketChannelFactory: (Uri _) {
+              final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+              channels.add(channel);
+              return channel;
+            },
+          ),
+        );
+        await tester.pump();
+        channels.last.sendFromServer(
+          const DaemonSnapshotMessage(
+            protocolVersion: 1,
+            seq: 0,
+            thread: ThreadSnapshot(
+              id: kDefaultMainThreadId,
+              agentName: kDefaultMainAgentName,
+              status: ThreadStatus.idle,
+              messages: <ThreadMessage>[],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byTooltip('Edit Alfred'));
+        await tester.pumpAndSettle();
+        expect(find.text('Edit Agent'), findsOneWidget);
+
+        await tester.enterText(
+          find.widgetWithText(TextField, 'Name'),
+          'A Very Long Main Agent Name For iPhone Header',
+        );
+        await tester.tap(find.byTooltip('Pair left'));
+        await tester.tap(find.text('Green'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(
+          find.descendant(
+            of: find.byType(AppBar),
+            matching: find.text(
+              'A Very Long Main Agent Name For iPhone Header',
+            ),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(AppBar),
+            matching: find.text('Connected'),
+          ),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'Navigation opens a 24px FloatingSurface sheet with drag handle, Agents, Edit Agent, and delegated Threads at 390x844',
+      (WidgetTester tester) async {
+        _setViewport(tester, const Size(390, 844));
+        const String token = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+        final _MemorySessionStorage storage = _MemorySessionStorage()
+          ..token = token;
+        Map<String, Object?> shoppingAppearance = <String, Object?>{
+          'name': 'Shopping',
+          'avatarId': 'pair-left',
+          'ink': 'blue',
+        };
+        final List<_FakeWebSocketChannel> channels = <_FakeWebSocketChannel>[];
+        await tester.pumpWidget(
+          AlfredApp(
+            daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+            profileStorage: storage,
+            httpClient: MockClient((http.Request request) async {
+              return switch (request.url.path) {
+                '/auth/session' => http.Response(
+                  '{"username":"test-owner","owner":true,"passwordChangeRequired":false}',
+                  200,
+                ),
+                '/auth/agents/main/appearance' => http.Response('null', 200),
+                '/auth/agents/shopping/appearance' => () {
+                  if (request.method == 'POST') {
+                    shoppingAppearance =
+                        jsonDecode(request.body) as Map<String, Object?>;
+                  }
+                  return http.Response(jsonEncode(shoppingAppearance), 200);
+                }(),
+                '/auth/agents' => http.Response(
+                  jsonEncode(<String, Object?>{
+                    'agents': <Object?>[
+                      <String, Object?>{
+                        'id': 'main',
+                        'kind': 'main',
+                        'description': 'The Main Agent.',
+                        'threadId': kDefaultMainThreadId,
+                        'appearance': <String, Object?>{
+                          'name': 'Alfred',
+                          'avatarId': 'solo',
+                          'ink': 'black',
+                        },
+                      },
+                      <String, Object?>{
+                        'id': 'shopping',
+                        'kind': 'sub',
+                        'description': 'Keeps the Shopping Lists.',
+                        'threadId': 'direct:shopping',
+                        'delegatedThreadId': 'delegated:shopping:main',
+                        'appearance': shoppingAppearance,
+                      },
+                    ],
+                  }),
+                  200,
+                ),
+                '/auth/shopping-list/drafts' => http.Response(
+                  '{"surfaces":[]}',
+                  200,
+                ),
+                _ => http.Response('{}', 200),
+              };
+            }),
+            webSocketChannelFactory: (Uri _) {
+              final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+              channels.add(channel);
+              return channel;
+            },
+          ),
+        );
+        await tester.pump();
+        await channels.last.nextClientMessage();
+        channels.last.sendFromServer(
+          const DaemonSnapshotMessage(
+            protocolVersion: 1,
+            seq: 0,
+            thread: ThreadSnapshot(
+              id: kDefaultMainThreadId,
+              agentName: kDefaultMainAgentName,
+              agentId: 'main',
+              kind: ThreadKind.main,
+              status: ThreadStatus.idle,
+              messages: <ThreadMessage>[],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byTooltip('Navigation'));
+        await tester.pumpAndSettle();
+
+        // 24px top-rounded FloatingSurface modal sheet with drag handle.
+        final Finder sheetSurfaceFinder = find
+            .ancestor(
+              of: find.text('Agents'),
+              matching: find.byType(FloatingSurface),
+            )
+            .first;
+        final FloatingSurface sheetSurface = tester.widget<FloatingSurface>(
+          sheetSurfaceFinder,
+        );
+        expect(
+          sheetSurface.borderRadius,
+          const BorderRadius.vertical(top: Radius.circular(AlfredRadii.sheet)),
+        );
+        expect(
+          find.descendant(
+            of: sheetSurfaceFinder,
+            matching: find.bySemanticsLabel('Drag handle'),
+          ),
+          findsOneWidget,
+        );
+
+        // Main Agent, Subagent with Edit action, and delegated Thread listed.
+        expect(
+          find.descendant(
+            of: sheetSurfaceFinder,
+            matching: find.text('Alfred'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: sheetSurfaceFinder,
+            matching: find.text('Shopping'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: sheetSurfaceFinder,
+            matching: find.text('Shopping: Delegated from Alfred'),
+          ),
+          findsOneWidget,
+        );
+        expect(find.byTooltip('Edit Alfred'), findsWidgets);
+        expect(find.byTooltip('Edit Shopping'), findsOneWidget);
+
+        // Edit Subagent from the sheet.
+        await tester.tap(find.byTooltip('Edit Shopping'));
+        await tester.pumpAndSettle();
+        expect(find.text('Edit Agent'), findsOneWidget);
+        await tester.enterText(
+          find.widgetWithText(TextField, 'Name'),
+          'Groceries',
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+        await tester.pumpAndSettle();
+
+        // Reopen sheet, switch to Groceries direct Thread.
+        await tester.tap(find.byTooltip('Navigation'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Groceries').last);
+        await tester.pump();
+        final ClientMessage directHello = await channels.last
+            .nextClientMessage();
+        expect((directHello as ClientHelloMessage).threadId, 'direct:shopping');
+        channels.last.sendFromServer(
+          const DaemonSnapshotMessage(
+            protocolVersion: 1,
+            seq: 1,
+            thread: ThreadSnapshot(
+              id: 'direct:shopping',
+              agentName: 'Groceries',
+              agentId: 'shopping',
+              kind: ThreadKind.direct,
+              status: ThreadStatus.idle,
+              messages: <ThreadMessage>[],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: find.byType(AppBar),
+            matching: find.text('Groceries'),
+          ),
+          findsOneWidget,
+        );
+
+        // Open delegated Thread from the sheet.
+        await tester.tap(find.byTooltip('Navigation'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Groceries: Delegated from Alfred'));
+        await tester.pump();
+        final ClientMessage delegatedHello = await channels.last
+            .nextClientMessage();
+        expect(
+          (delegatedHello as ClientHelloMessage).threadId,
+          'delegated:shopping:main',
+        );
+        channels.last.sendFromServer(
+          const DaemonSnapshotMessage(
+            protocolVersion: 1,
+            seq: 2,
+            thread: ThreadSnapshot(
+              id: 'delegated:shopping:main',
+              agentName: 'Groceries',
+              agentId: 'shopping',
+              kind: ThreadKind.delegated,
+              delegatedFrom: kDefaultMainThreadId,
+              status: ThreadStatus.idle,
+              messages: <ThreadMessage>[],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Delegated from Alfred'), findsOneWidget);
+
+        // Return to Main Agent from the sheet.
+        await tester.tap(find.byTooltip('Navigation'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Alfred').last);
+        await tester.pump();
+        final ClientMessage mainHello = await channels.last.nextClientMessage();
+        expect(
+          (mainHello as ClientHelloMessage).threadId,
+          kDefaultMainThreadId,
+        );
+      },
+    );
+
+    testWidgets(
+      'Navigation sheet opens Shopping List (with pinned indicator), Profile, Settings, and Reconnect at 390x844',
+      (WidgetTester tester) async {
+        _setViewport(tester, const Size(390, 844));
+        const String token = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+        final _MemorySessionStorage storage = _MemorySessionStorage()
+          ..token = token;
+        bool pinned = false;
+        final List<_FakeWebSocketChannel> channels = <_FakeWebSocketChannel>[];
+        await tester.pumpWidget(
+          MediaQuery(
+            data: const MediaQueryData(
+              size: Size(390, 844),
+              highContrast: true,
+            ),
+            child: AlfredApp(
+              daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+              profileStorage: storage,
+              maxReconnectAttempts: 0,
+              httpClient: MockClient((http.Request request) async {
+                if (request.url.path == '/auth/session') {
+                  return http.Response(
+                    '{"username":"test-owner","owner":true,"passwordChangeRequired":false}',
+                    200,
+                  );
+                }
+                if (request.url.path == '/health') {
+                  return http.Response(
+                    '{"ok":true,"service":"alfred-daemon","protocolVersion":1}',
+                    200,
+                  );
+                }
+                if (request.url.path == '/auth/shopping-list') {
+                  if (request.method == 'POST') {
+                    pinned =
+                        (jsonDecode(request.body)
+                                as Map<String, Object?>)['pinned']!
+                            as bool;
+                    return http.Response('{}', 200);
+                  }
+                  return http.Response(
+                    jsonEncode(<String, Object?>{
+                      'enabled': true,
+                      'access': 'edit',
+                      'pinned': pinned,
+                      'items': <Object?>[],
+                    }),
+                    200,
+                  );
+                }
+                if (request.url.path == '/auth/agents/main/appearance') {
+                  return http.Response('null', 200);
+                }
+                if (request.url.path == '/auth/agents') {
+                  return http.Response('{"agents":[]}', 200);
+                }
+                if (request.url.path == '/auth/shopping-list/drafts') {
+                  return http.Response('{"surfaces":[]}', 200);
+                }
+                return http.Response('{}', 200);
+              }),
+              webSocketChannelFactory: (Uri _) {
+                final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+                channels.add(channel);
+                return channel;
+              },
+            ),
+          ),
+        );
+        await tester.pump();
+        channels.last.sendFromServer(
+          const DaemonSnapshotMessage(
+            protocolVersion: 1,
+            seq: 0,
+            thread: ThreadSnapshot(
+              id: kDefaultMainThreadId,
+              agentName: kDefaultMainAgentName,
+              status: ThreadStatus.idle,
+              messages: <ThreadMessage>[],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Open Navigation sheet -> Shopping List -> pin it -> return.
+        await tester.tap(find.byTooltip('Navigation'));
+        await tester.pumpAndSettle();
+        expect(find.text('Profile'), findsOneWidget);
+        expect(find.text('Settings'), findsOneWidget);
+        expect(find.text('Daemon health'), findsOneWidget);
+        expect(find.text('Reconnect'), findsNothing);
+        expect(find.text('Pinned'), findsNothing);
+
+        await tester.tap(find.text('Shopping List'));
+        await tester.pumpAndSettle();
+        expect(find.text('Shopping List'), findsOneWidget);
+        await tester.tap(find.byTooltip('Pin Shopping List Page'));
+        await tester.pumpAndSettle();
+        expect(pinned, isTrue);
+        await tester.tap(find.byTooltip('Back to Thread'));
+        await tester.pumpAndSettle();
+
+        // Reopen Navigation sheet: Shopping List shows pinned indicator.
+        await tester.tap(find.byTooltip('Navigation'));
+        await tester.pumpAndSettle();
+        expect(find.text('Pinned'), findsOneWidget);
+
+        // Open Settings / Daemon health from the sheet.
+        await tester.tap(find.text('Settings'));
+        await tester.pumpAndSettle();
+        expect(find.text('Daemon connected'), findsOneWidget);
+        await tester.tap(find.byTooltip('Back'));
+        await tester.pumpAndSettle();
+
+        // Disconnect: Navigation sheet offers Reconnect and reconnects on tap.
+        channels.last.closeFromServer(1006, 'connection_lost');
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('Navigation'));
+        await tester.pumpAndSettle();
+        expect(find.text('Reconnect'), findsOneWidget);
+        await tester.tap(find.text('Reconnect'));
+        await tester.pump();
+        expect(channels, hasLength(2));
+      },
+    );
+  });
+
   group('Floating composer island', () {
     testWidgets(
       'renders inside a 24px-radius FloatingSurface with 1px outlineVariant border, multi-line auto-grow, and safe-area bottom margin',
@@ -4148,7 +4763,6 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-
         final Finder composerField = find.byType(TextField);
         expect(composerField, findsOneWidget);
         final TextField textField = tester.widget<TextField>(composerField);
