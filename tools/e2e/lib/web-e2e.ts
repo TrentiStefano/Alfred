@@ -482,6 +482,11 @@ async function runOfflineLaunchScenario(browser: Browser): Promise<void> {
     await page.goto(`${origin}/approvals/${approvalId}`, { waitUntil: "domcontentloaded" });
     await page.getByText("Not connected", { exact: true }).waitFor({ timeout: 25_000 });
     process.stdout.write("  ✔ [offline] notification link opens Alfred on Not connected\n");
+    assert.equal(
+      await page.locator("#alfred-placeholder").count(),
+      0,
+      "The placeholder should be gone once Flutter has drawn",
+    );
 
     daemon = await spawnE2eDaemon({ ...daemonEnv, ALFRED_DAEMON_PORT: String(port) });
     // The client retries every few seconds, then opens the linked Approval with its exact arguments.
