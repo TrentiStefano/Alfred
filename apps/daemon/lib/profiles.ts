@@ -20,6 +20,7 @@ import {
 } from "@alfred/protocol";
 import type { AgentRuntime } from "./agent-runtime.ts";
 import { MAIN_AGENT_ID, OWNER_ID } from "./agent-config.ts";
+import { SHOPPING_BATCH_TOOL } from "./tool-catalog.ts";
 
 /** Which Agent of a Profile acted, in which Thread: what its Approvals name. */
 export interface AgentOrigin {
@@ -35,7 +36,6 @@ const MAIN_AGENT_ORIGIN: AgentOrigin = {
   agentName: DEFAULT_MAIN_AGENT_NAME,
   threadId: DEFAULT_MAIN_THREAD_ID,
 };
-import { SHOPPING_BATCH_TOOL } from "./tool-catalog.ts";
 
 const derive = promisify(scrypt);
 

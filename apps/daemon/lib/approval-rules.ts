@@ -21,12 +21,12 @@ import { OWNER_ID } from "./agent-config.ts";
 export type ApprovalRoute =
   { ask: false; standing?: number } | { ask: true; risk: ApprovalRisk; deciderId: string };
 
-/**
- * A Tool call a Standing Approval let run, recorded against the history entry that granted it.
- */
 /** A Tool's rules as the store keeps them; the Permissions routes add which Agents have it. */
 export type StoredToolRules = Omit<ToolRules, "agents">;
 
+/**
+ * A Tool call a Standing Approval let run, recorded against the history entry that granted it.
+ */
 export interface StandingCallRecord {
   callKey: string;
   profileId: string;
