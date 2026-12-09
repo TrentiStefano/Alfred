@@ -88,6 +88,11 @@ final class _FakeChannel extends StreamChannelMixin<Object?>
       _controller.local.sink.add(jsonEncode(event));
 }
 
+/// A streamed reply of one spoken sentence, in the daemon's frame format.
+const String _oneSentenceReply =
+    '{"type":"sentence","index":0,"text":"Done.","language":"en",'
+    '"durationMs":500,"audio":"AQ=="}\n{"type":"done","sentences":1}\n';
+
 void main() {
   late _FakeAudio audio;
   late List<_FakeChannel> channels;
@@ -165,7 +170,7 @@ void main() {
 
   Future<void> toSpeaking(WidgetTester tester) async {
     await toThinking(tester);
-    reply.complete(http.Response('wav', 200));
+    reply.complete(http.Response(_oneSentenceReply, 200));
     await tester.pump();
     await tester.pump();
   }
@@ -196,7 +201,7 @@ void main() {
     expect(phase(tester), 'Thinking');
     expect(shape(tester).phase, VoicePhase.thinking);
 
-    reply.complete(http.Response('wav', 200));
+    reply.complete(http.Response(_oneSentenceReply, 200));
     await tester.pump();
     await tester.pump();
     expect(phase(tester), 'Speaking');
@@ -256,7 +261,7 @@ void main() {
     await toThinking(tester);
     expect(find.text('Asking Groceries…'), findsOneWidget);
     expect(find.byType(AgentAvatarImage), findsOneWidget);
-    reply.complete(http.Response('wav', 200));
+    reply.complete(http.Response(_oneSentenceReply, 200));
     await tester.pump();
     await tester.pump();
     expect(find.text('Asking Groceries…'), findsNothing);

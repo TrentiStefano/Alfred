@@ -1,12 +1,82 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { detect } from "tinyld";
+import type { ThreadSnapshot } from "@alfred/protocol";
 import type { ProfileAccess } from "./profiles.ts";
 import { bearerToken, readJson } from "./profile-http.ts";
 import { localServiceUrl } from "./local-service-url.ts";
+import { speakableSentences, type Speakable } from "./speakable-text.ts";
 
 const MAX_AUDIO_BYTES = 16 * 1024 * 1024;
 const MAX_INPUT_CHARACTERS = 12_000;
+const SYNTHESIS_TIMEOUT_MS = 45_000;
+const TURN_WAIT_MS = 60_000;
+const LANGUAGE_CONFIRMATION_LETTERS = 20;
 
+type Language = "en" | "it";
+
+/** Duration in milliseconds of a PCM WAV file, or undefined when it is not one. */
+export function wavDurationMs(wav: Uint8Array): number | undefined {
+  const view = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
+  const tag = (offset: number) => String.fromCharCode(...wav.subarray(offset, offset + 4).values());
+  if (wav.byteLength < 12 || tag(0) !== "RIFF" || tag(8) !== "WAVE") return undefined;
+  let byteRate = 0;
+  let offset = 12;
+  while (offset + 8 <= wav.byteLength) {
+    const size = view.getUint32(offset + 4, true);
+    if (tag(offset) === "fmt " && offset + 20 <= wav.byteLength) {
+      byteRate = view.getUint32(offset + 16, true);
+    } else if (tag(offset) === "data") {
+      if (byteRate === 0) return undefined;
+      const bytes = Math.min(size, wav.byteLength - offset - 8);
+      return Math.round((bytes / byteRate) * 1000);
+    }
+    offset += 8 + size + (size % 2);
+  }
+  return undefined;
+}
+
+function letters(text: string): number {
+  return (text.match(/\p{L}/gu) ?? []).length;
+}
+
+function replyText(thread: ThreadSnapshot, requestId: string) {
+  const ownerIndex = thread.messages.findLastIndex(
+    (message) => message.role === "owner" && message.requestId === requestId,
+  );
+  if (ownerIndex < 0) {
+    return thread.messages.some((message) => message.requestId === requestId)
+      ? ("superseded" as const)
+      : ("missing" as const);
+  }
+  const rest = thread.messages.slice(ownerIndex + 1);
+  const next = rest.findIndex((message) => message.role === "owner");
+  const replies = (next < 0 ? rest : rest.slice(0, next)).filter(
+    (message) => message.role === "agent" && message.handoff === undefined,
+  );
+  if (next >= 0 && replies.length === 0) return "superseded" as const;
+  const failed = replies.some((message) => message.status === "error");
+  const done =
+    next >= 0 ||
+    (thread.status !== "streaming" &&
+      !thread.approvals?.length &&
+      replies.length > 0 &&
+      replies.every((message) => message.status !== "streaming"));
+  return {
+    text: replies
+      .map((message) => message.text.trim())
+      .filter(Boolean)
+      .join("\n\n"),
+    done,
+    failed: failed || replies.some((message) => message.status === "interrupted"),
+  };
+}
+
+/**
+ * POST /voice/reply streams one voice turn's reply as newline-delimited JSON, one line per frame:
+ * `{"type":"sentence","index":0,"text":"…","language":"it","durationMs":1200,"audio":"<base64 WAV>"}`
+ * (`audio` is null and `durationMs` 0 for a caption-only stand-in), then `{"type":"done","sentences":n}`
+ * or `{"type":"error","message":"…"}`. Errors before the first frame use plain HTTP statuses.
+ */
 export function createVoiceReply(synthesisUrl: string, profiles: ProfileAccess) {
   const synthesis = localServiceUrl(synthesisUrl, "http:", "The speech synthesizer");
   const synthesizing = new Set<string>();
@@ -19,6 +89,11 @@ export function createVoiceReply(synthesisUrl: string, profiles: ProfileAccess) 
     const account = profiles.store.authenticate(token);
     if (account === undefined || account.temporary !== 0) {
       status(401);
+      return;
+    }
+
+    if (synthesizing.has(account.id)) {
+      status(429);
       return;
     }
 
@@ -36,64 +111,49 @@ export function createVoiceReply(synthesisUrl: string, profiles: ProfileAccess) 
       status(400);
       return;
     }
-
-    const runtime = await profiles.runtimeFor(account.id);
-    const thread = await runtime.getSnapshot();
-    const ownerIndex = thread.messages.findLastIndex((message) => message.role === "owner");
-    const latest = thread.messages[ownerIndex];
-    if (latest?.requestId !== request.requestId) {
-      status(
-        thread.messages.some((message) => message.requestId === request.requestId) ? 409 : 202,
-      );
-      return;
-    }
-    if (thread.status === "streaming" || thread.approvals?.length) {
-      status(202);
-      return;
-    }
-    const reply = thread.messages
-      .slice(ownerIndex + 1)
-      .findLast((message) => message.role === "agent");
-    if (reply === undefined || reply.status === "streaming") {
-      status(202);
-      return;
-    }
-    if (reply.status !== "complete") {
-      status(422);
-      return;
-    }
-    const input = reply.text.trim();
-    if (!input) {
-      status(204);
-      return;
-    }
-    if (input.length > MAX_INPUT_CHARACTERS) {
-      status(413);
-      return;
-    }
-    if (synthesizing.has(account.id)) {
-      status(429);
-      return;
-    }
-
-    const fallbackLanguage =
+    const requestId = request.requestId;
+    const fallbackLanguage: Language =
       "fallbackLanguage" in request && request.fallbackLanguage === "it" ? "it" : "en";
-    const language =
-      request.language === "auto"
-        ? detect(input, { only: ["it", "en"] }) || fallbackLanguage
-        : request.language;
+    let language: Language | undefined = request.language === "auto" ? undefined : request.language;
+
     const aborted = new AbortController();
-    res.once("close", () => {
+    const stop = () => {
       aborted.abort();
-    });
+    };
+    res.once("close", stop);
     synthesizing.add(account.id);
-    try {
+
+    let wake: (() => void) | undefined;
+    let dirty = true;
+    const poke = () => {
+      dirty = true;
+      wake?.();
+    };
+    aborted.signal.addEventListener("abort", poke);
+    const turnTimer = setTimeout(stop, TURN_WAIT_MS);
+    let unsubscribe: (() => void) | undefined;
+    let sent = 0;
+    const held: Speakable[] = [];
+
+    const isAborted = () => aborted.signal.aborted;
+    const stillSignedIn = () => profiles.store.authenticate(token)?.id === account.id;
+    const fail = (code: number, message: string) => {
+      if (res.destroyed || res.writableEnded) return;
+      if (!res.headersSent) status(code);
+      else res.end(`${JSON.stringify({ type: "error", message })}\n`);
+    };
+    const write = (frame: unknown) => {
+      if (!res.headersSent) res.writeHead(200, { "content-type": "application/x-ndjson" });
+      res.write(`${JSON.stringify(frame)}\n`);
+    };
+
+    const synthesize = async (text: string, voice: Language) => {
       const audio = await fetch(synthesis, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ input, language, response_format: "wav" }),
+        body: JSON.stringify({ input: text, language: voice, response_format: "wav" }),
         redirect: "error",
-        signal: AbortSignal.any([aborted.signal, AbortSignal.timeout(45_000)]),
+        signal: AbortSignal.any([aborted.signal, AbortSignal.timeout(SYNTHESIS_TIMEOUT_MS)]),
       });
       if (
         !audio.ok ||
@@ -101,8 +161,7 @@ export function createVoiceReply(synthesisUrl: string, profiles: ProfileAccess) 
         audio.headers.get("content-type")?.split(";")[0] !== "audio/wav"
       ) {
         await audio.body?.cancel();
-        status(503);
-        return;
+        throw new Error("The speech synthesizer did not return audio.");
       }
       const reader = audio.body.getReader();
       const chunks: Uint8Array[] = [];
@@ -113,27 +172,131 @@ export function createVoiceReply(synthesisUrl: string, profiles: ProfileAccess) 
         const chunk: unknown = next.value;
         if (!(chunk instanceof Uint8Array)) {
           await reader.cancel();
-          status(503);
-          return;
+          throw new Error("The speech synthesizer returned unreadable audio.");
         }
         bytes += chunk.byteLength;
         if (bytes > MAX_AUDIO_BYTES) {
           await reader.cancel();
-          status(503);
-          return;
+          throw new Error("The speech synthesizer returned too much audio.");
         }
         chunks.push(chunk);
       }
-      if (profiles.store.authenticate(token)?.id !== account.id) {
-        status(401);
+      const wav = Buffer.concat(chunks);
+      const durationMs = wavDurationMs(wav);
+      if (durationMs === undefined) throw new Error("The speech synthesizer returned bad audio.");
+      return { wav, durationMs };
+    };
+
+    const emit = async (item: Speakable, voice: Language) => {
+      if (!stillSignedIn()) {
+        stop();
+        if (!res.headersSent) status(401);
+        else res.end();
         return;
       }
-      res.writeHead(200, { "content-type": "audio/wav", "content-length": bytes });
-      res.end(Buffer.concat(chunks));
+      if (!item.spoken) {
+        write({
+          type: "sentence",
+          index: sent,
+          text: item.text,
+          language: voice,
+          durationMs: 0,
+          audio: null,
+        });
+      } else {
+        const { wav, durationMs } = await synthesize(item.text, voice);
+        if (aborted.signal.aborted) return;
+        write({
+          type: "sentence",
+          index: sent,
+          text: item.text,
+          language: voice,
+          durationMs,
+          audio: wav.toString("base64"),
+        });
+      }
+      sent++;
+    };
+
+    try {
+      const first = await (await profiles.runtimeFor(account.id)).getSnapshot();
+      const runtime = await profiles.runtimeFor(account.id);
+      const subscription = await runtime.subscribeThread(first.id, poke);
+      unsubscribe = () => {
+        subscription.unsubscribe();
+      };
+      let turnSeen = false;
+      while (!aborted.signal.aborted) {
+        if (!dirty) {
+          await new Promise<void>((resolve) => {
+            wake = resolve;
+          });
+          wake = undefined;
+          continue;
+        }
+        dirty = false;
+        const reply = replyText(await runtime.getSnapshot(first.id), requestId);
+        if (reply === "superseded") {
+          fail(409, "A newer turn replaced this one.");
+          return;
+        }
+        if (reply === "missing") continue;
+        if (!turnSeen) {
+          turnSeen = true;
+          clearTimeout(turnTimer);
+        }
+        if (reply.failed) {
+          fail(422, "The reply did not finish.");
+          return;
+        }
+        if (reply.text.length > MAX_INPUT_CHARACTERS) {
+          fail(413, "The reply is too long to speak.");
+          return;
+        }
+        const items = speakableSentences(reply.text, reply.done);
+        const fresh = items.slice(sent + held.length);
+        held.push(...fresh);
+        if (language === undefined) {
+          const confirming = held.find(
+            (item) => item.spoken && letters(item.text) >= LANGUAGE_CONFIRMATION_LETTERS,
+          );
+          if (confirming !== undefined) {
+            const found = detect(confirming.text, { only: ["it", "en"] });
+            language = found === "it" || found === "en" ? found : fallbackLanguage;
+          } else if (reply.done) {
+            language = fallbackLanguage;
+          }
+        }
+        if (language !== undefined) {
+          while (held.length > 0 && !isAborted()) {
+            const item = held[0];
+            if (item === undefined) break;
+            await emit(item, language);
+            held.shift();
+          }
+        }
+        if (isAborted()) return;
+        if (reply.done && held.length === 0) {
+          if (sent === 0) status(204);
+          else {
+            write({ type: "done", sentences: sent });
+            res.end();
+          }
+          return;
+        }
+        if (reply.done) dirty = true;
+      }
     } catch {
-      if (!res.destroyed) status(503);
+      if (!aborted.signal.aborted) fail(503, "Alfred could not speak the reply.");
     } finally {
+      clearTimeout(turnTimer);
+      unsubscribe?.();
+      res.off("close", stop);
       synthesizing.delete(account.id);
+      if (isAborted() && !res.writableEnded && !res.destroyed) {
+        if (!res.headersSent) res.writeHead(408);
+        res.end();
+      }
     }
   };
 }

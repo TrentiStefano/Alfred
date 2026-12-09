@@ -1,6 +1,6 @@
 # Voice on Windows
 
-Alfred's Desktop app and iPhone Home Screen app capture and play audio. The daemon streams speech to a loopback recognizer and reads completed replies from the same Thread. The Thread's Agent answers spoken turns with the model its Profile chose, hosted or self-hosted, so voice needs no local Agent model. Configure both speech endpoints below to enable Voice mode. Recognition alone enables editable Dictation.
+Alfred's Desktop app and iPhone Home Screen app capture and play audio. The daemon streams speech to a loopback recognizer and, while the Agent writes a reply in the same Thread, speaks it sentence by sentence through the loopback synthesizer. `POST /voice/reply` answers with one newline-delimited JSON stream per reply: `sentence` frames (`index`, `text`, `language`, `durationMs`, base64 WAV `audio`, or `null` audio for a caption-only stand-in such as "(code in the Thread)") and a final `done` or `error` frame. The Thread's Agent answers spoken turns with the model its Profile chose, hosted or self-hosted, so voice needs no local Agent model. Configure both speech endpoints below to enable Voice mode. Recognition alone enables editable Dictation.
 
 ## Start the speech models
 
