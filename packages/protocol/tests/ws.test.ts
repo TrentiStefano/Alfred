@@ -21,6 +21,10 @@ describe("WebSocket wire protocol contract", () => {
       }),
     );
     expect(parseClientMessage(validFixture.client.helloMinimal)).toEqual(createHelloMessage());
+    expect(parseClientMessage(validFixture.client.helloDirectThread)).toEqual({
+      ...createHelloMessage(),
+      threadId: "direct:shopping",
+    });
     expect(parseClientMessage(validFixture.client.submit)).toEqual(
       createSubmitMessage({
         threadId: "main",
@@ -216,6 +220,25 @@ describe("WebSocket wire protocol contract", () => {
         seq: 13,
         event: { kind: "queued", messages: [] },
       }),
+    );
+  });
+
+  it("parses a Subagent's direct Thread and the Approvals its Agent asks for", () => {
+    expect(parseDaemonMessage(validFixture.daemon.snapshotDirectThread)).toEqual(
+      createSnapshotMessage({
+        seq: 0,
+        thread: {
+          id: "direct:shopping",
+          agentName: "Shopping",
+          agentId: "shopping",
+          kind: "direct",
+          status: "idle",
+          messages: [],
+        },
+      }),
+    );
+    expect(parseDaemonMessage(validFixture.daemon.deltaApprovalFromSubagent)).toEqual(
+      validFixture.daemon.deltaApprovalFromSubagent,
     );
   });
 

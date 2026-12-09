@@ -4,6 +4,7 @@ import 'package:phosphor_icons/phosphor_icons.dart';
 
 import 'agent_appearance.dart';
 import 'desktop_menu_bar.dart';
+import 'profile_client.dart' show AgentSummary;
 
 /// Persistent navigation around a live Thread and an on-demand Settings view.
 class DesktopShell extends StatefulWidget {
@@ -24,6 +25,10 @@ class DesktopShell extends StatefulWidget {
     this.onApprovals,
     this.approvalsCount = 0,
     this.settingsRequest = 0,
+    this.subagents = const <AgentSummary>[],
+    this.selectedSubagentId,
+    this.onSelectMainAgent,
+    this.onSelectSubagent,
   });
 
   final AgentAppearance agent;
@@ -46,6 +51,14 @@ class DesktopShell extends StatefulWidget {
   /// Shows [settings] whenever this changes, such as when a link elsewhere
   /// opens a page that lives in Settings.
   final int settingsRequest;
+
+  /// The Profile's Subagents, listed under its Main Agent.
+  final List<AgentSummary> subagents;
+
+  /// The Subagent whose direct Thread is open; null for the Main Agent Thread.
+  final String? selectedSubagentId;
+  final VoidCallback? onSelectMainAgent;
+  final ValueChanged<AgentSummary>? onSelectSubagent;
 
   @override
   State<DesktopShell> createState() => _DesktopShellState();
@@ -154,11 +167,30 @@ class _DesktopShellState extends State<DesktopShell> {
                                   size: 23,
                                 ),
                                 collapsed: _collapsed,
-                                selected: !_settingsSelected,
-                                onPressed: () => _selectSettings(false),
+                                selected:
+                                    !_settingsSelected &&
+                                    widget.selectedSubagentId == null,
+                                onPressed: _selectMainAgent,
                               ),
                             ),
                           ),
+                          for (final AgentSummary subagent in widget.subagents)
+                            _NavigationButton(
+                              label: subagent.appearance.name,
+                              icon: AgentAvatarImage(
+                                avatar: subagent.appearance.avatar,
+                                ink: subagent.appearance.ink,
+                                size: 23,
+                              ),
+                              collapsed: _collapsed,
+                              selected:
+                                  !_settingsSelected &&
+                                  widget.selectedSubagentId == subagent.id,
+                              onPressed: () {
+                                _selectSettings(false);
+                                widget.onSelectSubagent?.call(subagent);
+                              },
+                            ),
                         ],
                       ),
                     ),
@@ -255,7 +287,7 @@ class _DesktopShellState extends State<DesktopShell> {
                   'thread',
                   'Main Agent Thread',
                   PhosphorIconsLight.chatCircle,
-                  () => _selectSettings(false),
+                  _selectMainAgent,
                 ),
                 DesktopMenuCommand(
                   'editAgent',
@@ -303,6 +335,11 @@ class _DesktopShellState extends State<DesktopShell> {
   }
 
   void _toggleNavigation() => setState(() => _collapsed = !_collapsed);
+
+  void _selectMainAgent() {
+    _selectSettings(false);
+    widget.onSelectMainAgent?.call();
+  }
 
   void _selectSettings(bool selected) {
     setState(() => _settingsSelected = selected);

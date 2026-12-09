@@ -94,6 +94,11 @@ class AlfredWsClient extends ChangeNotifier {
 
   ThreadConnectionStatus _status = ThreadConnectionStatus.disconnected;
   ThreadSnapshot? _thread;
+
+  /// The Thread this client asks the daemon for; the Main Agent Thread when
+  /// null.
+  String? _threadId;
+  String? get threadId => _threadId;
   int? _lastSeq;
 
   /// Approval answers awaiting the daemon, by requestId → approvalId.
@@ -129,6 +134,20 @@ class AlfredWsClient extends ChangeNotifier {
       !_fatalProtocolError &&
       (_status == ThreadConnectionStatus.connected ||
           _status == ThreadConnectionStatus.error);
+
+  /// Serves [threadId] from now on, such as a Subagent's direct Thread: the
+  /// connection starts again on it, and the last Thread's state is dropped.
+  void openThread(String threadId) {
+    if (_disposed) return;
+    _threadId = threadId;
+    _thread = null;
+    _lastSeq = null;
+    _pendingSubmission = null;
+    _answering.clear();
+    _approvalErrorMessage = null;
+    _turnErrorMessage = null;
+    connect();
+  }
 
   void connect() {
     if (_disposed) {
@@ -181,6 +200,7 @@ class AlfredWsClient extends ChangeNotifier {
       final ClientHelloMessage hello = ClientHelloMessage(
         protocolVersion: kExpectedProtocolVersion,
         sessionToken: sessionToken,
+        threadId: _threadId,
         client: const HelloClientInfo(
           name: 'alfred-client',
           version: '1.0.0',
@@ -460,6 +480,8 @@ class AlfredWsClient extends ChangeNotifier {
     _thread = ThreadSnapshot(
       id: currentThread?.id ?? message.threadId,
       agentName: currentThread?.agentName ?? kDefaultMainAgentName,
+      agentId: currentThread?.agentId,
+      kind: currentThread?.kind,
       status: turnFailed
           ? ThreadStatus.error
           : nextStatus == ThreadConnectionStatus.streaming
@@ -493,6 +515,11 @@ class AlfredWsClient extends ChangeNotifier {
         message.code == ProtocolErrorCode.handshakeRequired) {
       _errorMessage = formatted;
       _status = ThreadConnectionStatus.error;
+      // A Thread the Profile does not have stays unknown however often we ask.
+      if (message.code == ProtocolErrorCode.unknownThread) {
+        _allowAutoReconnect = false;
+        _cancelReconnectTimer();
+      }
     } else {
       // e.g. runtime_error / unknown_thread on a live, handshaked socket: a turn problem.
       _turnErrorMessage = formatted;
@@ -665,7 +692,7 @@ class AlfredWsClient extends ChangeNotifier {
       return null;
     }
     final String requestId = _requestIdGenerator();
-    final String threadId = _thread?.id ?? kDefaultMainThreadId;
+    final String threadId = _thread?.id ?? _threadId ?? kDefaultMainThreadId;
     final ClientSubmitMessage submit = ClientSubmitMessage(
       threadId: threadId,
       requestId: requestId,

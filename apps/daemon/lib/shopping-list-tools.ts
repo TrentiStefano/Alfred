@@ -1,9 +1,30 @@
 import { defineExtension, type ToolRegistration } from "@earendil-works/pi-durable";
 import { arr, bool, obj, opt, str, type Schema } from "@earendil-works/pi-schema";
 import type { RiskLevel } from "@alfred/plugin-sdk";
-import type { ProfileStore } from "./profiles.ts";
+import { MAIN_AGENT_ID } from "./agent-config.ts";
+import type { AgentOrigin, ProfileStore } from "./profiles.ts";
 
-export function createShoppingListTools(store: ProfileStore, profileId: string) {
+/**
+ * Identifies one Tool call's Shopping List batch or draft across reruns. Task ids repeat between the
+ * Harnesses of a Profile's Agents, so a Subagent's keys include its id; the Main Agent's keep the
+ * shape they had before Subagents.
+ */
+export function shoppingRequestKey(agentId: string, taskId: unknown, callId: string): string {
+  return agentId === MAIN_AGENT_ID
+    ? `${String(taskId)}:${callId}`
+    : `${agentId}:${String(taskId)}:${callId}`;
+}
+
+/**
+ * The Shopping List Tools for `profileId`'s Agent `origin`, whose batches' Approvals name it. Without
+ * an origin they act for the Main Agent in its Thread.
+ */
+export function createShoppingListTools(
+  store: ProfileStore,
+  profileId: string,
+  origin?: AgentOrigin,
+) {
+  const agentId = origin?.agentId ?? MAIN_AGENT_ID;
   const find = {
     name: "shopping_list_find",
     description: "Find Shopping Lists this Profile can edit. Risk level: read.",
@@ -32,10 +53,11 @@ export function createShoppingListTools(store: ProfileStore, profileId: string) 
       if (review === true) {
         const draft = store.createShoppingListDraft(
           profileId,
-          `${String(api.taskId)}:${api.callId}`,
+          shoppingRequestKey(agentId, api.taskId, api.callId),
           items,
           listId,
           true,
+          origin,
         );
         const text =
           draft === undefined
@@ -53,8 +75,15 @@ export function createShoppingListTools(store: ProfileStore, profileId: string) 
           ],
         });
       }
-      const requestKey = `${String(api.taskId)}:${api.callId}`;
-      const operation = store.submitShoppingListBatch(profileId, requestKey, listId, items, false);
+      const requestKey = shoppingRequestKey(agentId, api.taskId, api.callId);
+      const operation = store.submitShoppingListBatch(
+        profileId,
+        requestKey,
+        listId,
+        items,
+        false,
+        origin,
+      );
       const message =
         operation === undefined
           ? "This Shopping List is unavailable or not editable. No items were added."
@@ -98,8 +127,15 @@ export function createShoppingListTools(store: ProfileStore, profileId: string) 
     risk: "write" as const,
     replay: "safe" as const,
     execute: ({ items, listId }, api) => {
-      const requestKey = `${String(api.taskId)}:${api.callId}`;
-      const draft = store.createShoppingListDraft(profileId, requestKey, items, listId);
+      const requestKey = shoppingRequestKey(agentId, api.taskId, api.callId);
+      const draft = store.createShoppingListDraft(
+        profileId,
+        requestKey,
+        items,
+        listId,
+        false,
+        origin,
+      );
       const text =
         draft === undefined
           ? "No editable Shopping Lists are available. No items were added."

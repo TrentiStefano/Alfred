@@ -36,6 +36,9 @@ describe("Owner-only host update settings", () => {
     const profiles = {
       store,
       runtimeFor: () => Promise.resolve(createStubAgentRuntime()),
+      agentsOf: () => [
+        { id: "main", kind: "main" as const, name: "Alfred", description: "", threadId: "main" },
+      ],
       waitForIdle: async () => {},
       close: () => {
         store.close();

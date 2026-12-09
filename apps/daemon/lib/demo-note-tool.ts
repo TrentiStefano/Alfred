@@ -45,7 +45,7 @@ export function createDemoNoteStore(db: DatabaseSync, now: () => number = Date.n
 
 export type DemoNoteStore = ReturnType<typeof createDemoNoteStore>;
 
-export function createSaveNoteTool(notes: DemoNoteStore, profileId: string) {
+export function createSaveNoteTool(notes: DemoNoteStore, profileId: string, agentId?: string) {
   const saveNote = {
     name: SAVE_NOTE_TOOL.name,
     description:
@@ -54,7 +54,7 @@ export function createSaveNoteTool(notes: DemoNoteStore, profileId: string) {
     risk: SAVE_NOTE_TOOL.risk,
     replay: "safe" as const,
     execute: ({ text }, api) => {
-      notes.save(profileId, callKeyOf(profileId, api.taskId, api.callId), text);
+      notes.save(profileId, callKeyOf(profileId, api.taskId, api.callId, agentId), text);
       return Promise.resolve({
         output: [{ type: "text" as const, text: `Saved the note: ${text}` }],
       });

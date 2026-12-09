@@ -3052,4 +3052,188 @@ void main() {
     expect(received, hasLength(2));
     expect(client.thread!.messages.single.text, 'Real socket test');
   });
+
+  group('Subagents', () {
+    /// Pumps Alfred signed in as the Owner, whose daemon lists a Shopping
+    /// Subagent. Every connection is a new fake channel, newest last.
+    Future<List<_FakeWebSocketChannel>> pumpWithSubagent(
+      WidgetTester tester,
+    ) async {
+      final List<_FakeWebSocketChannel> channels = <_FakeWebSocketChannel>[];
+      int requests = 0;
+      await tester.pumpWidget(
+        AlfredApp(
+          daemonBaseUri: Uri.parse('https://alfred.example.invalid'),
+          profileStorage: _MemorySessionStorage()..token = 'session-token',
+          requestIdGenerator: () => 'req-sub-${++requests}',
+          httpClient: MockClient((http.Request request) async {
+            return switch (request.url.path) {
+              '/auth/session' => http.Response(
+                jsonEncode(<String, Object?>{
+                  'username': 'owner',
+                  'owner': true,
+                  'passwordChangeRequired': false,
+                }),
+                200,
+              ),
+              '/auth/agents/main/appearance' => http.Response('null', 200),
+              '/auth/agents' => http.Response(
+                jsonEncode(<String, Object?>{
+                  'agents': <Object?>[
+                    <String, Object?>{
+                      'id': 'main',
+                      'kind': 'main',
+                      'description': 'The Main Agent.',
+                      'threadId': kDefaultMainThreadId,
+                      'appearance': <String, Object?>{
+                        'name': 'Alfred',
+                        'avatarId': 'solo',
+                        'ink': 'black',
+                      },
+                    },
+                    <String, Object?>{
+                      'id': 'shopping',
+                      'kind': 'sub',
+                      'description': 'Keeps the Shopping Lists.',
+                      'threadId': 'direct:shopping',
+                      'appearance': <String, Object?>{
+                        'name': 'Shopping',
+                        'avatarId': 'pair-left',
+                        'ink': 'blue',
+                      },
+                    },
+                  ],
+                }),
+                200,
+              ),
+              '/auth/shopping-list/drafts' => http.Response(
+                jsonEncode(<String, Object?>{'surfaces': <Object?>[]}),
+                200,
+              ),
+              _ => http.Response('{}', 200),
+            };
+          }),
+          webSocketChannelFactory: (Uri _) {
+            final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+            channels.add(channel);
+            return channel;
+          },
+        ),
+      );
+      await tester.pump();
+      final ClientMessage hello = await channels.last.nextClientMessage();
+      expect(hello, isA<ClientHelloMessage>());
+      expect((hello as ClientHelloMessage).threadId, isNull);
+      channels.last.sendFromServer(
+        const DaemonSnapshotMessage(
+          protocolVersion: 1,
+          seq: 0,
+          thread: ThreadSnapshot(
+            id: kDefaultMainThreadId,
+            agentName: kDefaultMainAgentName,
+            agentId: 'main',
+            kind: ThreadKind.main,
+            status: ThreadStatus.idle,
+            messages: <ThreadMessage>[],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      return channels;
+    }
+
+    /// The daemon's answer to opening the Shopping Subagent's direct Thread.
+    Future<void> openShoppingThread(
+      WidgetTester tester,
+      List<_FakeWebSocketChannel> channels,
+    ) async {
+      await tester.pump();
+      final ClientMessage hello = await channels.last.nextClientMessage();
+      expect(hello, isA<ClientHelloMessage>());
+      expect((hello as ClientHelloMessage).threadId, 'direct:shopping');
+      channels.last.sendFromServer(
+        const DaemonSnapshotMessage(
+          protocolVersion: 1,
+          seq: 2,
+          thread: ThreadSnapshot(
+            id: 'direct:shopping',
+            agentName: 'Shopping',
+            agentId: 'shopping',
+            kind: ThreadKind.direct,
+            status: ThreadStatus.idle,
+            messages: <ThreadMessage>[
+              ThreadMessage(
+                id: 'entry-1',
+                role: ThreadMessageRole.agent,
+                text: 'Your lists are ready.',
+                status: ThreadMessageStatus.complete,
+                createdAt: '2026-12-06T12:00:00.000Z',
+              ),
+            ],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets(
+      'a Subagent in the Agents sidebar has its own look and opens its direct Thread',
+      (WidgetTester tester) async {
+        final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
+          tester,
+        );
+
+        final Finder shoppingRow = find.widgetWithText(TextButton, 'Shopping');
+        expect(shoppingRow, findsOneWidget);
+        final AgentAvatarImage avatar = tester.widget<AgentAvatarImage>(
+          find.descendant(
+            of: shoppingRow,
+            matching: find.byType(AgentAvatarImage),
+          ),
+        );
+        expect(avatar.avatar, AgentAvatar.pairLeft);
+        expect(avatar.ink, AgentInk.blue);
+
+        await tester.tap(shoppingRow);
+        await openShoppingThread(tester, channels);
+        expect(find.text('Your lists are ready.'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(AppBar),
+            matching: find.text('Shopping'),
+          ),
+          findsOneWidget,
+        );
+
+        await tester.enterText(find.byType(TextField), 'Add tea');
+        await tester.pump();
+        await tester.tap(find.widgetWithText(FilledButton, 'Send'));
+        await tester.pump();
+        final ClientMessage submit = await channels.last.nextClientMessage();
+        expect(submit, isA<ClientSubmitMessage>());
+        expect((submit as ClientSubmitMessage).threadId, 'direct:shopping');
+
+        await tester.tap(find.widgetWithText(TextButton, 'Alfred'));
+        await tester.pump();
+        final ClientMessage back = await channels.last.nextClientMessage();
+        expect((back as ClientHelloMessage).threadId, kDefaultMainThreadId);
+        await tester.pumpAndSettle();
+      },
+    );
+
+    testWidgets('a Subagent opens from the app bar on a phone', (
+      WidgetTester tester,
+    ) async {
+      _setViewport(tester, const Size(390, 844));
+      final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
+        tester,
+      );
+
+      await tester.tap(find.byTooltip('Agents'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Shopping').last);
+      await openShoppingThread(tester, channels);
+      expect(find.text('Your lists are ready.'), findsOneWidget);
+    });
+  });
 }

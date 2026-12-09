@@ -1,14 +1,14 @@
 import type { ApprovalAnswer } from "./agent-runtime.ts";
-import { ApprovalRefusal } from "./approvals.ts";
+import { ApprovalRefusal, type ClaimedAnswer } from "./approvals.ts";
 import type { ProfileAccess } from "./profiles.ts";
 import { startDueTimer } from "./due-timer.ts";
 
 type Profiles = Pick<ProfileAccess, "store" | "runtimeFor">;
 
-/** Wakes a parked call in the Harness of the Profile whose Agent made it. */
-async function wake(profiles: Profiles, profileId: string, taskId: number, approvalId: string) {
-  const runtime = await profiles.runtimeFor(profileId);
-  await runtime.wakeApproval?.(taskId, approvalId);
+/** Wakes a parked call in the Harness of the Agent that made it. */
+async function wake(profiles: Profiles, call: ClaimedAnswer) {
+  const runtime = await profiles.runtimeFor(call.profileId, call.agentId);
+  await runtime.wakeApproval?.(call.taskId, call.approval.id);
 }
 
 /**
@@ -34,7 +34,7 @@ export async function answerApproval(
   // wake below still resolves the call correctly when Pi Durable reruns the gate.
   const claimed = approvals.claim(deciderId, answer, { passwordVerified });
   if (claimed.source !== "tool_call") return;
-  await wake(profiles, claimed.profileId, claimed.taskId, claimed.approval.id);
+  await wake(profiles, claimed);
 }
 
 /**
@@ -54,7 +54,7 @@ export function startApprovalExpiry(
     run: () => {
       const swept = approvals.expireDue(onError);
       for (const call of swept.woken) {
-        void wake(profiles, call.profileId, call.taskId, call.approval.id).catch(onError);
+        void wake(profiles, call).catch(onError);
       }
       return swept.failed > 0;
     },

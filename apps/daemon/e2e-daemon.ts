@@ -9,6 +9,7 @@ import {
   type AssistantMessageEventStream,
   type Context as AiContext,
 } from "@earendil-works/pi-ai";
+import { DEFAULT_MAIN_AGENT_NAME, DEFAULT_MAIN_THREAD_ID } from "@alfred/protocol";
 import {
   createPiDurableAgentRuntime,
   installSignalShutdown,
@@ -340,10 +341,21 @@ const server = await startDaemonServer({
     : {
         profiles: {
           store,
-          runtimeFor: (profileId) =>
-            profileId === "owner"
+          runtimeFor: (profileId, agentId = "main") =>
+            profileId === "owner" && agentId === "main"
               ? Promise.resolve(agentRuntime)
-              : Promise.reject(new Error("The streaming fixture supports the Owner only.")),
+              : Promise.reject(
+                  new Error("The streaming fixture supports the Owner's Main Agent only."),
+                ),
+          agentsOf: () => [
+            {
+              id: "main",
+              kind: "main",
+              name: DEFAULT_MAIN_AGENT_NAME,
+              description: "The fixture's Main Agent.",
+              threadId: DEFAULT_MAIN_THREAD_ID,
+            },
+          ],
           close: () => {
             store.close();
             return Promise.resolve();

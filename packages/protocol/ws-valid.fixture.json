@@ -49,6 +49,11 @@
       "decision": "approve",
       "digest": "3f1c9a2be4d07a6655c1d0b8e9f2a7c4d3b1e0f9a8c7b6d5e4f3a2b1c0d9e8f7",
       "allowFromNowOn": true
+    },
+    "helloDirectThread": {
+      "type": "hello",
+      "protocolVersion": 1,
+      "threadId": "direct:shopping"
     }
   },
   "daemon": {
@@ -446,6 +451,45 @@
         "profile": "example-member",
         "from": true,
         "to": false
+      }
+    },
+    "snapshotDirectThread": {
+      "type": "snapshot",
+      "protocolVersion": 1,
+      "seq": 0,
+      "thread": {
+        "id": "direct:shopping",
+        "agentName": "Shopping",
+        "agentId": "shopping",
+        "kind": "direct",
+        "status": "idle",
+        "messages": []
+      }
+    },
+    "deltaApprovalFromSubagent": {
+      "type": "delta",
+      "protocolVersion": 1,
+      "threadId": "direct:shopping",
+      "seq": 4,
+      "event": {
+        "kind": "approval",
+        "approval": {
+          "id": "apv-010",
+          "agentName": "Shopping",
+          "agentId": "shopping",
+          "threadId": "direct:shopping",
+          "tool": "shopping_list_add_batch",
+          "toolLabel": "Add items to a Shopping List",
+          "risk": "write",
+          "arguments": {
+            "list": "Shared list",
+            "items": ["Tea"]
+          },
+          "digest": "3f1c9a2be4d07a6655c1d0b8e9f2a7c4d3b1e0f9a8c7b6d5e4f3a2b1c0d9e8f7",
+          "status": "pending",
+          "createdAt": "2026-12-06T12:00:00.000Z",
+          "expiresAt": "2026-12-13T12:00:00.000Z"
+        }
       }
     }
   }

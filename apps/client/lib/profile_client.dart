@@ -213,6 +213,43 @@ class PermissionsPage {
   final bool regrantNotice;
 }
 
+/// One of the signed-in Profile's Agents, as the daemon lists it.
+class AgentSummary {
+  const AgentSummary({
+    required this.id,
+    required this.subagent,
+    required this.description,
+    required this.threadId,
+    required this.appearance,
+  });
+
+  factory AgentSummary.fromJson(Object? value) {
+    final Map<String, Object?> data = value! as Map<String, Object?>;
+    final String kind = data['kind']! as String;
+    if (kind != 'main' && kind != 'sub') {
+      throw FormatException('Unknown Agent kind: $kind');
+    }
+    return AgentSummary(
+      id: data['id']! as String,
+      subagent: kind == 'sub',
+      description: data['description']! as String,
+      threadId: data['threadId']! as String,
+      appearance: AgentAppearance.fromJson(data['appearance']),
+    );
+  }
+
+  final String id;
+
+  /// Whether this is a Subagent rather than the Profile's Main Agent.
+  final bool subagent;
+  final String description;
+
+  /// The Agent's Thread with the Profile: the Main Agent Thread, or the
+  /// Subagent's single direct Thread.
+  final String threadId;
+  final AgentAppearance appearance;
+}
+
 class ProfileClient {
   ProfileClient(this.baseUri, this.httpClient);
 
@@ -423,6 +460,15 @@ class ProfileClient {
     ) as Map<String, Object?>;
     return (result['changes']! as List<Object?>)
         .map(RuleChange.fromJsonObject)
+        .toList(growable: false);
+  }
+
+  /// The signed-in Profile's Agents, Main Agent first, then its Subagents.
+  Future<List<AgentSummary>> loadAgents(String token) async {
+    final Map<String, Object?> result =
+        await _request('/auth/agents', token: token) as Map<String, Object?>;
+    return (result['agents']! as List<Object?>)
+        .map(AgentSummary.fromJson)
         .toList(growable: false);
   }
 

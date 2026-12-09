@@ -11,8 +11,9 @@ import {
   startApprovalNotifications,
   startDaemonServer,
   vapidKeySource,
+  type ProfileAgent,
 } from "./index.ts";
-import { loadMainAgentDefinition } from "./lib/agent-config.ts";
+
 import { SEARXNG_SEARCH_TOOL } from "./lib/tool-catalog.ts";
 import { watchHostDrainControl } from "./lib/host-drain-control.ts";
 
@@ -80,57 +81,65 @@ if (process.argv[2] === "rotate-push-keys") {
   await serve();
 }
 
-function createOwnerRuntime(sqlitePath: string, store: ReturnType<typeof openProfiles>) {
+/**
+ * One Agent's runtime, with the Modules and Connectors its definition names. SearXNG runs only for
+ * the Owner's Main Agent until each Agent gets its own Environment.
+ */
+function createAgentRuntime(
+  sqlitePath: string,
+  owner: boolean,
+  profileId: string,
+  store: ReturnType<typeof openProfiles>,
+  agent: ProfileAgent,
+) {
+  const { modules, connectors } = agent.definition;
   return createPiDurableAgentRuntime({
     sqlitePath,
+    agent,
     ...(localAgentModel === undefined ? {} : { localModel: localAgentModel }),
-    shoppingLists: { store, profileId: "owner" },
-    approvals: { store: store.approvals, notes: store.demoNotes, profileId: "owner" },
-    searxng: {
-      enabled: searxngEnabled,
-      ...(process.env.ALFRED_SEARXNG_IMAGE !== undefined
-        ? { image: process.env.ALFRED_SEARXNG_IMAGE }
-        : {}),
-      ...(process.env.ALFRED_SEARXNG_CONTAINER !== undefined
-        ? { containerName: process.env.ALFRED_SEARXNG_CONTAINER }
-        : {}),
-      ...(process.env.ALFRED_PODMAN_PATH !== undefined
-        ? { podmanPath: process.env.ALFRED_PODMAN_PATH }
-        : {}),
-      ...(process.env.ALFRED_PODMAN_CONNECTION !== undefined
-        ? { podmanConnection: process.env.ALFRED_PODMAN_CONNECTION }
-        : {}),
+    ...(modules.includes("shopping-list") ? { shoppingLists: { store, profileId } } : {}),
+    approvals: {
+      store: store.approvals,
+      ...(modules.includes("demo-notes") ? { notes: store.demoNotes } : {}),
+      profileId,
     },
+    ...(owner && agent.kind === "main" && connectors.includes("SearXNG")
+      ? { searxng: searxngConfig() }
+      : {}),
   });
 }
 
-function createProfileRuntime(
-  sqlitePath: string,
-  profileId: string,
-  store: ReturnType<typeof openProfiles>,
-) {
-  const { model } = loadMainAgentDefinition();
-  return createPiDurableAgentRuntime({
-    sqlitePath,
-    ...(localAgentModel === undefined ? {} : { localModel: localAgentModel }),
-    shoppingLists: { store, profileId },
-    approvals: { store: store.approvals, notes: store.demoNotes, profileId },
-    agentDefinitionPath: fileURLToPath(new URL("./agents/profile.example.md", import.meta.url)),
-    ...(model === undefined ? {} : { modelSpec: model }),
-  });
+function searxngConfig() {
+  return {
+    enabled: searxngEnabled,
+    ...(process.env.ALFRED_SEARXNG_IMAGE !== undefined
+      ? { image: process.env.ALFRED_SEARXNG_IMAGE }
+      : {}),
+    ...(process.env.ALFRED_SEARXNG_CONTAINER !== undefined
+      ? { containerName: process.env.ALFRED_SEARXNG_CONTAINER }
+      : {}),
+    ...(process.env.ALFRED_PODMAN_PATH !== undefined
+      ? { podmanPath: process.env.ALFRED_PODMAN_PATH }
+      : {}),
+    ...(process.env.ALFRED_PODMAN_CONNECTION !== undefined
+      ? { podmanConnection: process.env.ALFRED_PODMAN_CONNECTION }
+      : {}),
+  };
 }
 
 async function serve() {
-  const profiles = openProfileRuntimes(
-    dataDir,
-    (sqlitePath, owner, profileId, store) =>
-      owner
-        ? createOwnerRuntime(sqlitePath, store)
-        : createProfileRuntime(sqlitePath, profileId, store),
+  // Reads every Profile's Subagent files now: an invalid one stops the daemon, naming the file.
+  const profiles = openProfileRuntimes(dataDir, createAgentRuntime, {
     // The Permissions page shows a Connector's Tools as available only while it is installed.
-    { enabledConnectors: searxngEnabled ? [SEARXNG_SEARCH_TOOL.source.name] : [] },
-  );
+    enabledConnectors: searxngEnabled ? [SEARXNG_SEARCH_TOOL.source.name] : [],
+  });
+  // The Owner's Agents resume interrupted work at once; other runtimes open on first use.
   if (existsSync(join(dataDir, "main.sqlite"))) await profiles.runtimeFor("owner");
+  for (const agent of profiles.agentsOf("owner")) {
+    if (agent.kind === "sub" && existsSync(join(dataDir, "agents", `${agent.id}.sqlite`))) {
+      await profiles.runtimeFor("owner", agent.id);
+    }
+  }
   const serveWeb = existsSync(join(webRoot, "index.html"));
   const vapidKeys = vapidKeySource(vapidKeyPath, vapidSubject);
   const stopNotifications = startApprovalNotifications({

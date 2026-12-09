@@ -57,6 +57,26 @@ enum ThreadStatus {
   }
 }
 
+/// The Main Agent Thread, a Subagent's direct Thread, or a Subagent's
+/// read-only Thread for questions a Main Agent Thread delegated.
+enum ThreadKind {
+  main('main'),
+  direct('direct'),
+  delegated('delegated');
+
+  const ThreadKind(this.wireValue);
+  final String wireValue;
+
+  static ThreadKind parse(Object? value) {
+    for (final ThreadKind kind in values) {
+      if (kind.wireValue == value) {
+        return kind;
+      }
+    }
+    throw FormatException('Invalid thread kind: $value');
+  }
+}
+
 enum ProtocolErrorCode {
   handshakeRequired('handshake_required'),
   unsupportedProtocolVersion('unsupported_protocol_version'),
@@ -137,11 +157,15 @@ final class ClientHelloMessage extends ClientMessage {
     this.protocolVersion = kExpectedProtocolVersion,
     this.client,
     this.sessionToken,
+    this.threadId,
   });
 
   final int protocolVersion;
   final HelloClientInfo? client;
   final String? sessionToken;
+
+  /// The Thread this connection serves; the Main Agent Thread when null.
+  final String? threadId;
 
   static ClientHelloMessage fromJsonObject(Object? decoded) {
     final Map<String, Object?> map = _expectStrictObject(
@@ -151,6 +175,7 @@ final class ClientHelloMessage extends ClientMessage {
         'protocolVersion',
         'client',
         'sessionToken',
+        'threadId',
       },
       context: 'hello',
     );
@@ -163,6 +188,10 @@ final class ClientHelloMessage extends ClientMessage {
     return ClientHelloMessage(
       protocolVersion: version,
       sessionToken: map['sessionToken'] as String?,
+      threadId: _expectOptionalNonEmptyString(
+        map['threadId'],
+        'hello.threadId',
+      ),
       client: rawClient == null
           ? null
           : HelloClientInfo.fromJsonObject(rawClient),
@@ -176,6 +205,7 @@ final class ClientHelloMessage extends ClientMessage {
       'protocolVersion': protocolVersion,
       if (client != null) 'client': client!.toJson(),
       if (sessionToken != null) 'sessionToken': sessionToken,
+      if (threadId != null) 'threadId': threadId,
     };
   }
 }
@@ -361,10 +391,14 @@ class Approval {
     required this.expiresAt,
     this.note,
     this.requestedBy,
+    this.agentId,
   });
 
   final String id;
   final String agentName;
+
+  /// The requesting Agent, as the Agents list names it.
+  final String? agentId;
   final String threadId;
   final String tool;
   final String toolLabel;
@@ -388,6 +422,7 @@ class Approval {
       allowedKeys: const <String>{
         'id',
         'agentName',
+        'agentId',
         'threadId',
         'tool',
         'toolLabel',
@@ -409,6 +444,10 @@ class Approval {
     return Approval(
       id: _expectNonEmptyString(map['id'], 'Approval.id'),
       agentName: _expectNonEmptyString(map['agentName'], 'Approval.agentName'),
+      agentId: _expectOptionalNonEmptyString(
+        map['agentId'],
+        'Approval.agentId',
+      ),
       threadId: _expectNonEmptyString(map['threadId'], 'Approval.threadId'),
       tool: _expectNonEmptyString(map['tool'], 'Approval.tool'),
       toolLabel: _expectNonEmptyString(map['toolLabel'], 'Approval.toolLabel'),
@@ -430,6 +469,7 @@ class Approval {
     return <String, Object?>{
       'id': id,
       'agentName': agentName,
+      if (agentId != null) 'agentId': agentId,
       'threadId': threadId,
       'tool': tool,
       'toolLabel': toolLabel,
@@ -569,10 +609,18 @@ class ThreadSnapshot {
     required this.messages,
     this.approvals,
     this.queued,
+    this.agentId,
+    this.kind,
   });
 
   final String id;
   final String agentName;
+
+  /// The Agent this Thread belongs to, as the Agents list names it.
+  final String? agentId;
+
+  /// What the Thread is; null from a daemon that does not say.
+  final ThreadKind? kind;
   final ThreadStatus status;
   final List<ThreadMessage> messages;
 
@@ -588,6 +636,8 @@ class ThreadSnapshot {
       allowedKeys: const <String>{
         'id',
         'agentName',
+        'agentId',
+        'kind',
         'status',
         'messages',
         'approvals',
@@ -616,6 +666,11 @@ class ThreadSnapshot {
         map['agentName'],
         'ThreadSnapshot.agentName',
       ),
+      agentId: _expectOptionalNonEmptyString(
+        map['agentId'],
+        'ThreadSnapshot.agentId',
+      ),
+      kind: map['kind'] == null ? null : ThreadKind.parse(map['kind']),
       status: ThreadStatus.parse(map['status']),
       messages: rawMessages
           .map(ThreadMessage.fromJsonObject)
@@ -627,6 +682,8 @@ class ThreadSnapshot {
     return <String, Object?>{
       'id': id,
       'agentName': agentName,
+      if (agentId != null) 'agentId': agentId,
+      if (kind != null) 'kind': kind!.wireValue,
       'status': status.wireValue,
       'messages': messages
           .map((ThreadMessage message) => message.toJson())

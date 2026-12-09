@@ -47,6 +47,8 @@ export const HelloMessageSchema = z.strictObject({
   protocolVersion: z.number().int().positive(),
   client: HelloClientInfoSchema.exactOptional(),
   sessionToken: ProfileSessionTokenSchema.exactOptional(),
+  /** The Thread this connection serves; the Profile's Main Agent Thread when absent. */
+  threadId: z.string().min(1).exactOptional(),
 });
 export type HelloMessage = z.infer<typeof HelloMessageSchema>;
 
@@ -90,9 +92,19 @@ export const QueuedMessageSchema = z.strictObject({
 });
 export type QueuedMessage = z.infer<typeof QueuedMessageSchema>;
 
+/**
+ * What a Thread is: the Main Agent Thread, a Subagent's direct Thread with the Profile, or a
+ * Subagent's read-only Thread for questions delegated by a Main Agent Thread.
+ */
+export const ThreadKindSchema = z.enum(["main", "direct", "delegated"]);
+export type ThreadKind = z.infer<typeof ThreadKindSchema>;
+
 export const ThreadSnapshotSchema = z.strictObject({
   id: z.string().min(1),
   agentName: z.string().min(1),
+  /** The Agent this Thread belongs to, as listed by `GET /auth/agents`. */
+  agentId: z.string().min(1).exactOptional(),
+  kind: ThreadKindSchema.exactOptional(),
   status: ThreadStatusSchema,
   messages: z.array(ThreadMessageSchema),
   /** Approvals this Thread is waiting for. */

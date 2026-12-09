@@ -110,6 +110,13 @@ class _ThreadScreenState extends State<ThreadScreen>
   AgentAppearance? _savedAppearance;
   bool _appearanceLoaded = false;
   int _appearanceRequest = 0;
+
+  /// The Profile's Agents as last listed, Main Agent first.
+  List<AgentSummary> _agents = const <AgentSummary>[];
+  int _agentsRequest = 0;
+
+  /// The Subagent whose direct Thread is open; null for the Main Agent Thread.
+  AgentSummary? _subagent;
   Timer? _draftRefreshTimer;
   Timer? _hostUpdateRefreshTimer;
   List<Map<String, Object?>> _shoppingDrafts = <Map<String, Object?>>[];
@@ -173,6 +180,7 @@ class _ThreadScreenState extends State<ThreadScreen>
           unawaited(voice.checkAvailability());
         }
         unawaited(_loadAgentAppearance());
+        unawaited(_loadAgents());
       },
     );
     _client.addListener(_syncBadge);
@@ -459,6 +467,47 @@ class _ThreadScreenState extends State<ThreadScreen>
     }
   }
 
+  Future<void> _loadAgents() async {
+    final ProfileClient? profiles = _profiles;
+    if (profiles == null) return;
+    final int request = ++_agentsRequest;
+    try {
+      final List<AgentSummary> agents = await profiles.loadAgents(
+        widget.sessionToken!,
+      );
+      if (!mounted || request != _agentsRequest) return;
+      setState(() {
+        _agents = agents;
+        final String? open = _subagent?.id;
+        _subagent = open == null
+            ? null
+            : agents
+                  .where((AgentSummary agent) => agent.id == open)
+                  .firstOrNull;
+      });
+    } catch (_) {
+      // Keep the Agents last listed; the Main Agent Thread works without them.
+    }
+  }
+
+  /// Opens [subagent]'s direct Thread, or the Main Agent Thread when null.
+  void _openAgent(AgentSummary? subagent) {
+    if (subagent?.id == _subagent?.id) return;
+    final String threadId =
+        subagent?.threadId ??
+        _agents
+            .where((AgentSummary agent) => !agent.subagent)
+            .firstOrNull
+            ?.threadId ??
+        kDefaultMainThreadId;
+    setState(() {
+      _subagent = subagent;
+      _showShoppingList = false;
+      _showApprovals = false;
+    });
+    _client.openThread(threadId);
+  }
+
   Future<AgentAppearance> _saveAgentAppearance(
     AgentAppearance appearance,
   ) async {
@@ -494,9 +543,17 @@ class _ThreadScreenState extends State<ThreadScreen>
       builder: (BuildContext context, Widget? _) {
         final ThreadSnapshot? thread = _client.thread;
         final ThreadConnectionStatus status = _client.status;
-        final AgentAppearance agent =
+        final AgentAppearance mainAgent =
             _savedAppearance ??
-            AgentAppearance(name: thread?.agentName ?? kDefaultMainAgentName);
+            AgentAppearance(
+              name: _subagent == null
+                  ? thread?.agentName ?? kDefaultMainAgentName
+                  : kDefaultMainAgentName,
+            );
+        final AgentAppearance agent = _subagent?.appearance ?? mainAgent;
+        final List<AgentSummary> subagents = _agents
+            .where((AgentSummary agent) => agent.subagent)
+            .toList(growable: false);
         final String agentName = agent.name;
         final bool canReconnect =
             status == ThreadConnectionStatus.disconnected ||
@@ -535,6 +592,8 @@ class _ThreadScreenState extends State<ThreadScreen>
                   )
                 : null,
             actions: <Widget>[
+              if (!wide && subagents.isNotEmpty)
+                _agentsButton(mainAgent, subagents),
               if (!wide && _client.pendingApprovals.isNotEmpty)
                 _approvalsButton(),
               if (widget.sessionToken != null)
@@ -675,8 +734,12 @@ class _ThreadScreenState extends State<ThreadScreen>
         }
         final Widget mainView = approvalsPage ?? shoppingListPage ?? threadView;
         return DesktopShell(
-          agent: agent,
-          onEditAgent: () => _editAgent(agent),
+          agent: mainAgent,
+          onEditAgent: () => _editAgent(mainAgent),
+          subagents: subagents,
+          selectedSubagentId: _subagent?.id,
+          onSelectMainAgent: () => _openAgent(null),
+          onSelectSubagent: _openAgent,
           showNavigation: wide,
           menuPlatform: menuPlatform,
           detailsVisible: _showDetails,
@@ -768,6 +831,45 @@ class _ThreadScreenState extends State<ThreadScreen>
 
   /// The phone's way into the Approvals inbox while any wait, badged with how
   /// many. The phone app bar has no room for it otherwise.
+  /// Without the sidebar, a narrow window or a phone opens the Agents here.
+  Widget _agentsButton(
+    AgentAppearance mainAgent,
+    List<AgentSummary> subagents,
+  ) {
+    // A null value would read as a dismissed menu, so items carry Agent ids.
+    PopupMenuItem<String> item(
+      AgentSummary? subagent,
+      AgentAppearance appearance,
+    ) => PopupMenuItem<String>(
+      value: subagent?.id ?? '',
+      child: Row(
+        children: <Widget>[
+          AgentAvatarImage(
+            avatar: appearance.avatar,
+            ink: appearance.ink,
+            size: 22,
+          ),
+          const SizedBox(width: 10),
+          Flexible(
+            child: Text(appearance.name, overflow: TextOverflow.ellipsis),
+          ),
+        ],
+      ),
+    );
+    return PopupMenuButton<String>(
+      tooltip: 'Agents',
+      icon: const Icon(PhosphorIconsLight.usersThree),
+      onSelected: (String id) => _openAgent(
+        subagents.where((AgentSummary agent) => agent.id == id).firstOrNull,
+      ),
+      itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
+        item(null, mainAgent),
+        for (final AgentSummary subagent in subagents)
+          item(subagent, subagent.appearance),
+      ],
+    );
+  }
+
   Widget _approvalsButton() {
     final int count = _client.pendingApprovals.length;
     return IconButton(

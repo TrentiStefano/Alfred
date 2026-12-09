@@ -1,12 +1,17 @@
 // Public entry point of @alfred/protocol: pure schemas and types, zero I/O.
 export {
   AgentAppearanceSchema,
+  AgentIdSchema,
+  AgentListSchema,
+  AgentSummarySchema,
   ProfileCredentialsSchema,
   ProfilePasswordSchema,
   ProfileSchema,
   ProfileSessionSchema,
   ProfileSessionTokenSchema,
   type AgentAppearance,
+  type AgentList,
+  type AgentSummary,
   type Profile,
 } from "./lib/profile.ts";
 export { PROTOCOL_VERSION, isSupportedProtocolVersion } from "./lib/version.ts";
@@ -104,6 +109,7 @@ export {
   ThreadMessageRoleSchema,
   ThreadMessageSchema,
   ThreadMessageStatusSchema,
+  ThreadKindSchema,
   ThreadSnapshotSchema,
   ThreadStatusSchema,
   createAckMessage,
@@ -136,6 +142,7 @@ export {
   type ThreadMessage,
   type ThreadMessageRole,
   type ThreadMessageStatus,
+  type ThreadKind,
   type ThreadSnapshot,
   type ThreadStatus,
 } from "./lib/ws.ts";

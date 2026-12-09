@@ -25,7 +25,7 @@ import {
   type ThreadSnapshot,
   type ThreadStatus,
 } from "@alfred/protocol";
-import { loadMainAgentDefinition } from "./agent-config.ts";
+import { MAIN_AGENT_ID, loadMainAgentDefinition, type ProfileAgent } from "./agent-config.ts";
 import { createLocalAgentModel, type LocalAgentModel } from "./local-agent-model.ts";
 import { pinLocalThread } from "./local-thread.ts";
 import {
@@ -76,6 +76,11 @@ export interface AgentProgressOptions {
 
 export interface PiDurableAgentRuntimeOptions {
   sqlitePath: string;
+  /**
+   * The Agent this runtime serves, with its definition and Thread. Without it, the runtime serves a
+   * Main Agent loaded from `agentDefinitionPath`/`agentsDir` in the `threadId` Thread.
+   */
+  agent?: Pick<ProfileAgent, "id" | "threadId" | "definition">;
   threadId?: string;
   agentDefinitionPath?: string;
   modelSpec?: string;
@@ -88,8 +93,8 @@ export interface PiDurableAgentRuntimeOptions {
   sqlitePrefix?: string;
   searxng?: SearxngRuntimeConfig;
   shoppingLists?: { store: ProfileStore; profileId: string };
-  /** Park gated Tool calls for this Profile's Approval, and give the Main Agent the fake `write` Tool. */
-  approvals?: { store: ApprovalStore; notes: DemoNoteStore; profileId: string };
+  /** Park gated Tool calls for this Profile's Approval, and, with `notes`, give the Agent the fake demo Tools. */
+  approvals?: { store: ApprovalStore; notes?: DemoNoteStore; profileId: string };
 }
 
 function resolveModelRef(spec: string | undefined, models: Models): ModelRef | undefined {
@@ -254,13 +259,17 @@ interface ActiveGenerationState {
 export async function createPiDurableAgentRuntime(
   options: PiDurableAgentRuntimeOptions,
 ): Promise<AgentRuntime> {
-  const mainThreadId = options.threadId ?? DEFAULT_MAIN_THREAD_ID;
-  const agentDef = loadMainAgentDefinition({
-    ...(options.agentDefinitionPath !== undefined
-      ? { explicitPath: options.agentDefinitionPath }
-      : {}),
-    ...(options.agentsDir !== undefined ? { agentsDir: options.agentsDir } : {}),
-  });
+  const mainThreadId = options.threadId ?? options.agent?.threadId ?? DEFAULT_MAIN_THREAD_ID;
+  const agentId = options.agent?.id ?? MAIN_AGENT_ID;
+  const agentDef =
+    options.agent?.definition ??
+    loadMainAgentDefinition({
+      ...(options.agentDefinitionPath !== undefined
+        ? { explicitPath: options.agentDefinitionPath }
+        : {}),
+      ...(options.agentsDir !== undefined ? { agentsDir: options.agentsDir } : {}),
+    });
+  const origin = { agentId, agentName: agentDef.name, threadId: mainThreadId };
 
   if (options.sqlitePath !== ":memory:") {
     mkdirSync(dirname(options.sqlitePath), { recursive: true });
@@ -315,7 +324,7 @@ export async function createPiDurableAgentRuntime(
   const registry = createRegistry();
   if (options.shoppingLists !== undefined) {
     registry.install(
-      createShoppingListTools(options.shoppingLists.store, options.shoppingLists.profileId),
+      createShoppingListTools(options.shoppingLists.store, options.shoppingLists.profileId, origin),
     );
   }
   if (searxng !== undefined) {
@@ -323,11 +332,12 @@ export async function createPiDurableAgentRuntime(
   }
   if (options.approvals !== undefined) {
     const { store, notes, profileId } = options.approvals;
-    registry.install(createSaveNoteTool(notes, profileId));
+    if (notes !== undefined) registry.install(createSaveNoteTool(notes, profileId, agentId));
     registry.install(
       createApprovalGate({
         store,
         profileId,
+        agentId,
         threadId: mainThreadId,
         agentName: agentDef.name,
         tools: GATED_TOOLS,

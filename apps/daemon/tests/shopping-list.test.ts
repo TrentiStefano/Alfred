@@ -37,6 +37,15 @@ describe("shared Shopping List HTTP boundary", () => {
         profiles: {
           store,
           runtimeFor: () => Promise.resolve(createStubAgentRuntime()),
+          agentsOf: () => [
+            {
+              id: "main",
+              kind: "main" as const,
+              name: "Alfred",
+              description: "",
+              threadId: "main",
+            },
+          ],
           close: () => {
             store.close();
             return Promise.resolve();
@@ -271,6 +280,9 @@ describe("shared Shopping List HTTP boundary", () => {
       profiles: {
         store,
         runtimeFor: () => Promise.resolve(createStubAgentRuntime()),
+        agentsOf: () => [
+          { id: "main", kind: "main" as const, name: "Alfred", description: "", threadId: "main" },
+        ],
         close: () => {
           store.close();
           return Promise.resolve();

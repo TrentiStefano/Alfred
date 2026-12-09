@@ -16,6 +16,8 @@ export const ApprovalNoteSchema = z.string().trim().min(1).max(500);
 export const ApprovalSchema = z.strictObject({
   id: z.string().min(1),
   agentName: z.string().min(1),
+  /** The requesting Agent, as listed by `GET /auth/agents`. */
+  agentId: z.string().min(1).exactOptional(),
   threadId: z.string().min(1),
   tool: z.string().min(1),
   toolLabel: z.string().min(1),

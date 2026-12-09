@@ -1,8 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
@@ -53,5 +53,37 @@ describe("daemon start command", () => {
     })();
 
     expect(await Promise.race([listening, exitedEarly])).toMatch(/^alfred-daemon listening on /);
+  });
+
+  it("does not start with an invalid Subagent file, and names the file", async () => {
+    dataDir = mkdtempSync(join(tmpdir(), "alfred-start-"));
+    const brokenPath = join(dataDir, "agents", "broken.md");
+    mkdirSync(dirname(brokenPath), { recursive: true });
+    writeFileSync(brokenPath, "---\nname: Broken\n---\n\nNo description.\n");
+    const started = spawn(process.execPath, [START_PATH], {
+      env: {
+        ...process.env,
+        ALFRED_DATA_DIR: dataDir,
+        ALFRED_DAEMON_HOST: "127.0.0.1",
+        ALFRED_DAEMON_PORT: "0",
+        ALFRED_WEB_ROOT: join(dataDir, "no-web-build"),
+        ALFRED_SEARXNG_ENABLED: "false",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    child = started;
+    let stdout = "";
+    let stderr = "";
+    started.stdout.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString("utf8");
+    });
+    started.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+    });
+    const [code] = (await once(started, "exit")) as [number | null];
+
+    expect(code).not.toBe(0);
+    expect(stderr).toContain(brokenPath);
+    expect(stdout).not.toContain("listening");
   });
 });

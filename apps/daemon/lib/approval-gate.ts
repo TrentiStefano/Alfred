@@ -22,6 +22,8 @@ export interface GatedTool {
 export interface ApprovalGateOptions {
   store: ApprovalStore;
   profileId: string;
+  /** The Agent whose Harness runs the gate; its calls' Approvals name it. */
+  agentId: string;
   threadId: string;
   agentName: string;
   tools: ReadonlyMap<string, GatedTool>;
@@ -54,7 +56,7 @@ export function createApprovalGate(options: ApprovalGateOptions) {
         beforeTool: (call, api) => {
           const tool = options.tools.get(call.name);
           if (tool === undefined) return undefined;
-          const callKey = callKeyOf(options.profileId, api.taskId, call.id);
+          const callKey = callKeyOf(options.profileId, api.taskId, call.id, options.agentId);
           const args = call.arguments as Arguments;
           let approval = options.store.forCall(callKey);
           if (approval === undefined) {
@@ -77,6 +79,7 @@ export function createApprovalGate(options: ApprovalGateOptions) {
               taskId: Number(api.taskId),
               profileId: options.profileId,
               deciderId: route.deciderId,
+              agentId: options.agentId,
               agentName: options.agentName,
               threadId: options.threadId,
               tool: call.name,

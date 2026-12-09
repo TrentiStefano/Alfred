@@ -19,6 +19,22 @@ import {
   type ShoppingListItem,
 } from "@alfred/protocol";
 import type { AgentRuntime } from "./agent-runtime.ts";
+import { MAIN_AGENT_ID } from "./agent-config.ts";
+
+/** Which Agent of a Profile acted, in which Thread: what its Approvals name. */
+export interface AgentOrigin {
+  agentId: string;
+  /** The name in the Agent's definition; the Profile's saved appearance overrides it. */
+  agentName: string;
+  threadId: string;
+}
+
+/** The Main Agent in its Thread, for work from before Subagents. */
+const MAIN_AGENT_ORIGIN: AgentOrigin = {
+  agentId: MAIN_AGENT_ID,
+  agentName: DEFAULT_MAIN_AGENT_NAME,
+  threadId: DEFAULT_MAIN_THREAD_ID,
+};
 import { SHOPPING_BATCH_TOOL } from "./tool-catalog.ts";
 
 const derive = promisify(scrypt);
@@ -139,6 +155,10 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
       "ALTER TABLE shopping_list_drafts ADD COLUMN review_requested INTEGER NOT NULL DEFAULT 0",
     );
   }
+  // The Agent whose Tool call made a draft, so the batch it becomes names that Agent.
+  if (!draftColumns.some((column) => column.name === "origin")) {
+    db.exec("ALTER TABLE shopping_list_drafts ADD COLUMN origin TEXT");
+  }
   const legacyItemsCopied = db
     .prepare("SELECT name FROM shopping_list_migrations WHERE name = 'shared_items_copied'")
     .get();
@@ -232,14 +252,22 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
       const target = byUsername(username);
       return target === undefined ? "not_found" : { id: target.id };
     },
-    mainAgentAppearance(profileId: string): AgentAppearance | null {
+    /** The appearance the Profile saved for one of its Agents, if it saved one. */
+    agentAppearance(profileId: string, agentId: string): AgentAppearance | null {
       const row = db
         .prepare(
           `SELECT name, avatar_id AS avatarId, ink FROM agent_appearances
-           WHERE profile_id = ? AND agent_id = 'main'`,
+           WHERE profile_id = ? AND agent_id = ?`,
         )
-        .get(profileId);
+        .get(profileId, agentId);
       return row === undefined ? null : AgentAppearanceSchema.parse(row);
+    },
+    mainAgentAppearance(profileId: string): AgentAppearance | null {
+      return this.agentAppearance(profileId, MAIN_AGENT_ID);
+    },
+    /** The name an Agent goes by for the Profile: the one it saved, or the definition's. */
+    agentName(profileId: string, origin: AgentOrigin): string {
+      return this.agentAppearance(profileId, origin.agentId)?.name ?? origin.agentName;
     },
     saveMainAgentAppearance(profileId: string, appearance: AgentAppearance): boolean {
       const { name, avatarId, ink } = appearance;
@@ -436,6 +464,7 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
       items: string[],
       listId?: string,
       reviewRequested = false,
+      origin?: AgentOrigin,
     ) {
       if (!this.shoppingListEnabled()) return undefined;
       const existing = db
@@ -469,7 +498,7 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
       const id = randomUUID();
       const status = listId === undefined ? "picker" : "draft";
       db.prepare(
-        "INSERT INTO shopping_list_drafts (id, profile_id, request_key, list_id, items, status, created_at, review_requested) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO shopping_list_drafts (id, profile_id, request_key, list_id, items, status, created_at, review_requested, origin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
       ).run(
         id,
         profileId,
@@ -479,6 +508,7 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
         status,
         new Date().toISOString(),
         reviewRequested ? 1 : 0,
+        origin === undefined ? null : JSON.stringify(origin),
       );
       return {
         id,
@@ -519,7 +549,7 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
     ) {
       const draft = db
         .prepare(
-          "SELECT request_key, list_id, items, status, review_requested FROM shopping_list_drafts WHERE id = ? AND profile_id = ?",
+          "SELECT request_key, list_id, items, status, review_requested, origin FROM shopping_list_drafts WHERE id = ? AND profile_id = ?",
         )
         .get(id, profileId) as
         | {
@@ -528,6 +558,7 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
             items: string;
             status: string;
             review_requested: number;
+            origin: string | null;
           }
         | undefined;
       if (draft === undefined || !this.shoppingListEnabled()) return undefined;
@@ -587,6 +618,7 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
         draft.list_id,
         batch,
         draft.review_requested === 1,
+        draft.origin === null ? undefined : (JSON.parse(draft.origin) as AgentOrigin),
       );
       if (submitted === undefined || submitted.status === "conflict") return undefined;
       db.prepare(
@@ -604,6 +636,7 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
       listId: string,
       items: string[],
       review: boolean,
+      origin: AgentOrigin = MAIN_AGENT_ORIGIN,
     ) {
       db.exec("BEGIN IMMEDIATE");
       try {
@@ -654,7 +687,7 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
           status,
           new Date().toISOString(),
         );
-        const agentName = this.mainAgentAppearance(profileId)?.name ?? DEFAULT_MAIN_AGENT_NAME;
+        const agentName = this.agentName(profileId, origin);
         if (!pending) {
           insertShoppingListItems(db, listId, items);
           if (!route.ask && route.standing !== undefined) {
@@ -663,7 +696,7 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
               profileId,
               tool: SHOPPING_BATCH_TOOL.name,
               agentName,
-              threadId: DEFAULT_MAIN_THREAD_ID,
+              threadId: origin.threadId,
               grantChangeId: route.standing,
             });
           }
@@ -676,8 +709,9 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
                 deciderId: ask.deciderId,
                 risk: ask.risk,
                 operationId: id,
+                agentId: origin.agentId,
                 agentName,
-                threadId: DEFAULT_MAIN_THREAD_ID,
+                threadId: origin.threadId,
                 listName: this.shoppingListName(listId) ?? "Shopping List",
                 items,
               });
@@ -1055,9 +1089,24 @@ function insertShoppingListItems(db: DatabaseSync, listId: string, items: string
 
 export type ProfileStore = ReturnType<typeof openProfiles>;
 
+/** One of a Profile's Agents as the daemon serves it: who it is and its Thread with the Profile. */
+export interface AgentListing {
+  /** `main`, or the Subagent's id. */
+  id: string;
+  kind: "main" | "sub";
+  /** The name in the Agent's definition; a saved appearance may rename it. */
+  name: string;
+  description: string;
+  /** The Main Agent Thread, or the Subagent's direct Thread. */
+  threadId: string;
+}
+
 export interface ProfileAccess {
   store: ProfileStore;
-  runtimeFor(profileId: string): Promise<AgentRuntime>;
+  /** The runtime of one Agent of the Profile: its Main Agent unless `agentId` names a Subagent. */
+  runtimeFor(profileId: string, agentId?: string): Promise<AgentRuntime>;
+  /** The Profile's Agents, Main Agent first. A Profile never sees another Profile's Agents. */
+  agentsOf(profileId: string): AgentListing[];
   waitForIdle?(): Promise<void>;
   close(): Promise<void>;
 }

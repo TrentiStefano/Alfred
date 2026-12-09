@@ -7,6 +7,7 @@ import type {
   ApprovalStatus,
   ProtocolErrorCode,
 } from "@alfred/protocol";
+import { MAIN_AGENT_ID } from "./agent-config.ts";
 import { SHOPPING_BATCH_TOOL } from "./tool-catalog.ts";
 import {
   OWNER_ID,
@@ -39,11 +40,19 @@ function canonical(value: Json): Json {
 }
 
 /**
- * Identifies one Tool call across its gate's reruns. Each Profile has its own Harness, so task ids
- * repeat between Profiles and the key includes the Profile.
+ * Identifies one Tool call across its gate's reruns. Each Agent of each Profile has its own Harness,
+ * so task ids repeat between them and the key includes both. The Main Agent's keys keep the shape
+ * they had before Subagents, so calls parked before an upgrade still find their Approval.
  */
-export function callKeyOf(profileId: string, taskId: unknown, callId: string): string {
-  return `${profileId}:${String(taskId)}:${callId}`;
+export function callKeyOf(
+  profileId: string,
+  taskId: unknown,
+  callId: string,
+  agentId: string = MAIN_AGENT_ID,
+): string {
+  return agentId === MAIN_AGENT_ID
+    ? `${profileId}:${String(taskId)}:${callId}`
+    : `${profileId}:${agentId}:${String(taskId)}:${callId}`;
 }
 
 /** What the Profile is shown for a call: the Tool and its label, the arguments and the Risk level. */
@@ -72,6 +81,8 @@ export interface ParkedCall extends ShownCall {
   profileId: string;
   /** The Profile that answers: the caller, or the Owner when an Owner rule applies. */
   deciderId: string;
+  /** The Agent that made the call, whose Harness holds the parked task. */
+  agentId: string;
   agentName: string;
   threadId: string;
 }
@@ -79,8 +90,10 @@ export interface ParkedCall extends ShownCall {
 /** An Approval a Profile just answered, and the parked task to wake. */
 export interface ClaimedAnswer {
   approval: Approval;
-  /** The Profile whose Agent made the call, whose Harness holds the parked task. */
+  /** The Profile whose Agent made the call. */
   profileId: string;
+  /** The Agent of that Profile whose Harness holds the parked task. */
+  agentId: string;
   taskId: number;
 }
 
@@ -117,6 +130,7 @@ interface Row {
   decider_id: string;
   requested_by: string | null;
   task_id: number;
+  agent_id: string;
   agent_name: string;
   thread_id: string;
   tool: string;
@@ -136,6 +150,7 @@ function toApproval(row: Row): Approval {
   return {
     id: row.id,
     agentName: row.agent_name,
+    agentId: row.agent_id,
     threadId: row.thread_id,
     tool: row.tool,
     toolLabel: row.tool_label,
@@ -175,6 +190,7 @@ export interface ShoppingBatchApproval {
   /** The batch Tool's effective Risk level for the calling Profile, from the shared rules. */
   risk: ApprovalRisk;
   operationId: string;
+  agentId: string;
   agentName: string;
   threadId: string;
   listName: string;
@@ -235,6 +251,10 @@ export function createApprovalStore(
     db.exec("ALTER TABLE approvals ADD COLUMN decider_id TEXT");
     db.exec("UPDATE approvals SET decider_id = profile_id WHERE decider_id IS NULL");
   }
+  // Approvals from before Subagents all came from the Main Agent.
+  if (!columns.has("agent_id")) {
+    db.exec(`ALTER TABLE approvals ADD COLUMN agent_id TEXT NOT NULL DEFAULT '${MAIN_AGENT_ID}'`);
+  }
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS approvals_source_ref ON approvals (source, source_ref)
       WHERE source_ref IS NOT NULL;
@@ -262,6 +282,7 @@ export function createApprovalStore(
       taskId: number;
       profileId: string;
       deciderId: string;
+      agentId: string;
       agentName: string;
       threadId: string;
       source: ApprovalSource;
@@ -272,9 +293,9 @@ export function createApprovalStore(
     const inserted = db
       .prepare(
         `INSERT OR IGNORE INTO approvals
-           (id, call_key, profile_id, decider_id, task_id, agent_name, thread_id, tool, tool_label,
-            risk, arguments, digest, status, created_at, expires_at, source, source_ref)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
+           (id, call_key, profile_id, decider_id, task_id, agent_id, agent_name, thread_id, tool,
+            tool_label, risk, arguments, digest, status, created_at, expires_at, source, source_ref)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
       )
       .run(
         `apv-${randomUUID()}`,
@@ -282,6 +303,7 @@ export function createApprovalStore(
         record.profileId,
         record.deciderId,
         record.taskId,
+        record.agentId,
         record.agentName,
         record.threadId,
         record.tool,
@@ -443,6 +465,7 @@ export function createApprovalStore(
         taskId: 0,
         profileId: batch.profileId,
         deciderId: batch.deciderId,
+        agentId: batch.agentId,
         agentName: batch.agentName,
         threadId: batch.threadId,
         tool: SHOPPING_BATCH_TOOL.name,
@@ -529,7 +552,12 @@ export function createApprovalStore(
         try {
           const expired = expire(row);
           if (expired !== undefined && row.source === "tool_call") {
-            woken.push({ approval: expired, profileId: row.profile_id, taskId: row.task_id });
+            woken.push({
+              approval: expired,
+              profileId: row.profile_id,
+              agentId: row.agent_id,
+              taskId: row.task_id,
+            });
           }
         } catch (error) {
           failed += 1;
@@ -639,6 +667,7 @@ export function createApprovalStore(
         claimed = {
           approval: decided,
           profileId: row.profile_id,
+          agentId: row.agent_id,
           taskId: row.task_id,
           source: row.source,
         };

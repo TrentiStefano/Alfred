@@ -105,6 +105,14 @@
         "digest": "3f1c9a2be4d07a6655c1d0b8e9f2a7c4d3b1e0f9a8c7b6d5e4f3a2b1c0d9e8f7",
         "allowFromNowOn": "yes"
       }
+    },
+    {
+      "name": "hello_empty_thread_id",
+      "payload": {
+        "type": "hello",
+        "protocolVersion": 1,
+        "threadId": ""
+      }
     }
   ],
   "daemon": [
@@ -431,6 +439,22 @@
           "from": null,
           "to": "read",
           "agent": "Alfred"
+        }
+      }
+    },
+    {
+      "name": "snapshot_unknown_thread_kind",
+      "payload": {
+        "type": "snapshot",
+        "protocolVersion": 1,
+        "seq": 0,
+        "thread": {
+          "id": "direct:shopping",
+          "agentName": "Shopping",
+          "agentId": "shopping",
+          "kind": "side",
+          "status": "idle",
+          "messages": []
         }
       }
     }
