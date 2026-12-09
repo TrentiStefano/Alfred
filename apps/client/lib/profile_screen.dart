@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 
+import 'alfred_theme.dart';
 import 'desktop_menu_bar.dart';
 import 'desktop_title_bar.dart';
 import 'profile_client.dart';
@@ -233,29 +234,47 @@ class _ProfileScreenState extends State<ProfileScreen> {
     if (_restoreFailed) {
       // Usually the phone is off the tailnet: keep the session, keep trying,
       // and continue to the Thread (or a notification's Approval) on its own.
+      final ColorScheme colors = Theme.of(context).colorScheme;
       return Scaffold(
-        body: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Text(
-                  'Not connected',
-                  style: Theme.of(context).textTheme.titleLarge,
+        body: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(24),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 440),
+                child: Card(
+                  // Keep the heading, explanation and button separate for
+                  // screen readers instead of one merged node.
+                  semanticContainer: false,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(AlfredRadii.dialog),
+                    side: BorderSide(color: colors.outlineVariant),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Text(
+                          'Not connected',
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
+                        const SizedBox(height: 8),
+                        const Text(
+                          "Alfred can't reach your daemon. Turn on Tailscale, and "
+                          'Alfred continues on its own.',
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 16),
+                        OutlinedButton(
+                          onPressed: _busy ? null : _restore,
+                          child: const Text('Try again now'),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
-                const SizedBox(height: 8),
-                const Text(
-                  "Alfred can't reach your daemon. Turn on Tailscale, and "
-                  'Alfred continues on its own.',
-                  textAlign: TextAlign.center,
-                ),
-                const SizedBox(height: 16),
-                OutlinedButton(
-                  onPressed: _busy ? null : _restore,
-                  child: const Text('Try again now'),
-                ),
-              ],
+              ),
             ),
           ),
         ),
@@ -324,175 +343,375 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Widget _profilePanel(ProfileSession session) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    final TextTheme text = Theme.of(context).textTheme;
     final String? resetUsername = _resetUsername;
-    return _panel(
-      'Profile',
-      Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Text(session.profile.username),
-          TextButton(
-            onPressed: _busy ? null : () => _leave(switching: true),
-            child: const Text('Switch Profile'),
-          ),
-          TextButton(
-            onPressed: _busy ? null : () => _leave(switching: false),
-            child: const Text('Sign out'),
-          ),
-          if (session.profile.owner) ...<Widget>[
-            const Divider(),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Enable Shopping List Module'),
-              value: _shoppingEnabled,
-              onChanged: _busy
-                  ? null
-                  : (bool enabled) => _run(() async {
-                      final Map<String, Object?> settings = await _client
-                          .updateShoppingListSettings(
-                            session.token,
-                            enabled: enabled,
-                          );
-                      if (mounted && identical(session, _session)) {
-                        setState(
-                          () => _shoppingEnabled = settings['enabled']! as bool,
-                        );
-                      }
-                    }, 'Could not update Shopping List settings.'),
-            ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Shopping List Approvals'),
-              subtitle: const Text(
-                'Which Agent batches ask, and whom, is set on the Permissions page.',
-              ),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: _openPermissions,
-            ),
-            for (final AlfredProfile profile in _profiles.where(
-              (AlfredProfile value) => !value.owner,
-            ))
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text('${profile.username} · shared list'),
-                trailing: DropdownButton<String>(
-                  value: _shoppingAccess[profile.username] ?? 'none',
-                  items: const <DropdownMenuItem<String>>[
-                    DropdownMenuItem(value: 'none', child: Text('No access')),
-                    DropdownMenuItem(value: 'view', child: Text('View')),
-                    DropdownMenuItem(value: 'edit', child: Text('Edit')),
-                  ],
-                  onChanged: _busy
-                      ? null
-                      : (String? access) {
-                          if (access == null) return;
-                          unawaited(
-                            _run(() async {
-                              await _client.updateShoppingListSettings(
-                                session.token,
-                                enabled: _shoppingEnabled,
-                                username: profile.username,
-                                access: access,
-                              );
-                              if (mounted && identical(session, _session)) {
-                                setState(
-                                  () => _shoppingAccess[profile.username] =
-                                      access,
-                                );
-                              }
-                            }, 'Could not update Shopping List access.'),
-                          );
-                        },
-                ),
-              ),
-            const Divider(),
-            for (final AlfredProfile profile in _profiles.where(
-              (AlfredProfile profile) => !profile.owner,
-            ))
-              ListTile(
-                title: Text(profile.username),
-                trailing: TextButton(
-                  onPressed: _busy
-                      ? null
-                      : () => setState(() {
-                          _resetUsername = profile.username;
-                          _createProfile = false;
-                        }),
-                  child: const Text('Reset password'),
-                ),
-              ),
-            if (!_createProfile && resetUsername == null)
-              OutlinedButton(
-                onPressed: _busy
-                    ? null
-                    : () => setState(() => _createProfile = true),
-                child: const Text('Create Profile'),
-              ),
-            if (_createProfile || resetUsername != null)
-              _CredentialsForm(
-                key: ValueKey<String?>(resetUsername),
-                label: resetUsername == null
-                    ? 'Save Profile'
-                    : 'Set temporary password',
-                showUsername: resetUsername == null,
-                passwordLabel: 'Temporary password',
-                busy: _busy,
-                onSubmit: (String username, String password) => _run(() async {
-                  await _client.saveProfile(
-                    session.token,
-                    resetUsername ?? username,
-                    password,
-                    reset: resetUsername != null,
-                  );
-                  final List<AlfredProfile> profiles = await _client.profiles(
-                    session.token,
-                  );
-                  if (mounted && identical(session, _session)) {
-                    setState(() {
-                      _profiles = profiles;
-                      _createProfile = false;
-                      _resetUsername = null;
-                    });
-                  }
-                }, 'Could not save Profile. Check the username and password.'),
-              ),
-          ],
-          TextButton(
-            onPressed: () => setState(() => _showProfile = false),
-            child: const Text('Back to Alfred'),
-          ),
-        ],
-      ),
+    final RoundedRectangleBorder cardShape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(AlfredRadii.card),
+      side: BorderSide(color: colors.outlineVariant),
     );
-  }
+    final BoxDecoration innerDecoration = AlfredDecorations.innerBlock(colors);
+    final List<AlfredProfile> otherProfiles = _profiles
+        .where((AlfredProfile value) => !value.owner)
+        .toList();
 
-  Widget _panel(String title, Widget content) => Scaffold(
-    body: SafeArea(
-      child: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
+    return Scaffold(
+      appBar: AppBar(
+        // "Back to Alfred" sits in the panel body; no second back button.
+        automaticallyImplyLeading: false,
+        title: const Text('Profile'),
+      ),
+      body: SafeArea(
+        child: Center(
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 420),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+            constraints: const BoxConstraints(maxWidth: 720),
+            child: ListView(
+              padding: const EdgeInsets.all(16),
               children: <Widget>[
-                Text(title, style: Theme.of(context).textTheme.headlineSmall),
-                const SizedBox(height: 16),
                 if (_error case final String error)
-                  Text(
-                    error,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: Card(
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(AlfredRadii.card),
+                        side: BorderSide(color: colors.error),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Text(
+                          error,
+                          style: TextStyle(color: colors.error),
+                        ),
+                      ),
                     ),
                   ),
-                content,
+                Card(
+                  margin: const EdgeInsets.only(bottom: 12),
+                  shape: cardShape,
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: innerDecoration,
+                          child: Text(
+                            session.profile.username,
+                            style: text.titleMedium,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: <Widget>[
+                            TextButton(
+                              onPressed: _busy
+                                  ? null
+                                  : () => _leave(switching: true),
+                              child: const Text('Switch Profile'),
+                            ),
+                            TextButton(
+                              onPressed: _busy
+                                  ? null
+                                  : () => _leave(switching: false),
+                              child: const Text('Sign out'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                if (session.profile.owner) ...<Widget>[
+                  Card(
+                    margin: const EdgeInsets.only(bottom: 12),
+                    shape: cardShape,
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text('Enable Shopping List Module'),
+                            value: _shoppingEnabled,
+                            onChanged: _busy
+                                ? null
+                                : (bool enabled) => _run(
+                                    () async {
+                                      final Map<String, Object?> settings =
+                                          await _client
+                                              .updateShoppingListSettings(
+                                                session.token,
+                                                enabled: enabled,
+                                              );
+                                      if (mounted &&
+                                          identical(session, _session)) {
+                                        setState(
+                                          () => _shoppingEnabled =
+                                              settings['enabled']! as bool,
+                                        );
+                                      }
+                                    },
+                                    'Could not update Shopping List settings.',
+                                  ),
+                          ),
+                          const SizedBox(height: 8),
+                          Material(
+                            color: colors.surfaceContainerLow,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(
+                                AlfredRadii.innerBlock,
+                              ),
+                              side: BorderSide(color: colors.outlineVariant),
+                            ),
+                            child: ListTile(
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(
+                                  AlfredRadii.innerBlock,
+                                ),
+                              ),
+                              title: const Text('Shopping List Approvals'),
+                              subtitle: const Text(
+                                'Which Agent batches ask, and whom, is set on the Permissions page.',
+                              ),
+                              trailing: const Icon(Icons.chevron_right),
+                              onTap: _openPermissions,
+                            ),
+                          ),
+                          for (final AlfredProfile profile
+                              in otherProfiles) ...<Widget>[
+                            const SizedBox(height: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 4,
+                              ),
+                              decoration: innerDecoration,
+                              child: Row(
+                                children: <Widget>[
+                                  Expanded(
+                                    child: Text(
+                                      '${profile.username} · shared list',
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  DropdownButton<String>(
+                                    underline: const SizedBox.shrink(),
+                                    borderRadius: BorderRadius.circular(
+                                      AlfredRadii.control,
+                                    ),
+                                    value:
+                                        _shoppingAccess[profile.username] ??
+                                        'none',
+                                    items: const <DropdownMenuItem<String>>[
+                                      DropdownMenuItem(
+                                        value: 'none',
+                                        child: Text('No access'),
+                                      ),
+                                      DropdownMenuItem(
+                                        value: 'view',
+                                        child: Text('View'),
+                                      ),
+                                      DropdownMenuItem(
+                                        value: 'edit',
+                                        child: Text('Edit'),
+                                      ),
+                                    ],
+                                    onChanged: _busy
+                                        ? null
+                                        : (String? access) {
+                                            if (access == null) return;
+                                            unawaited(
+                                              _run(
+                                                () async {
+                                                  await _client
+                                                      .updateShoppingListSettings(
+                                                        session.token,
+                                                        enabled:
+                                                            _shoppingEnabled,
+                                                        username:
+                                                            profile.username,
+                                                        access: access,
+                                                      );
+                                                  if (mounted &&
+                                                      identical(
+                                                        session,
+                                                        _session,
+                                                      )) {
+                                                    setState(
+                                                      () =>
+                                                          _shoppingAccess[profile
+                                                                  .username] =
+                                                              access,
+                                                    );
+                                                  }
+                                                },
+                                                'Could not update Shopping List access.',
+                                              ),
+                                            );
+                                          },
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                  Card(
+                    margin: const EdgeInsets.only(bottom: 12),
+                    shape: cardShape,
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          for (final AlfredProfile profile
+                              in otherProfiles) ...<Widget>[
+                            Container(
+                              margin: const EdgeInsets.only(bottom: 8),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 4,
+                              ),
+                              decoration: innerDecoration,
+                              child: Row(
+                                children: <Widget>[
+                                  Expanded(child: Text(profile.username)),
+                                  TextButton(
+                                    onPressed: _busy
+                                        ? null
+                                        : () => setState(() {
+                                            _resetUsername = profile.username;
+                                            _createProfile = false;
+                                          }),
+                                    child: const Text('Reset password'),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                          if (!_createProfile && resetUsername == null)
+                            OutlinedButton(
+                              onPressed: _busy
+                                  ? null
+                                  : () => setState(() => _createProfile = true),
+                              child: const Text('Create Profile'),
+                            ),
+                          if (_createProfile || resetUsername != null)
+                            Container(
+                              padding: const EdgeInsets.all(12),
+                              decoration: innerDecoration,
+                              child: _CredentialsForm(
+                                key: ValueKey<String?>(resetUsername),
+                                label: resetUsername == null
+                                    ? 'Save Profile'
+                                    : 'Set temporary password',
+                                showUsername: resetUsername == null,
+                                passwordLabel: 'Temporary password',
+                                busy: _busy,
+                                onSubmit: (String username, String password) =>
+                                    _run(
+                                      () async {
+                                        await _client.saveProfile(
+                                          session.token,
+                                          resetUsername ?? username,
+                                          password,
+                                          reset: resetUsername != null,
+                                        );
+                                        final List<AlfredProfile> profiles =
+                                            await _client.profiles(
+                                              session.token,
+                                            );
+                                        if (mounted &&
+                                            identical(session, _session)) {
+                                          setState(() {
+                                            _profiles = profiles;
+                                            _createProfile = false;
+                                            _resetUsername = null;
+                                          });
+                                        }
+                                      },
+                                      'Could not save Profile. Check the username and password.',
+                                    ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+                TextButton(
+                  onPressed: () => setState(() => _showProfile = false),
+                  child: const Text('Back to Alfred'),
+                ),
               ],
             ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
+
+  Widget _panel(String title, Widget content) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    return Scaffold(
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 440),
+              child: Card(
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(AlfredRadii.dialog),
+                  side: BorderSide(color: colors.outlineVariant),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Text(
+                        title,
+                        style: Theme.of(context).textTheme.headlineSmall,
+                      ),
+                      const SizedBox(height: 16),
+                      if (_error case final String error) ...<Widget>[
+                        Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: colors.errorContainer.withValues(
+                              alpha: 0.35,
+                            ),
+                            borderRadius: BorderRadius.circular(
+                              AlfredRadii.innerBlock,
+                            ),
+                            border: Border.all(color: colors.error),
+                          ),
+                          child: Text(
+                            error,
+                            style: TextStyle(color: colors.error),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                      ],
+                      content,
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _CredentialsForm extends StatefulWidget {
@@ -537,13 +756,15 @@ class _CredentialsFormState extends State<_CredentialsForm> {
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: <Widget>[
-      if (widget.showUsername)
+      if (widget.showUsername) ...<Widget>[
         TextField(
           controller: _username,
           enabled: !widget.busy,
           decoration: const InputDecoration(labelText: 'Username'),
           textInputAction: TextInputAction.next,
         ),
+        const SizedBox(height: 12),
+      ],
       TextField(
         controller: _password,
         enabled: !widget.busy,

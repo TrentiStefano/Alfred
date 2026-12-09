@@ -1,10 +1,21 @@
 import 'dart:convert';
 
+import 'package:alfred_client/alfred_theme.dart';
 import 'package:alfred_client/shopping_list_screen.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'rendered_shape.dart';
+
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
+
+void _setViewport(WidgetTester tester, Size size) {
+  tester.view.physicalSize = size;
+  tester.view.devicePixelRatio = 1.0;
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
+}
 
 void main() {
   testWidgets('edit grant adds, checks, removes, and pins through the daemon', (
@@ -252,4 +263,168 @@ void main() {
       );
     },
   );
+
+  for (final Size viewport in const <Size>[Size(1280, 800), Size(390, 844)]) {
+    testWidgets(
+      'ShoppingListScreen uses centered 720px cards, 10px rows, and 24px dialogs at ${viewport.width.toInt()}x${viewport.height.toInt()}',
+      (WidgetTester tester) async {
+        _setViewport(tester, viewport);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: alfredTheme(Brightness.light),
+            localizationsDelegates: GlobalMaterialLocalizations.delegates,
+            supportedLocales: const <Locale>[Locale('en', 'US')],
+            home: ShoppingListScreen(
+              baseUri: Uri.parse('https://alfred.example'),
+              token: 'token',
+              onBack: () {},
+              httpClient: MockClient((http.Request request) async {
+                if (request.url.path == '/auth/shopping-list/operations') {
+                  return http.Response(
+                    jsonEncode(<String, Object?>{
+                      'operations': <Object?>[
+                        <String, Object?>{
+                          'id': 'op-1',
+                          'status': 'pending',
+                          'createdAt': '2026-12-01T09:30:00.000Z',
+                          'listId': 'shared',
+                          'items': <Object?>['Apples'],
+                        },
+                      ],
+                    }),
+                    200,
+                  );
+                }
+                return http.Response(
+                  jsonEncode(<String, Object?>{
+                    'enabled': true,
+                    'access': 'edit',
+                    'pinned': false,
+                    'pinSuggested': true,
+                    'regrantNotice': true,
+                    'lists': <Object?>[
+                      <String, Object?>{
+                        'id': 'shared',
+                        'name': 'Shared list',
+                        'kind': 'shared',
+                      },
+                    ],
+                    'activeListId': 'shared',
+                    'items': <Object?>[
+                      <String, Object?>{
+                        'id': 'item-1',
+                        'text': 'Coffee',
+                        'checked': false,
+                      },
+                    ],
+                  }),
+                  200,
+                );
+              }),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(MaterialBanner), findsNWidgets(2));
+        expect(
+          find.byKey(const ValueKey<String>('regrant-notice')),
+          findsOneWidget,
+        );
+
+        final Finder controlsCard = find.ancestor(
+          of: find.byTooltip('Add item'),
+          matching: find.byType(Card),
+        );
+        expect(controlsCard, findsOneWidget);
+        expect(
+          renderedShape(tester, controlsCard),
+          isA<RoundedRectangleBorder>().having(
+            (RoundedRectangleBorder s) => s.borderRadius,
+            'borderRadius',
+            BorderRadius.circular(AlfredRadii.card),
+          ),
+        );
+
+        final Rect controlsRect = tester.getRect(controlsCard);
+        expect(controlsRect.width, lessThanOrEqualTo(720));
+        if (viewport.width >= 720) {
+          expect(controlsRect.center.dx, closeTo(viewport.width / 2, 1.0));
+        }
+
+        final Finder itemCard = find.ancestor(
+          of: find.text('Coffee'),
+          matching: find.byType(Card),
+        );
+        expect(itemCard, findsOneWidget);
+        expect(
+          renderedShape(tester, itemCard),
+          isA<RoundedRectangleBorder>().having(
+            (RoundedRectangleBorder s) => s.borderRadius,
+            'borderRadius',
+            BorderRadius.circular(AlfredRadii.card),
+          ),
+        );
+        final Finder innerItemTile = find.ancestor(
+          of: find.text('Coffee'),
+          matching: find.byWidgetPredicate(
+            (Widget w) =>
+                w is ListTile &&
+                w.shape is RoundedRectangleBorder &&
+                (w.shape! as RoundedRectangleBorder).borderRadius ==
+                    BorderRadius.circular(AlfredRadii.innerBlock),
+          ),
+        );
+        expect(innerItemTile, findsOneWidget);
+
+        // Verify 24px dialog corners on Create private list.
+        await tester.tap(find.byTooltip('Create private list'));
+        await tester.pumpAndSettle();
+        expect(
+          renderedShape(tester, find.byType(AlertDialog)),
+          RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AlfredRadii.dialog),
+          ),
+        );
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+
+        // Verify 24px dialog corners on Edit item.
+        await tester.tap(find.text('Coffee'));
+        await tester.pumpAndSettle();
+        expect(
+          renderedShape(tester, find.byType(AlertDialog)),
+          RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AlfredRadii.dialog),
+          ),
+        );
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+
+        // Verify 24px dialog corners & 10px inner row on Shopping List Approvals.
+        await tester.tap(find.byTooltip('Shopping List Approvals'));
+        await tester.pumpAndSettle();
+        expect(
+          renderedShape(tester, find.byType(AlertDialog)),
+          RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AlfredRadii.dialog),
+          ),
+        );
+        expect(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.byWidgetPredicate(
+              (Widget w) =>
+                  w is ListTile &&
+                  w.shape is RoundedRectangleBorder &&
+                  (w.shape! as RoundedRectangleBorder).borderRadius ==
+                      BorderRadius.circular(AlfredRadii.innerBlock),
+            ),
+          ),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
 }

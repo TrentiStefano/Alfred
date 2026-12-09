@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 
+import 'alfred_theme.dart';
 import 'permissions_screen.dart' show RegrantNotice;
 import 'profile_client.dart';
 
@@ -154,71 +155,92 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
     }
   }
 
-  Future<void> _showApprovals() => showDialog<void>(
-    context: context,
-    builder: (BuildContext dialogContext) => AlertDialog(
-      title: const Text('Shopping List Approvals'),
-      content: SizedBox(
-        width: 420,
-        child: _operations.isEmpty
-            ? const Text('No pending Approvals.')
-            : ListView(
-                shrinkWrap: true,
-                children: _operations.map((Map<String, Object?> operation) {
-                  final List<Object?>? items =
-                      operation['items'] as List<Object?>?;
-                  final String label = items == null
-                      ? 'A Profile requested review of a Shopping List change.'
-                      : 'Add ${items.join(', ')} to ${operation['listId'] == 'shared' ? 'Shared list' : 'your private list'}?';
-                  return ListTile(
-                    title: Text(label),
-                    subtitle: operation['requiresOwnerReview'] == true
-                        ? const Text(
-                            'Owner Approval required; private list details are hidden.',
-                          )
-                        : null,
-                    trailing: Wrap(
-                      children: <Widget>[
-                        IconButton(
-                          tooltip: 'Approve',
-                          icon: const Icon(Icons.check),
-                          onPressed: () => unawaited(
-                            _resolveOperation(
-                              dialogContext,
-                              operation,
-                              'approve',
+  Future<void> _showApprovals() {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    return showDialog<void>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        title: const Text('Shopping List Approvals'),
+        content: SizedBox(
+          width: 420,
+          child: _operations.isEmpty
+              ? const Text('No pending Approvals.')
+              : ListView(
+                  shrinkWrap: true,
+                  children: _operations.map((Map<String, Object?> operation) {
+                    final List<Object?>? items =
+                        operation['items'] as List<Object?>?;
+                    final String label = items == null
+                        ? 'A Profile requested review of a Shopping List change.'
+                        : 'Add ${items.join(', ')} to ${operation['listId'] == 'shared' ? 'Shared list' : 'your private list'}?';
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Material(
+                        color: colors.surfaceContainerLow,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(
+                            AlfredRadii.innerBlock,
+                          ),
+                          side: BorderSide(color: colors.outlineVariant),
+                        ),
+                        child: ListTile(
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(
+                              AlfredRadii.innerBlock,
                             ),
                           ),
-                        ),
-                        IconButton(
-                          tooltip: operation['requiresOwnerReview'] == true
-                              ? 'Deny'
-                              : 'Cancel',
-                          icon: const Icon(Icons.close),
-                          onPressed: () => unawaited(
-                            _resolveOperation(
-                              dialogContext,
-                              operation,
-                              operation['requiresOwnerReview'] == true
-                                  ? 'deny'
-                                  : 'cancel',
-                            ),
+                          title: Text(label),
+                          subtitle: operation['requiresOwnerReview'] == true
+                              ? const Text(
+                                  'Owner Approval required; private list details are hidden.',
+                                )
+                              : null,
+                          trailing: Wrap(
+                            children: <Widget>[
+                              IconButton(
+                                tooltip: 'Approve',
+                                icon: const Icon(Icons.check),
+                                onPressed: () => unawaited(
+                                  _resolveOperation(
+                                    dialogContext,
+                                    operation,
+                                    'approve',
+                                  ),
+                                ),
+                              ),
+                              IconButton(
+                                tooltip:
+                                    operation['requiresOwnerReview'] == true
+                                    ? 'Deny'
+                                    : 'Cancel',
+                                icon: const Icon(Icons.close),
+                                onPressed: () => unawaited(
+                                  _resolveOperation(
+                                    dialogContext,
+                                    operation,
+                                    operation['requiresOwnerReview'] == true
+                                        ? 'deny'
+                                        : 'cancel',
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                      ],
-                    ),
-                  );
-                }).toList(),
-              ),
-      ),
-      actions: <Widget>[
-        TextButton(
-          onPressed: () => Navigator.pop(dialogContext),
-          child: const Text('Close'),
+                      ),
+                    );
+                  }).toList(),
+                ),
         ),
-      ],
-    ),
-  );
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
 
   Future<void> _resolveOperation(
     BuildContext dialogContext,
@@ -249,170 +271,263 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      title: const Text('Shopping List'),
-      leading: IconButton(
-        tooltip: 'Back to Thread',
-        icon: const Icon(Icons.arrow_back),
-        onPressed: widget.onBack,
-      ),
-      actions: <Widget>[
-        IconButton(
-          tooltip: 'Shopping List Approvals',
-          icon: const Icon(Icons.fact_check_outlined),
-          onPressed: _error == null ? () => unawaited(_showApprovals()) : null,
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    final bool showControls =
+        _error == null && (_access == 'edit' || _lists.isNotEmpty);
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Shopping List'),
+        leading: IconButton(
+          tooltip: 'Back to Thread',
+          icon: const Icon(Icons.arrow_back),
+          onPressed: widget.onBack,
         ),
-        IconButton(
-          tooltip: 'Create private list',
-          icon: const Icon(Icons.playlist_add),
-          onPressed: _error == null ? _createList : null,
-        ),
-        IconButton(
-          tooltip: _pinned
-              ? 'Unpin Shopping List Page'
-              : 'Pin Shopping List Page',
-          icon: Icon(_pinned ? Icons.push_pin : Icons.push_pin_outlined),
-          onPressed: _error == null
-              ? () => _change(<String, Object?>{'pinned': !_pinned})
-              : null,
-        ),
-      ],
-    ),
-    body: SafeArea(
-      child: Column(
-        children: <Widget>[
-          if (_error case final String error)
-            Padding(
-              padding: const EdgeInsets.all(20),
-              child: Text(
-                error,
-                key: const ValueKey<String>('shopping-list-error'),
-              ),
-            ),
-          if (_pinSuggested && _error == null)
-            MaterialBanner(
-              content: const Text(
-                'Your Agent suggests pinning the Shopping List Page.',
-              ),
-              actions: <Widget>[
-                TextButton(
-                  onPressed: () => _change(<String, Object?>{'pinned': true}),
-                  child: const Text('Pin Page'),
-                ),
-                TextButton(
-                  onPressed: () =>
-                      _change(<String, Object?>{'dismissPinSuggestion': true}),
-                  child: const Text('Dismiss'),
-                ),
-              ],
-            ),
-          if (_regrantNotice && _error == null)
-            RegrantNotice(
-              onOpenPermissions: widget.onOpenPermissions,
-              onDismiss: () => unawaited(_dismissRegrantNotice()),
-            ),
-          if (_access == 'edit' && _error == null)
-            Padding(
-              padding: const EdgeInsets.all(12),
-              child: Row(
-                children: <Widget>[
-                  Expanded(
-                    child: TextField(
-                      controller: _item,
-                      decoration: const InputDecoration(
-                        labelText: 'Add an item',
-                      ),
-                      onSubmitted: (_) => _add(),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Add item',
-                    icon: const Icon(Icons.add),
-                    onPressed: _busy ? null : _add,
-                  ),
-                ],
-              ),
-            ),
-          if (_error == null && _lists.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: Row(
-                children: <Widget>[
-                  const Text('Active list'),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: DropdownButton<String>(
-                      isExpanded: true,
-                      value: _activeListId,
-                      items: _lists
-                          .map(
-                            (Map<String, Object?> list) =>
-                                DropdownMenuItem<String>(
-                                  value: list['id']! as String,
-                                  child: Text(list['name']! as String),
-                                ),
-                          )
-                          .toList(),
-                      onChanged: _busy
-                          ? null
-                          : (String? listId) {
-                              if (listId != null) {
-                                unawaited(
-                                  _change(<String, Object?>{
-                                    'action': 'select_list',
-                                    'listId': listId,
-                                  }),
-                                );
-                              }
-                            },
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          Expanded(
-            child: ListView(
-              children: _items
-                  .map(
-                    (Map<String, Object?> item) => ListTile(
-                      title: Text(item['text'] as String),
-                      leading: Checkbox(
-                        value: item['checked'] as bool,
-                        onChanged: _access == 'edit' && _error == null
-                            ? (bool? value) => _change(<String, Object?>{
-                                'action': 'check',
-                                'id': item['id'],
-                                'checked': value ?? false,
-                                'listId': _activeListId,
-                              })
-                            : null,
-                      ),
-                      onTap: _access == 'edit' && _error == null
-                          ? () => _edit(item)
-                          : null,
-                      trailing: _access == 'edit' && _error == null
-                          ? IconButton(
-                              tooltip: 'Remove ${item['text']}',
-                              icon: const Icon(Icons.delete_outline),
-                              onPressed: _busy
-                                  ? null
-                                  : () => _change(<String, Object?>{
-                                      'action': 'remove',
-                                      'id': item['id'],
-                                      'listId': _activeListId,
-                                    }),
-                            )
-                          : null,
-                    ),
-                  )
-                  .toList(),
-            ),
+        actions: <Widget>[
+          IconButton(
+            tooltip: 'Shopping List Approvals',
+            icon: const Icon(Icons.fact_check_outlined),
+            onPressed: _error == null
+                ? () => unawaited(_showApprovals())
+                : null,
+          ),
+          IconButton(
+            tooltip: 'Create private list',
+            icon: const Icon(Icons.playlist_add),
+            onPressed: _error == null ? _createList : null,
+          ),
+          IconButton(
+            tooltip: _pinned
+                ? 'Unpin Shopping List Page'
+                : 'Pin Shopping List Page',
+            icon: Icon(_pinned ? Icons.push_pin : Icons.push_pin_outlined),
+            onPressed: _error == null
+                ? () => _change(<String, Object?>{'pinned': !_pinned})
+                : null,
           ),
         ],
       ),
-    ),
-  );
+      body: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 720),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  if (_error case final String error)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: Card(
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(AlfredRadii.card),
+                          side: BorderSide(color: colors.error),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Text(
+                            error,
+                            key: const ValueKey<String>('shopping-list-error'),
+                            style: TextStyle(color: colors.error),
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (_pinSuggested && _error == null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(AlfredRadii.card),
+                        child: MaterialBanner(
+                          content: const Text(
+                            'Your Agent suggests pinning the Shopping List Page.',
+                          ),
+                          actions: <Widget>[
+                            TextButton(
+                              onPressed: () =>
+                                  _change(<String, Object?>{'pinned': true}),
+                              child: const Text('Pin Page'),
+                            ),
+                            TextButton(
+                              onPressed: () => _change(<String, Object?>{
+                                'dismissPinSuggestion': true,
+                              }),
+                              child: const Text('Dismiss'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  if (_regrantNotice && _error == null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(AlfredRadii.card),
+                        child: RegrantNotice(
+                          onOpenPermissions: widget.onOpenPermissions,
+                          onDismiss: () => unawaited(_dismissRegrantNotice()),
+                        ),
+                      ),
+                    ),
+                  if (showControls)
+                    Card(
+                      margin: const EdgeInsets.only(bottom: 12),
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Column(
+                          children: <Widget>[
+                            if (_lists.isNotEmpty)
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: colors.surfaceContainerLow,
+                                  borderRadius: BorderRadius.circular(
+                                    AlfredRadii.innerBlock,
+                                  ),
+                                ),
+                                child: Row(
+                                  children: <Widget>[
+                                    const Text('Active list'),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: DropdownButton<String>(
+                                        isExpanded: true,
+                                        underline: const SizedBox.shrink(),
+                                        borderRadius: BorderRadius.circular(
+                                          AlfredRadii.control,
+                                        ),
+                                        value: _activeListId,
+                                        items: _lists
+                                            .map(
+                                              (Map<String, Object?> list) =>
+                                                  DropdownMenuItem<String>(
+                                                    value:
+                                                        list['id']! as String,
+                                                    child: Text(
+                                                      list['name']! as String,
+                                                    ),
+                                                  ),
+                                            )
+                                            .toList(),
+                                        onChanged: _busy
+                                            ? null
+                                            : (String? listId) {
+                                                if (listId != null) {
+                                                  unawaited(
+                                                    _change(<String, Object?>{
+                                                      'action': 'select_list',
+                                                      'listId': listId,
+                                                    }),
+                                                  );
+                                                }
+                                              },
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            if (_lists.isNotEmpty && _access == 'edit')
+                              const SizedBox(height: 10),
+                            if (_access == 'edit')
+                              Row(
+                                children: <Widget>[
+                                  Expanded(
+                                    child: TextField(
+                                      controller: _item,
+                                      decoration: const InputDecoration(
+                                        labelText: 'Add an item',
+                                      ),
+                                      onSubmitted: (_) => _add(),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  IconButton(
+                                    tooltip: 'Add item',
+                                    icon: const Icon(Icons.add),
+                                    onPressed: _busy ? null : _add,
+                                  ),
+                                ],
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  Expanded(
+                    child: _items.isEmpty
+                        ? const SizedBox.shrink()
+                        : Card(
+                            child: ListView.separated(
+                              padding: const EdgeInsets.all(8),
+                              itemCount: _items.length,
+                              separatorBuilder: (BuildContext _, int _) =>
+                                  const SizedBox(height: 6),
+                              itemBuilder: (BuildContext context, int index) {
+                                final Map<String, Object?> item = _items[index];
+                                return Material(
+                                  color: colors.surfaceContainerLow,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(
+                                      AlfredRadii.innerBlock,
+                                    ),
+                                  ),
+                                  child: ListTile(
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(
+                                        AlfredRadii.innerBlock,
+                                      ),
+                                    ),
+                                    title: Text(item['text'] as String),
+                                    leading: Checkbox(
+                                      value: item['checked'] as bool,
+                                      onChanged:
+                                          _access == 'edit' && _error == null
+                                          ? (bool? value) =>
+                                                _change(<String, Object?>{
+                                                  'action': 'check',
+                                                  'id': item['id'],
+                                                  'checked': value ?? false,
+                                                  'listId': _activeListId,
+                                                })
+                                          : null,
+                                    ),
+                                    onTap: _access == 'edit' && _error == null
+                                        ? () => _edit(item)
+                                        : null,
+                                    trailing:
+                                        _access == 'edit' && _error == null
+                                        ? IconButton(
+                                            tooltip: 'Remove ${item['text']}',
+                                            icon: const Icon(
+                                              Icons.delete_outline,
+                                            ),
+                                            onPressed: _busy
+                                                ? null
+                                                : () =>
+                                                      _change(<String, Object?>{
+                                                        'action': 'remove',
+                                                        'id': item['id'],
+                                                        'listId': _activeListId,
+                                                      }),
+                                          )
+                                        : null,
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 
   void _add() {
     final String text = _item.text.trim();
@@ -433,10 +548,13 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
       context: context,
       builder: (BuildContext context) => AlertDialog(
         title: const Text('Create private list'),
-        content: TextField(
-          autofocus: true,
-          decoration: const InputDecoration(labelText: 'List name'),
-          onChanged: (String value) => name = value,
+        content: SizedBox(
+          width: 400,
+          child: TextField(
+            autofocus: true,
+            decoration: const InputDecoration(labelText: 'List name'),
+            onChanged: (String value) => name = value,
+          ),
         ),
         actions: <Widget>[
           TextButton(
@@ -465,11 +583,14 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
       context: context,
       builder: (BuildContext context) => AlertDialog(
         title: const Text('Edit item'),
-        content: TextFormField(
-          initialValue: editedText,
-          autofocus: true,
-          decoration: const InputDecoration(labelText: 'Item'),
-          onChanged: (String value) => editedText = value,
+        content: SizedBox(
+          width: 400,
+          child: TextFormField(
+            initialValue: editedText,
+            autofocus: true,
+            decoration: const InputDecoration(labelText: 'Item'),
+            onChanged: (String value) => editedText = value,
+          ),
         ),
         actions: <Widget>[
           TextButton(

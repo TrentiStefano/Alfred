@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:phosphor_icons/phosphor_icons.dart';
 
+import 'floating_surface.dart';
+
 // Keep the interactive zones in sync with the Windows and macOS runners.
 const double desktopTitleBarHeight = 40;
 const double windowsTitleBarCommandsWidth = 184;
@@ -30,11 +32,9 @@ class DesktopTitleBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final ColorScheme colors = Theme.of(context).colorScheme;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: colors.surfaceContainerLow,
-        border: Border(bottom: BorderSide(color: colors.outlineVariant)),
+    return FloatingSurface(
+      border: Border(
+        bottom: BorderSide(color: FloatingSurface.hairline(context)),
       ),
       child: SizedBox(
         height: desktopTitleBarHeight,

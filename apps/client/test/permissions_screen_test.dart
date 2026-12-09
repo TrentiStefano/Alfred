@@ -1,10 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:alfred_client/alfred_theme.dart';
 import 'package:alfred_client/app.dart';
 import 'package:alfred_client/profile_client.dart';
 import 'package:alfred_client/ws_protocol.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'rendered_shape.dart';
+
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
@@ -384,7 +388,9 @@ Future<void> _openPermissions(WidgetTester tester, String layout) async {
   if (layout == 'desktop') {
     await tester.tap(find.text('Settings'));
   } else {
-    await tester.tap(find.byTooltip('Daemon health'));
+    await tester.tap(find.byTooltip('Navigation'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Settings'));
   }
   await tester.pumpAndSettle();
   await tester.tap(find.text('Permissions'));
@@ -1153,7 +1159,9 @@ void main() {
         final _FakeRules rules = _FakeRules(owner: true);
         await _pumpSignedIn(tester, rules, viewport.value);
         if (viewport.key == 'iPhone') {
-          await tester.tap(find.byTooltip('Profile'));
+          await tester.tap(find.byTooltip('Navigation'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Profile'));
         } else {
           await tester.tap(find.text('Profile'));
         }
@@ -1170,6 +1178,74 @@ void main() {
           findsOne,
         );
         expect(find.text('Save a note'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Permissions uses centered 720px layout, 16px cards, and 10px nested blocks on ${viewport.key}',
+      (WidgetTester tester) async {
+        final _FakeRules rules = _FakeRules(owner: true)
+          ..saveNoteStandingProfiles.add('alice')
+          ..history.add(
+            _historyEntry(
+              1,
+              actor: 'owner',
+              tool: 'alfred_save_note',
+              kind: 'standing_allowed',
+              from: false,
+              to: true,
+            ),
+          );
+        await _pumpSignedIn(tester, rules, viewport.value);
+        await _openPermissions(tester, viewport.key);
+
+        final Finder saveNoteCard = find.byKey(
+          const ValueKey<String>('tool-rules-alfred_save_note'),
+        );
+        expect(saveNoteCard, findsOneWidget);
+        expect(
+          renderedShape(
+            tester,
+            find.descendant(of: saveNoteCard, matching: find.byType(Card)),
+          ),
+          isA<RoundedRectangleBorder>().having(
+            (RoundedRectangleBorder s) => s.borderRadius,
+            'borderRadius',
+            BorderRadius.circular(AlfredRadii.card),
+          ),
+        );
+
+        final Rect cardRect = tester.getRect(saveNoteCard);
+        expect(cardRect.width, lessThanOrEqualTo(720));
+
+        // Nested 10px inner blocks inside the Tool card (rules + standing calls).
+        final Finder innerBlocks = find.descendant(
+          of: saveNoteCard,
+          matching: find.byWidgetPredicate(
+            (Widget w) =>
+                w is Container &&
+                w.decoration is BoxDecoration &&
+                (w.decoration! as BoxDecoration).borderRadius ==
+                    BorderRadius.circular(AlfredRadii.innerBlock),
+          ),
+        );
+        expect(innerBlocks, findsAtLeastNWidgets(2));
+
+        // Rule history sits in a 16px Card with 10px item blocks.
+        await _scrollToEntry(tester, 1);
+        final Finder historyEntry = _historyEntryFinder(1);
+        expect(historyEntry, findsOneWidget);
+        expect(
+          find.ancestor(of: historyEntry, matching: find.byType(Card)),
+          findsOneWidget,
+        );
+        final Container historyContainer = tester.widget<Container>(
+          historyEntry,
+        );
+        expect(
+          (historyContainer.decoration as BoxDecoration?)?.borderRadius,
+          BorderRadius.circular(AlfredRadii.innerBlock),
+        );
       },
     );
   }

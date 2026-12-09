@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:phosphor_icons/phosphor_icons.dart';
 
 import 'agent_appearance.dart';
+import 'alfred_theme.dart';
 import 'ws_protocol.dart';
 
 /// A Thread's waiting Tool call: what will run, with Approve and Reject.
@@ -101,11 +102,13 @@ class ApprovalCard extends StatelessWidget {
     final bool destructive = approval.risk == ApprovalRisk.destructive;
     final String arguments = const JsonEncoder.withIndent('  ')
         .convert(approval.arguments);
+    final OutlinedBorder capsuleShape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(AlfredRadii.capsule),
+    );
     return Card(
       key: ValueKey<String>('approval-${approval.id}'),
-      margin: EdgeInsets.zero,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(AlfredRadii.card),
         side: BorderSide(
           color: destructive ? colors.error : colors.outlineVariant,
         ),
@@ -174,7 +177,9 @@ class ApprovalCard extends StatelessWidget {
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
                         color: colors.surfaceContainerHighest,
-                        borderRadius: BorderRadius.circular(8),
+                        borderRadius: BorderRadius.circular(
+                          AlfredRadii.innerBlock,
+                        ),
                       ),
                       child: SelectableText(
                         arguments,
@@ -194,11 +199,13 @@ class ApprovalCard extends StatelessWidget {
               alignment: WrapAlignment.end,
               children: <Widget>[
                 OutlinedButton(
+                  style: OutlinedButton.styleFrom(shape: capsuleShape),
                   onPressed: answering ? null : () => _reject(context),
                   child: const Text('Reject'),
                 ),
                 if (canAllowFromNowOn && !destructive)
                   OutlinedButton(
+                    style: OutlinedButton.styleFrom(shape: capsuleShape),
                     onPressed: answering
                         ? null
                         : () => onAnswer(
@@ -208,6 +215,7 @@ class ApprovalCard extends StatelessWidget {
                     child: const Text('Approve and allow from now on'),
                   ),
                 FilledButton(
+                  style: FilledButton.styleFrom(shape: capsuleShape),
                   onPressed: answering ? null : () => _approve(context),
                   child: const Text('Approve'),
                 ),
@@ -242,13 +250,16 @@ class _RejectDialogState extends State<_RejectDialog> {
   Widget build(BuildContext context) {
     return AlertDialog(
       title: const Text('Reject this call?'),
-      content: TextField(
-        controller: _note,
-        maxLength: 500,
-        maxLines: 3,
-        minLines: 1,
-        decoration: InputDecoration(
-          labelText: 'Note for ${widget.agentName} (optional)',
+      content: SizedBox(
+        width: 400,
+        child: TextField(
+          controller: _note,
+          maxLength: 500,
+          maxLines: 3,
+          minLines: 1,
+          decoration: InputDecoration(
+            labelText: 'Note for ${widget.agentName} (optional)',
+          ),
         ),
       ),
       actions: <Widget>[
@@ -288,26 +299,35 @@ class _PasswordDialogState extends State<_PasswordDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
     return AlertDialog(
       title: const Text('Approve a destructive call?'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Text(
-            '${widget.toolLabel} is hard to undo. Enter your password to '
-            'approve it.',
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _password,
-            obscureText: true,
-            autofocus: true,
-            autofillHints: const <String>[AutofillHints.password],
-            onSubmitted: (String _) => _submit(),
-            decoration: const InputDecoration(labelText: 'Password'),
-          ),
-        ],
+      content: SizedBox(
+        width: 400,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: AlfredDecorations.innerBlock(colors),
+              child: Text(
+                '${widget.toolLabel} is hard to undo. Enter your password to '
+                'approve it.',
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _password,
+              obscureText: true,
+              autofocus: true,
+              autofillHints: const <String>[AutofillHints.password],
+              onSubmitted: (String _) => _submit(),
+              decoration: const InputDecoration(labelText: 'Password'),
+            ),
+          ],
+        ),
       ),
       actions: <Widget>[
         TextButton(

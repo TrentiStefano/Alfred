@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import 'alfred_theme.dart';
 import 'profile_client.dart';
 
 /// A dismissible notice shown in the Owner's Thread for a stored host update.
@@ -16,11 +17,14 @@ class HostUpdateNotice extends StatelessWidget {
   final VoidCallback onDismiss;
 
   @override
-  Widget build(BuildContext context) => MaterialBanner(
-    content: Text('A host update, version $version, is available.'),
-    actions: <Widget>[
-      TextButton(onPressed: onDismiss, child: const Text('Dismiss')),
-    ],
+  Widget build(BuildContext context) => ClipRRect(
+    borderRadius: BorderRadius.circular(AlfredRadii.card),
+    child: MaterialBanner(
+      content: Text('A host update, version $version, is available.'),
+      actions: <Widget>[
+        TextButton(onPressed: onDismiss, child: const Text('Dismiss')),
+      ],
+    ),
   );
 }
 
@@ -156,7 +160,14 @@ class _HostUpdateSettingsSectionState extends State<HostUpdateSettingsSection> {
                 style: Theme.of(context).textTheme.titleSmall,
               ),
               const SizedBox(height: 4),
-              SelectableText(notes),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: AlfredDecorations.innerBlock(
+                  Theme.of(context).colorScheme,
+                ),
+                child: SelectableText(notes),
+              ),
             ],
             if (settings.showNotice)
               if (settings.availableVersion

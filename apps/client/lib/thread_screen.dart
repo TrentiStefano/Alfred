@@ -6,12 +6,14 @@ import 'package:phosphor_icons/phosphor_icons.dart';
 
 import 'agent_appearance.dart';
 import 'agent_editor.dart';
+import 'alfred_theme.dart';
 import 'activity_status_line.dart';
 import 'approval_card.dart';
 import 'approvals_screen.dart';
 import 'desktop_menu_bar.dart';
 import 'desktop_shell.dart';
 import 'dictation_settings.dart';
+import 'floating_surface.dart';
 import 'handoff_card.dart';
 import 'health_screen.dart';
 import 'host_update_settings.dart';
@@ -678,82 +680,123 @@ class _ThreadScreenState extends State<ThreadScreen>
 
         final bool wide = MediaQuery.sizeOf(context).width >= 720;
         final TargetPlatform? menuPlatform = desktopMenuPlatform;
+        final bool delegated = thread?.kind == ThreadKind.delegated;
+        final List<Widget> banners = <Widget>[
+          if (_client.errorMessage != null)
+            _ErrorBanner(message: _client.errorMessage!),
+          if (_hostUpdateSettings case final HostUpdateSettings settings
+              when settings.showNotice && settings.availableVersion != null)
+            HostUpdateNotice(
+              version: settings.availableVersion!,
+              onDismiss: () =>
+                  unawaited(_dismissHostUpdate(settings.availableVersion!)),
+            ),
+          if (_client.turnErrorMessage != null)
+            _ErrorBanner(
+              message:
+                  '$agentName could not finish the last reply: ${_client.turnErrorMessage!}',
+            ),
+          if (delegated) _DelegatedHeader(mainAgentName: mainAgent.name),
+        ];
+        final List<Widget> turnStatus = <Widget>[
+          if (thread?.activity case final AgentActivity activity)
+            _buildActivity(activity, thread!, agent, mainAgent),
+          if (_client.approvalErrorMessage != null)
+            _ErrorBanner(
+              message:
+                  'Your answer was not accepted: ${_client.approvalErrorMessage!}',
+            ),
+          _buildWaiting(),
+        ];
         final Widget threadView = Scaffold(
+          // The transcript scrolls beneath the floating header.
+          extendBodyBehindAppBar: true,
           appBar: AppBar(
+            backgroundColor: Colors.transparent,
+            centerTitle: !wide,
+            shape: const Border(),
+            flexibleSpace: FloatingSurface(
+              border: Border(
+                bottom: BorderSide(color: FloatingSurface.hairline(context)),
+              ),
+            ),
             title: wide
                 ? Text(agentName, overflow: TextOverflow.ellipsis)
-                : Row(
-                    children: <Widget>[
-                      AgentAvatarImage(
-                        avatar: agent.avatar,
-                        ink: agent.ink,
-                        size: 24,
+                : _MobileAgentPill(
+                    agent: agent,
+                    status: status,
+                    onTap: () => unawaited(
+                      _subagent == null
+                          ? _editAgent(mainAgent)
+                          : _editSubagent(_subagent!),
+                    ),
+                  ),
+            leading: wide
+                ? null
+                : IconButton(
+                    style: IconButton.styleFrom(shape: const CircleBorder()),
+                    icon: const Icon(PhosphorIconsLight.list),
+                    tooltip: 'Navigation',
+                    onPressed: () => _openMobileNavigationSheet(
+                      mainAgent: mainAgent,
+                      subagents: subagents,
+                    ),
+                  ),
+            actions: wide
+                ? <Widget>[
+                    if (widget.sessionToken != null)
+                      IconButton(
+                        tooltip: 'Shopping List',
+                        icon: const Icon(Icons.shopping_basket_outlined),
+                        onPressed: () =>
+                            setState(() => _showShoppingList = true),
                       ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(agentName, overflow: TextOverflow.ellipsis),
-                      ),
-                      Flexible(
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: _StatusChip(status: status),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      child: _StatusChip(status: status),
+                    ),
+                    if (canReconnect)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 4),
+                        child: OutlinedButton(
+                          onPressed: _client.connect,
+                          child: const Text('Reconnect'),
                         ),
                       ),
-                    ],
-                  ),
-            leading: !wide && widget.onProfile != null
-                ? IconButton(
-                    icon: const Icon(Icons.account_circle_outlined),
-                    tooltip: 'Profile',
-                    onPressed: widget.onProfile,
-                  )
-                : null,
-            actions: <Widget>[
-              if (!wide && subagents.isNotEmpty)
-                _agentsButton(mainAgent, subagents),
-              if (!wide && _client.pendingApprovals.isNotEmpty)
-                _approvalsButton(),
-              if (widget.sessionToken != null)
-                IconButton(
-                  tooltip: 'Shopping List',
-                  icon: const Icon(Icons.shopping_basket_outlined),
-                  onPressed: () => setState(() => _showShoppingList = true),
-                ),
-              if (wide)
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  child: _StatusChip(status: status),
-                ),
-              if (canReconnect && wide)
-                Padding(
-                  padding: const EdgeInsets.only(right: 4),
-                  child: OutlinedButton(
-                    onPressed: _client.connect,
-                    child: const Text('Reconnect'),
-                  ),
-                ),
-              if (wide)
-                IconButton(
-                  icon: const Icon(PhosphorIconsLight.sidebarSimple),
-                  tooltip: _showDetails
-                      ? 'Hide Thread details'
-                      : 'Show Thread details',
-                  isSelected: _showDetails,
-                  onPressed: _toggleDetails,
-                )
-              else if (canReconnect)
-                IconButton(
-                  icon: const Icon(Icons.refresh),
-                  tooltip: 'Reconnect',
-                  onPressed: _client.connect,
-                )
-              else
-                IconButton(
-                  icon: const Icon(PhosphorIconsLight.heartbeat),
-                  tooltip: 'Daemon health',
-                  onPressed: _openHealthScreen,
-                ),
-            ],
+                    IconButton(
+                      icon: const Icon(PhosphorIconsLight.sidebarSimple),
+                      tooltip: _showDetails
+                          ? 'Hide Thread details'
+                          : 'Show Thread details',
+                      isSelected: _showDetails,
+                      onPressed: _toggleDetails,
+                    ),
+                  ]
+                : <Widget>[
+                    if (_client.pendingApprovals.isNotEmpty)
+                      _approvalsButton()
+                    // A lost connection outranks the Shopping List: the
+                    // header is the phone's only way to reconnect.
+                    else if (canReconnect)
+                      IconButton(
+                        style: IconButton.styleFrom(
+                          shape: const CircleBorder(),
+                        ),
+                        icon: const Icon(Icons.refresh),
+                        tooltip: 'Reconnect',
+                        onPressed: _client.connect,
+                      )
+                    else if (widget.sessionToken != null)
+                      IconButton(
+                        style: IconButton.styleFrom(
+                          shape: const CircleBorder(),
+                        ),
+                        tooltip: 'Shopping List',
+                        icon: const Icon(Icons.shopping_basket_outlined),
+                        onPressed: () =>
+                            setState(() => _showShoppingList = true),
+                      ),
+                  ],
           ),
           body: Row(
             children: <Widget>[
@@ -761,58 +804,81 @@ class _ThreadScreenState extends State<ThreadScreen>
                 child: Center(
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 880),
-                    child: Column(
-                      children: <Widget>[
-                        if (_client.errorMessage != null)
-                          _ErrorBanner(message: _client.errorMessage!),
-                        if (_hostUpdateSettings
-                            case final HostUpdateSettings settings
-                            when settings.showNotice &&
-                                settings.availableVersion != null)
-                          HostUpdateNotice(
-                            version: settings.availableVersion!,
-                            onDismiss: () => unawaited(
-                              _dismissHostUpdate(settings.availableVersion!),
+                    child: Builder(
+                      builder: (BuildContext body) {
+                        // The floating header's height, which Scaffold passes
+                        // down as top padding.
+                        final double header = MediaQuery.paddingOf(body).top;
+                        final double transcriptTop = banners.isEmpty
+                            ? header
+                            : 0;
+                        return Column(
+                          children: <Widget>[
+                            if (banners.isNotEmpty)
+                              Padding(
+                                padding: EdgeInsets.only(top: header),
+                                child: Column(children: banners),
+                              ),
+                            Expanded(
+                              child: delegated
+                                  ? Column(
+                                      children: <Widget>[
+                                        Expanded(
+                                          child: _buildMessages(
+                                            thread,
+                                            status,
+                                            agent,
+                                            padding: EdgeInsets.only(
+                                              top: transcriptTop,
+                                            ),
+                                          ),
+                                        ),
+                                        ...turnStatus,
+                                        _DelegatedNote(
+                                          agentName: agentName,
+                                          mainAgentName: mainAgent.name,
+                                        ),
+                                      ],
+                                    )
+                                  : _FloatingBottom(
+                                      overlay: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: <Widget>[
+                                          // Opaque, so status text never
+                                          // sits on top of the transcript.
+                                          ColoredBox(
+                                            color: Theme.of(body)
+                                                .scaffoldBackgroundColor,
+                                            child: Column(children: turnStatus),
+                                          ),
+                                          _buildComposer(agentName),
+                                        ],
+                                      ),
+                                      builder: (double overlayHeight) =>
+                                          _buildMessages(
+                                            thread,
+                                            status,
+                                            agent,
+                                            padding: EdgeInsets.only(
+                                              top: transcriptTop,
+                                              bottom: overlayHeight,
+                                            ),
+                                          ),
+                                    ),
                             ),
-                          ),
-                        if (_client.turnErrorMessage != null)
-                          _ErrorBanner(
-                            message:
-                                '$agentName could not finish the last reply: ${_client.turnErrorMessage!}',
-                          ),
-                        if (thread?.kind == ThreadKind.delegated)
-                          _DelegatedHeader(mainAgentName: mainAgent.name),
-                        Expanded(
-                          child: _buildMessages(thread, status, agentName),
-                        ),
-                        if (thread?.activity case final AgentActivity activity)
-                          _buildActivity(activity, thread!, agent, mainAgent),
-                        if (_client.approvalErrorMessage != null)
-                          _ErrorBanner(
-                            message:
-                                'Your answer was not accepted: ${_client.approvalErrorMessage!}',
-                          ),
-                        _buildWaiting(),
-                        if (thread?.kind == ThreadKind.delegated)
-                          _DelegatedNote(
-                            agentName: agentName,
-                            mainAgentName: mainAgent.name,
-                          )
-                        else
-                          _buildComposer(agentName),
-                      ],
+                          ],
+                        );
+                      },
                     ),
                   ),
                 ),
               ),
-              if (wide && _showDetails) ...<Widget>[
-                const VerticalDivider(width: 1),
+              if (wide && _showDetails)
                 _ThreadDetails(
                   agentName: agentName,
                   thread: thread,
                   connection: status,
                 ),
-              ],
             ],
           ),
         );
@@ -908,11 +974,15 @@ class _ThreadScreenState extends State<ThreadScreen>
     );
   }
 
+  /// The transcript, with [padding] added top and bottom to clear the
+  /// floating layers around it.
   Widget _buildMessages(
     ThreadSnapshot? thread,
     ThreadConnectionStatus status,
-    String agentName,
-  ) {
+    AgentAppearance agent, {
+    required EdgeInsets padding,
+  }) {
+    final String agentName = agent.name;
     final List<ThreadMessage> messages =
         thread?.messages ?? const <ThreadMessage>[];
     if (messages.isEmpty && _shoppingDrafts.isEmpty) {
@@ -926,16 +996,38 @@ class _ThreadScreenState extends State<ThreadScreen>
           'Disconnected — unable to reach daemon.',
         ThreadConnectionStatus.error => 'Unable to load Thread.',
       };
+      final ThemeData theme = Theme.of(context);
       return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Text(emptyText, textAlign: TextAlign.center),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24).add(padding),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              AgentAvatarImage(avatar: agent.avatar, ink: agent.ink, size: 48),
+              const SizedBox(height: 12),
+              Text(
+                agentName,
+                textAlign: TextAlign.center,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                emptyText,
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
         ),
       );
     }
 
     return ListView.separated(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(16).add(padding),
       itemCount: messages.length + _shoppingDrafts.length,
       separatorBuilder: (BuildContext _, int _) => const SizedBox(height: 12),
       itemBuilder: (BuildContext context, int index) {
@@ -951,7 +1043,7 @@ class _ThreadScreenState extends State<ThreadScreen>
         final ThreadMessage message = messages[index];
         final HandoffSuggestion? handoff = message.handoff;
         if (handoff != null) return _buildHandoff(handoff);
-        return _MessageBubble(message: message, agentName: agentName);
+        return _MessageBubble(message: message, agent: agent);
       },
     );
   }
@@ -963,77 +1055,49 @@ class _ThreadScreenState extends State<ThreadScreen>
     });
   }
 
-  /// The phone's way into the Approvals inbox while any wait, badged with how
-  /// many. The phone app bar has no room for it otherwise.
-  /// Without the sidebar, a narrow window or a phone opens the Agents here.
-  Widget _agentsButton(
-    AgentAppearance mainAgent,
-    List<AgentSummary> subagents,
-  ) {
-    // A null value would read as a dismissed menu, so items carry Agent ids.
-    // A delegated Thread's item carries its Agent id after this prefix.
-    const String delegatedPrefix = 'delegated:';
-    PopupMenuItem<String> item(
-      AgentSummary? subagent,
-      AgentAppearance appearance, {
-      bool delegated = false,
-    }) => PopupMenuItem<String>(
-      value: delegated ? '$delegatedPrefix${subagent!.id}' : subagent?.id ?? '',
-      child: Row(
-        children: <Widget>[
-          if (delegated) const SizedBox(width: 20),
-          if (delegated)
-            Icon(
-              PhosphorIconsLight.arrowBendDownRight,
-              size: 18,
-              color: appearance.ink.color,
-            )
-          else
-            AgentAvatarImage(
-              avatar: appearance.avatar,
-              ink: appearance.ink,
-              size: 22,
-            ),
-          const SizedBox(width: 10),
-          Flexible(
-            child: Text(
-              delegated
-                  ? '${appearance.name}: Delegated from ${mainAgent.name}'
-                  : appearance.name,
-              overflow: TextOverflow.ellipsis,
-            ),
+  /// Opens the rounded Navigation modal bottom sheet on narrow screens.
+  void _openMobileNavigationSheet({
+    required AgentAppearance mainAgent,
+    required List<AgentSummary> subagents,
+  }) {
+    unawaited(
+      showModalBottomSheet<void>(
+        context: context,
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        isScrollControlled: true,
+        useSafeArea: true,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(
+            top: Radius.circular(AlfredRadii.sheet),
           ),
-        ],
+        ),
+        builder: (BuildContext _) => _MobileNavigationSheet(
+          mainAgent: mainAgent,
+          subagents: subagents,
+          openSubagentId: _subagent?.id,
+          delegated: _delegated,
+          onOpenAgent: _openAgent,
+          onEditAgent: (AgentSummary? subagent) => unawaited(
+            subagent == null ? _editAgent(mainAgent) : _editSubagent(subagent),
+          ),
+          // Pages appear here only once pinned, as in the Desktop sidebar.
+          onShoppingList: widget.sessionToken != null && _shoppingListPinned
+              ? () => setState(() => _showShoppingList = true)
+              : null,
+          onProfile: widget.onProfile,
+          onSettings: _openHealthScreen,
+        ),
       ),
-    );
-    return PopupMenuButton<String>(
-      tooltip: 'Agents',
-      icon: const Icon(PhosphorIconsLight.usersThree),
-      onSelected: (String value) {
-        final bool delegated = value.startsWith(delegatedPrefix);
-        final String id = delegated
-            ? value.substring(delegatedPrefix.length)
-            : value;
-        _openAgent(
-          subagents.where((AgentSummary agent) => agent.id == id).firstOrNull,
-          delegated: delegated,
-        );
-      },
-      itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
-        item(null, mainAgent),
-        for (final AgentSummary subagent
-            in subagents) ...<PopupMenuEntry<String>>[
-          item(subagent, subagent.appearance),
-          if (subagent.delegatedThreadId != null)
-            item(subagent, subagent.appearance, delegated: true),
-        ],
-      ],
     );
   }
 
+  /// The phone's way into the Approvals inbox while any wait, badged with how
+  /// many. The phone app bar has no room for it otherwise.
   Widget _approvalsButton() {
     final int count = _client.pendingApprovals.length;
     return IconButton(
+      style: IconButton.styleFrom(shape: const CircleBorder()),
       tooltip: 'Approvals: $count waiting',
       icon: Badge(
         label: Text('$count'),
@@ -1129,7 +1193,7 @@ class _ThreadScreenState extends State<ThreadScreen>
     if (mounted) setState(() {});
   }
 
-  List<Widget> _voiceControls(VoiceInput voice, bool canSubmit) => <Widget>[
+  List<Widget> _voiceControls(VoiceInput voice, bool canStartVoice) => <Widget>[
     if (voice.active)
       IconButton(
         tooltip: voice.handsFree ? 'Stop voice mode' : 'Cancel dictation',
@@ -1164,13 +1228,13 @@ class _ThreadScreenState extends State<ThreadScreen>
         tooltip: voice.active ? 'Finish dictation' : 'Dictate',
         onPressed: voice.active
             ? (voice.listening ? voice.stop : null)
-            : (canSubmit ? () => unawaited(voice.start()) : null),
+            : (canStartVoice ? () => unawaited(voice.start()) : null),
         icon: Icon(voice.active ? Icons.stop_circle_outlined : Icons.mic_none),
       ),
     if (voice.conversationEnabled && !voice.active)
       IconButton(
         tooltip: 'Start voice mode',
-        onPressed: canSubmit && _client.pendingApprovals.isEmpty
+        onPressed: canStartVoice && _client.pendingApprovals.isEmpty
             ? () => unawaited(voice.start(handsFree: true))
             : null,
         icon: const Icon(Icons.headset_mic_outlined),
@@ -1201,9 +1265,46 @@ class _ThreadScreenState extends State<ThreadScreen>
     );
   }
 
+  Widget _buildPrimaryComposerAction({
+    required bool morphToStop,
+    required bool canSubmit,
+    required bool voiceActive,
+  }) {
+    final ButtonStyle circleStyle = IconButton.styleFrom(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AlfredRadii.capsule),
+      ),
+      minimumSize: const Size(40, 40),
+      padding: EdgeInsets.zero,
+    );
+    if (morphToStop) {
+      return IconButton.filled(
+        tooltip: 'Stop',
+        style: circleStyle,
+        onPressed: _client.stopTurn,
+        icon: const Icon(Icons.stop_rounded),
+      );
+    }
+    return IconButton.filled(
+      tooltip: 'Send',
+      style: circleStyle,
+      onPressed: canSubmit && _hasDraft && !voiceActive ? _handleSubmit : null,
+      icon: const Icon(Icons.arrow_upward_rounded),
+    );
+  }
+
   Widget _buildComposer(String agentName) {
     final bool canSubmit =
         _client.canSubmit && _client.pendingRequestId == null;
+    // A message sent mid-turn queues on the daemon; voice waits for the reply.
+    final bool canStartVoice =
+        canSubmit && _client.status != ThreadConnectionStatus.streaming;
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    final VoiceInput? voice = _voice;
+    final bool showVoice = voice != null && voice.enabled;
+    final bool canStop = _client.canStop;
+    final bool morphToStop = canStop && !_hasDraft;
+    final bool showStopPill = canStop && _hasDraft;
     return SafeArea(
       top: false,
       child: Padding(
@@ -1212,47 +1313,78 @@ class _ThreadScreenState extends State<ThreadScreen>
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            if (_voice?.statusText case final String status)
+            if (voice?.statusText case final String status)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
-                child: Text(_voice!.preview.isEmpty ? status : _voice!.preview),
+                child: Text(voice!.preview.isEmpty ? status : voice.preview),
               ),
-            if (_voice?.error case final String error)
+            if (voice?.error case final String error)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: _ErrorBanner(message: error),
               ),
-            Row(
-              children: <Widget>[
-                Expanded(
-                  child: TextField(
-                    controller: _composerController,
-                    enabled: canSubmit,
-                    textInputAction: TextInputAction.send,
-                    onSubmitted: (String _) => _handleSubmit(),
-                    decoration: InputDecoration(
-                      hintText: 'Message $agentName...',
+            FloatingSurface(
+              borderRadius: BorderRadius.circular(AlfredRadii.sheet),
+              color: colors.surfaceContainerHighest,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(14, 6, 8, 8),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    TextField(
+                      controller: _composerController,
+                      enabled: canSubmit,
+                      minLines: 1,
+                      maxLines: 6,
+                      textInputAction: TextInputAction.send,
+                      onSubmitted: (String _) => _handleSubmit(),
+                      decoration: InputDecoration(
+                        hintText: 'Message $agentName...',
+                        filled: false,
+                        border: InputBorder.none,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: InputBorder.none,
+                        disabledBorder: InputBorder.none,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 8,
+                        ),
+                      ),
                     ),
-                  ),
+                    const SizedBox(height: 4),
+                    Row(
+                      children: <Widget>[
+                        if (showVoice) ..._voiceControls(voice, canStartVoice),
+                        const Spacer(),
+                        if (showStopPill) ...<Widget>[
+                          OutlinedButton(
+                            onPressed: _client.stopTurn,
+                            style: OutlinedButton.styleFrom(
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(
+                                  AlfredRadii.capsule,
+                                ),
+                              ),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                              ),
+                              minimumSize: const Size(0, 36),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            child: const Text('Stop'),
+                          ),
+                          const SizedBox(width: 8),
+                        ],
+                        _buildPrimaryComposerAction(
+                          morphToStop: morphToStop,
+                          canSubmit: canSubmit,
+                          voiceActive: voice?.active ?? false,
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
-                if (_voice case final VoiceInput voice when voice.enabled)
-                  ..._voiceControls(voice, canSubmit),
-                const SizedBox(width: 8),
-                if (_client.canStop) ...<Widget>[
-                  OutlinedButton(
-                    onPressed: _client.stopTurn,
-                    child: const Text('Stop'),
-                  ),
-                  const SizedBox(width: 8),
-                ],
-                FilledButton(
-                  onPressed:
-                      canSubmit && _hasDraft && !(_voice?.active ?? false)
-                      ? _handleSubmit
-                      : null,
-                  child: const Text('Send'),
-                ),
-              ],
+              ),
             ),
           ],
         ),
@@ -1331,6 +1463,10 @@ class _A2uiShoppingSurfaceState extends State<_A2uiShoppingSurface> {
       }
     }
     return Card(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AlfredRadii.card),
+        side: BorderSide(color: Theme.of(context).colorScheme.outlineVariant),
+      ),
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: _render('root', components),
@@ -1360,11 +1496,24 @@ class _A2uiShoppingSurfaceState extends State<_A2uiShoppingSurface> {
       return Text(node['text']! as String);
     }
     if (component == 'TextField') {
+      final ColorScheme colors = Theme.of(context).colorScheme;
+      final OutlineInputBorder innerBorder = OutlineInputBorder(
+        borderRadius: BorderRadius.circular(AlfredRadii.innerBlock),
+        borderSide: BorderSide(color: colors.outlineVariant),
+      );
       return TextField(
         controller: _itemsController,
         minLines: 3,
         maxLines: 8,
-        decoration: const InputDecoration(labelText: 'Items (one per line)'),
+        decoration: InputDecoration(
+          labelText: 'Items (one per line)',
+          fillColor: colors.surfaceContainerLow,
+          border: innerBorder,
+          enabledBorder: innerBorder,
+          focusedBorder: innerBorder.copyWith(
+            borderSide: BorderSide(color: colors.primary, width: 2),
+          ),
+        ),
         onChanged: (_) {},
       );
     }
@@ -1386,6 +1535,11 @@ class _A2uiShoppingSurfaceState extends State<_A2uiShoppingSurface> {
           ? rawItemsBinding['@path'] as String?
           : null;
       return OutlinedButton(
+        style: OutlinedButton.styleFrom(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AlfredRadii.capsule),
+          ),
+        ),
         onPressed: () => widget.onAction(
           draftId: widget.draft['id']! as String,
           surfaceId: _surface['surfaceId']! as String,
@@ -1420,22 +1574,31 @@ class _ThreadDetails extends StatelessWidget {
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final ThreadSnapshot? snapshot = thread;
-    return SizedBox(
-      width: 224,
-      child: ColoredBox(
-        color: theme.colorScheme.surfaceContainerLow,
-        child: ListView(
-          padding: const EdgeInsets.all(16),
-          children: <Widget>[
-            Text('Thread details', style: theme.textTheme.titleSmall),
-            const Divider(height: 24),
-            _detail(theme, 'Agent', agentName),
-            _detail(theme, 'Connection', connection.label),
-            if (snapshot != null) ...<Widget>[
-              _detail(theme, 'Thread ID', snapshot.id),
-              _detail(theme, 'Messages', '${snapshot.messages.length}'),
+    return Padding(
+      padding: const EdgeInsets.all(8),
+      child: SizedBox(
+        width: 224,
+        child: Card(
+          elevation: 0,
+          color: theme.colorScheme.surfaceContainerLow,
+          clipBehavior: Clip.antiAlias,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AlfredRadii.card),
+            side: BorderSide(color: FloatingSurface.hairline(context)),
+          ),
+          child: ListView(
+            padding: const EdgeInsets.all(16),
+            children: <Widget>[
+              Text('Thread details', style: theme.textTheme.titleSmall),
+              const SizedBox(height: 16),
+              _detail(theme, 'Agent', agentName),
+              _detail(theme, 'Connection', connection.label),
+              if (snapshot != null) ...<Widget>[
+                _detail(theme, 'Thread ID', snapshot.id),
+                _detail(theme, 'Messages', '${snapshot.messages.length}'),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );
@@ -1461,6 +1624,419 @@ class _ThreadDetails extends StatelessWidget {
   }
 }
 
+class _MobileAgentPill extends StatelessWidget {
+  const _MobileAgentPill({
+    required this.agent,
+    required this.status,
+    required this.onTap,
+  });
+
+  final AgentAppearance agent;
+  final ThreadConnectionStatus status;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme colors = theme.colorScheme;
+    final bool highContrast = MediaQuery.highContrastOf(context);
+    final _StatusPalette palette = _StatusPalette.of(status, colors);
+    final Color dotColor = palette.accent;
+    final Color statusTextColor = palette.emphasized
+        ? palette.accent
+        : colors.onSurfaceVariant;
+
+    return Tooltip(
+      message: 'Edit ${agent.name}',
+      child: Material(
+        color: colors.surfaceContainerHighest.withValues(
+          alpha: highContrast ? 1 : 0.85,
+        ),
+        shape: StadiumBorder(side: BorderSide(color: colors.outlineVariant)),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                AgentAvatarImage(
+                  avatar: agent.avatar,
+                  ink: agent.ink,
+                  size: 20,
+                ),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    agent.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Semantics(
+                  container: true,
+                  liveRegion: true,
+                  label: 'Connection status: ${status.label}',
+                  excludeSemantics: true,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Container(
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          color: dotColor,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        status.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: statusTextColor,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The phone's Navigation sheet: Agents, their delegated Threads, pinned
+/// Pages, Profile and Settings. Each choice closes the sheet first.
+class _MobileNavigationSheet extends StatelessWidget {
+  const _MobileNavigationSheet({
+    required this.mainAgent,
+    required this.subagents,
+    required this.openSubagentId,
+    required this.delegated,
+    required this.onOpenAgent,
+    required this.onEditAgent,
+    required this.onShoppingList,
+    required this.onProfile,
+    required this.onSettings,
+  });
+
+  final AgentAppearance mainAgent;
+  final List<AgentSummary> subagents;
+
+  /// The Subagent whose Thread is open, or null for the Main Agent.
+  final String? openSubagentId;
+
+  /// Whether the open Thread is that Subagent's delegated Thread.
+  final bool delegated;
+
+  /// Opens an Agent's Thread; null opens the Main Agent.
+  final void Function(AgentSummary? subagent, {bool delegated}) onOpenAgent;
+
+  /// Edits an Agent's appearance; null edits the Main Agent.
+  final void Function(AgentSummary? subagent) onEditAgent;
+
+  /// Opens the Shopping List, or null when it is not pinned.
+  final VoidCallback? onShoppingList;
+  final VoidCallback? onProfile;
+  final VoidCallback onSettings;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme colors = theme.colorScheme;
+
+    Widget sectionHeader(String label) => Padding(
+      padding: const EdgeInsets.fromLTRB(8, 4, 8, 6),
+      child: Text(
+        label,
+        style: theme.textTheme.labelMedium?.copyWith(
+          color: colors.onSurfaceVariant,
+        ),
+      ),
+    );
+
+    Widget navRow({
+      required Widget leading,
+      required String label,
+      String? subtitle,
+      bool selected = false,
+      EdgeInsetsGeometry padding = const EdgeInsets.symmetric(
+        horizontal: 10,
+        vertical: 8,
+      ),
+      Widget? trailing,
+      required VoidCallback onTap,
+    }) {
+      return Material(
+        color: selected ? colors.secondaryContainer : Colors.transparent,
+        borderRadius: BorderRadius.circular(AlfredRadii.navRow),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 44),
+            child: Padding(
+              padding: padding,
+              child: Row(
+                children: <Widget>[
+                  leading,
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            fontWeight: selected
+                                ? FontWeight.w600
+                                : FontWeight.w500,
+                          ),
+                        ),
+                        if (subtitle != null)
+                          Text(
+                            subtitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  if (trailing != null) ...<Widget>[
+                    const SizedBox(width: 8),
+                    trailing,
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    Widget agentRow({
+      required AgentAppearance appearance,
+      required bool selected,
+      required VoidCallback onSelect,
+      required VoidCallback onEdit,
+    }) {
+      return navRow(
+        leading: AgentAvatarImage(
+          avatar: appearance.avatar,
+          ink: appearance.ink,
+          size: 24,
+        ),
+        label: appearance.name,
+        selected: selected,
+        padding: const EdgeInsets.fromLTRB(10, 4, 4, 4),
+        trailing: IconButton(
+          icon: const Icon(PhosphorIconsLight.pencilSimple, size: 18),
+          tooltip: 'Edit ${appearance.name}',
+          onPressed: onEdit,
+        ),
+        onTap: onSelect,
+      );
+    }
+
+    return FloatingSurface(
+      borderRadius: const BorderRadius.vertical(
+        top: Radius.circular(AlfredRadii.sheet),
+      ),
+      border: Border(
+        top: BorderSide(color: colors.outlineVariant),
+        left: BorderSide(color: colors.outlineVariant),
+        right: BorderSide(color: colors.outlineVariant),
+      ),
+      child: SafeArea(
+        top: false,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(context).height * 0.85,
+          ),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Center(
+                  child: Semantics(
+                    label: 'Drag handle',
+                    child: Container(
+                      width: 36,
+                      height: 4,
+                      margin: const EdgeInsets.only(bottom: 12),
+                      decoration: BoxDecoration(
+                        color: colors.outlineVariant,
+                        borderRadius: BorderRadius.circular(
+                          AlfredRadii.capsule,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                sectionHeader('Agents'),
+                agentRow(
+                  appearance: mainAgent,
+                  selected: openSubagentId == null,
+                  onSelect: () {
+                    Navigator.of(context).pop();
+                    onOpenAgent(null);
+                  },
+                  onEdit: () {
+                    Navigator.of(context).pop();
+                    onEditAgent(null);
+                  },
+                ),
+                for (final AgentSummary subagent in subagents) ...<Widget>[
+                  agentRow(
+                    appearance: subagent.appearance,
+                    selected: openSubagentId == subagent.id && !delegated,
+                    onSelect: () {
+                      Navigator.of(context).pop();
+                      onOpenAgent(subagent);
+                    },
+                    onEdit: () {
+                      Navigator.of(context).pop();
+                      onEditAgent(subagent);
+                    },
+                  ),
+                  if (subagent.delegatedThreadId != null)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 20),
+                      child: navRow(
+                        leading: Icon(
+                          PhosphorIconsLight.arrowBendDownRight,
+                          size: 18,
+                          color: subagent.appearance.ink.color,
+                        ),
+                        label:
+                            '${subagent.appearance.name}: Delegated from ${mainAgent.name}',
+                        selected: openSubagentId == subagent.id && delegated,
+                        onTap: () {
+                          Navigator.of(context).pop();
+                          onOpenAgent(subagent, delegated: true);
+                        },
+                      ),
+                    ),
+                ],
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 8),
+                  child: Divider(height: 1),
+                ),
+                sectionHeader('Pages'),
+                if (onShoppingList case final VoidCallback open)
+                  navRow(
+                    leading: const Icon(
+                      Icons.shopping_basket_outlined,
+                      size: 20,
+                    ),
+                    label: 'Shopping List',
+                    onTap: () {
+                      Navigator.of(context).pop();
+                      open();
+                    },
+                  ),
+                if (onProfile case final VoidCallback onProfile)
+                  navRow(
+                    leading: const Icon(
+                      Icons.account_circle_outlined,
+                      size: 20,
+                    ),
+                    label: 'Profile',
+                    onTap: () {
+                      Navigator.of(context).pop();
+                      onProfile();
+                    },
+                  ),
+                navRow(
+                  leading: const Icon(PhosphorIconsLight.gear, size: 20),
+                  label: 'Settings',
+                  subtitle: 'Daemon health',
+                  onTap: () {
+                    Navigator.of(context).pop();
+                    onSettings();
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The colors that mark each [ThreadConnectionStatus], shared by the Desktop
+/// status chip and the phone's Agent pill.
+class _StatusPalette {
+  const _StatusPalette({
+    required this.accent,
+    required this.container,
+    required this.onContainer,
+    this.emphasized = false,
+  });
+
+  factory _StatusPalette.of(
+    ThreadConnectionStatus status,
+    ColorScheme colors,
+  ) => switch (status) {
+    ThreadConnectionStatus.connected => _StatusPalette(
+      accent: colors.primary,
+      container: colors.primaryContainer,
+      onContainer: colors.onPrimaryContainer,
+    ),
+    ThreadConnectionStatus.connecting ||
+    ThreadConnectionStatus.reconnecting => _StatusPalette(
+      accent: colors.secondary,
+      container: colors.secondaryContainer,
+      onContainer: colors.onSecondaryContainer,
+    ),
+    ThreadConnectionStatus.streaming => _StatusPalette(
+      accent: colors.tertiary,
+      container: colors.tertiaryContainer,
+      onContainer: colors.onTertiaryContainer,
+      emphasized: true,
+    ),
+    ThreadConnectionStatus.disconnected => _StatusPalette(
+      accent: colors.outline,
+      container: colors.surfaceContainerHighest,
+      onContainer: colors.onSurfaceVariant,
+    ),
+    ThreadConnectionStatus.error => _StatusPalette(
+      accent: colors.error,
+      container: colors.errorContainer,
+      onContainer: colors.onErrorContainer,
+      emphasized: true,
+    ),
+  };
+
+  final Color accent;
+  final Color container;
+  final Color onContainer;
+
+  /// Whether the status text takes the accent instead of a muted color.
+  final bool emphasized;
+}
+
 class _StatusChip extends StatelessWidget {
   const _StatusChip({required this.status});
 
@@ -1469,22 +2045,9 @@ class _StatusChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ColorScheme colors = Theme.of(context).colorScheme;
-    final Color background = switch (status) {
-      ThreadConnectionStatus.connected => colors.primaryContainer,
-      ThreadConnectionStatus.connecting => colors.secondaryContainer,
-      ThreadConnectionStatus.streaming => colors.tertiaryContainer,
-      ThreadConnectionStatus.reconnecting => colors.secondaryContainer,
-      ThreadConnectionStatus.disconnected => colors.surfaceContainerHighest,
-      ThreadConnectionStatus.error => colors.errorContainer,
-    };
-    final Color foreground = switch (status) {
-      ThreadConnectionStatus.connected => colors.onPrimaryContainer,
-      ThreadConnectionStatus.connecting => colors.onSecondaryContainer,
-      ThreadConnectionStatus.streaming => colors.onTertiaryContainer,
-      ThreadConnectionStatus.reconnecting => colors.onSecondaryContainer,
-      ThreadConnectionStatus.disconnected => colors.onSurfaceVariant,
-      ThreadConnectionStatus.error => colors.onErrorContainer,
-    };
+    final _StatusPalette palette = _StatusPalette.of(status, colors);
+    final Color background = palette.container;
+    final Color foreground = palette.onContainer;
 
     return Semantics(
       container: true,
@@ -1510,6 +2073,63 @@ class _StatusChip extends StatelessWidget {
   }
 }
 
+/// Floats [overlay] over the bottom of what [builder] builds, and tells
+/// [builder] the overlay's height so its content can scroll clear of it as the
+/// overlay grows and shrinks (a longer draft, an Approval card).
+class _FloatingBottom extends StatefulWidget {
+  const _FloatingBottom({required this.overlay, required this.builder});
+
+  final Widget overlay;
+  final Widget Function(double overlayHeight) builder;
+
+  @override
+  State<_FloatingBottom> createState() => _FloatingBottomState();
+}
+
+class _FloatingBottomState extends State<_FloatingBottom> {
+  final GlobalKey _overlayKey = GlobalKey();
+  double _overlayHeight = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _measureAfterLayout();
+  }
+
+  void _measureAfterLayout() {
+    WidgetsBinding.instance.addPostFrameCallback((Duration _) {
+      if (!mounted) return;
+      final RenderObject? overlay = _overlayKey.currentContext
+          ?.findRenderObject();
+      if (overlay is! RenderBox || !overlay.hasSize) return;
+      final double height = overlay.size.height;
+      if (height != _overlayHeight) setState(() => _overlayHeight = height);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => Stack(
+    children: <Widget>[
+      Positioned.fill(child: widget.builder(_overlayHeight)),
+      Positioned(
+        left: 0,
+        right: 0,
+        bottom: 0,
+        child: NotificationListener<SizeChangedLayoutNotification>(
+          onNotification: (SizeChangedLayoutNotification _) {
+            _measureAfterLayout();
+            return true;
+          },
+          child: SizeChangedLayoutNotifier(
+            key: _overlayKey,
+            child: widget.overlay,
+          ),
+        ),
+      ),
+    ],
+  );
+}
+
 class _ErrorBanner extends StatelessWidget {
   const _ErrorBanner({required this.message});
 
@@ -1532,69 +2152,99 @@ class _ErrorBanner extends StatelessWidget {
 }
 
 class _MessageBubble extends StatelessWidget {
-  const _MessageBubble({required this.message, required this.agentName});
+  const _MessageBubble({required this.message, required this.agent});
 
   final ThreadMessage message;
-  final String agentName;
+  final AgentAppearance agent;
 
   @override
   Widget build(BuildContext context) {
     final bool isOwner = message.role == ThreadMessageRole.owner;
     final ColorScheme colors = Theme.of(context).colorScheme;
-    final Color background = isOwner
-        ? colors.primaryContainer
-        : colors.surfaceContainerHighest;
-    final Color foreground = isOwner
-        ? colors.onPrimaryContainer
-        : colors.onSurface;
-    final String speaker = isOwner ? 'Owner' : agentName;
+    final String speaker = isOwner ? 'Owner' : agent.name;
+    final Color statusColor = isOwner
+        ? colors.onPrimaryContainer.withValues(alpha: 0.7)
+        : colors.onSurfaceVariant;
+    final Widget? statusLine = message.status == ThreadMessageStatus.complete
+        ? null
+        : Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              message.status.wireValue,
+              style: TextStyle(
+                color: statusColor,
+                fontSize: 11,
+                fontStyle: FontStyle.italic,
+              ),
+            ),
+          );
 
     return Semantics(
       container: true,
       label: '$speaker (${message.status.wireValue}): ${message.text}',
       excludeSemantics: true,
-      child: Align(
-        alignment: isOwner ? Alignment.centerRight : Alignment.centerLeft,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 560),
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: background,
-              borderRadius: BorderRadius.circular(5),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      child: isOwner
+          ? Align(
+              alignment: Alignment.centerRight,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 560),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: colors.primaryContainer,
+                    borderRadius: BorderRadius.circular(AlfredRadii.bubble),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          message.text,
+                          style: TextStyle(color: colors.onPrimaryContainer),
+                        ),
+                        ?statusLine,
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            )
+          : SizedBox(
+              width: double.infinity,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  Text(
-                    speaker,
-                    style: TextStyle(
-                      color: foreground.withValues(alpha: 0.75),
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(message.text, style: TextStyle(color: foreground)),
-                  if (message.status !=
-                      ThreadMessageStatus.complete) ...<Widget>[
-                    const SizedBox(height: 4),
-                    Text(
-                      message.status.wireValue,
-                      style: TextStyle(
-                        color: foreground.withValues(alpha: 0.7),
-                        fontSize: 11,
-                        fontStyle: FontStyle.italic,
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      AgentAvatarImage(
+                        avatar: agent.avatar,
+                        ink: agent.ink,
+                        size: 20,
                       ),
-                    ),
-                  ],
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          agent.name,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.labelMedium
+                              ?.copyWith(
+                                color: colors.onSurfaceVariant,
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(message.text, style: TextStyle(color: colors.onSurface)),
+                  ?statusLine,
                 ],
               ),
             ),
-          ),
-        ),
-      ),
     );
   }
 }
@@ -1627,22 +2277,13 @@ class _QueuedBubble extends StatelessWidget {
             decoration: BoxDecoration(
               color: colors.surfaceContainerLow,
               border: Border.all(color: colors.outlineVariant),
-              borderRadius: BorderRadius.circular(5),
+              borderRadius: BorderRadius.circular(AlfredRadii.bubble),
             ),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  Text(
-                    'Owner',
-                    style: TextStyle(
-                      color: muted.withValues(alpha: 0.75),
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
                   Text(message.text, style: TextStyle(color: muted)),
                   const SizedBox(height: 4),
                   Row(

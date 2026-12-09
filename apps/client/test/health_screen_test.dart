@@ -1,12 +1,16 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:alfred_client/alfred_theme.dart';
 import 'package:alfred_client/health_screen.dart';
 import 'package:alfred_client/daemon_health.dart';
 import 'package:alfred_client/notifications.dart';
 import 'package:alfred_client/push_bridge.dart';
 import 'package:alfred_client/web_install.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'rendered_shape.dart';
+
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
@@ -352,4 +356,81 @@ void main() {
 
     expect(find.text('Daemon connected'), findsOneWidget);
   });
+
+  for (final Size viewport in const <Size>[Size(1280, 800), Size(390, 844)]) {
+    testWidgets(
+      'HealthCheckScreen uses centered 720px layout, 16px cards, and 10px inner blocks at ${viewport.width.toInt()}x${viewport.height.toInt()}',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = viewport;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final MockClient daemon = _pushDaemon(<http.Request>[]);
+        final NotificationsController notifications = NotificationsController(
+          bridge: _FakePushBridge(PushPermission.notAsked),
+          daemonBaseUri: Uri.parse('https://alfred-dev.example.ts.net'),
+          token: 'session-token',
+          appOrigin: 'https://alfred-dev.example.ts.net',
+          httpClient: daemon,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: alfredTheme(Brightness.light),
+            home: HealthCheckScreen(
+              daemonBaseUri: Uri.parse('https://alfred-dev.example.ts.net'),
+              httpClient: daemon,
+              title: 'Settings',
+              installState: WebInstallState.installed,
+              notifications: notifications,
+              onPermissions: () {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final Finder statusCard = find.ancestor(
+          of: find.text('Daemon connected'),
+          matching: find.byType(Card),
+        );
+        expect(statusCard, findsOneWidget);
+        expect(
+          renderedShape(tester, statusCard),
+          isA<RoundedRectangleBorder>().having(
+            (RoundedRectangleBorder s) => s.borderRadius,
+            'borderRadius',
+            BorderRadius.circular(AlfredRadii.card),
+          ),
+        );
+
+        final Rect statusRect = tester.getRect(statusCard);
+        expect(statusRect.width, lessThanOrEqualTo(720));
+        if (viewport.width >= 720) {
+          expect(statusRect.width, greaterThan(420));
+          expect(statusRect.center.dx, closeTo(viewport.width / 2, 1.0));
+        }
+
+        final Finder notificationsCard = find.ancestor(
+          of: find.text('Notifications'),
+          matching: find.byType(Card),
+        );
+        expect(notificationsCard, findsOneWidget);
+        expect(
+          find.descendant(
+            of: notificationsCard,
+            matching: find.byWidgetPredicate(
+              (Widget w) =>
+                  w is Container &&
+                  w.decoration is BoxDecoration &&
+                  (w.decoration! as BoxDecoration).borderRadius ==
+                      BorderRadius.circular(AlfredRadii.innerBlock),
+            ),
+          ),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
 }

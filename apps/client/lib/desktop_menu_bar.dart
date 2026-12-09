@@ -167,8 +167,8 @@ class _DesktopMenuBarState extends State<DesktopMenuBar> {
                       : null,
                   commands: MenuBar(
                     style: MenuStyle(
-                      backgroundColor: WidgetStatePropertyAll<Color>(
-                        colors.surfaceContainerLow,
+                      backgroundColor: const WidgetStatePropertyAll<Color>(
+                        Colors.transparent,
                       ),
                       elevation: const WidgetStatePropertyAll<double>(0),
                       padding: const WidgetStatePropertyAll<EdgeInsetsGeometry>(

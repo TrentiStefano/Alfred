@@ -2,7 +2,31 @@ import 'package:material_ui/material_ui.dart';
 
 const String _fontFamily = 'Inter';
 
-/// Alfred's desktop palette and compact controls, inspired by PiFrame.
+/// Concentric corner-radius scale shared across Alfred's client surfaces.
+abstract final class AlfredRadii {
+  static const double capsule = 999;
+  static const double sheet = 24;
+  static const double dialog = 24;
+  static const double bubble = 18;
+  static const double card = 16;
+  static const double panel = 16;
+  static const double control = 12;
+  static const double innerBlock = 10;
+  static const double navRow = 10;
+}
+
+/// Shared decorations built on [AlfredRadii].
+abstract final class AlfredDecorations {
+  /// A 10px block nested inside a 16px card, such as arguments, release
+  /// notes or a rule history entry.
+  static BoxDecoration innerBlock(ColorScheme colors) => BoxDecoration(
+    color: colors.surfaceContainerLow,
+    borderRadius: BorderRadius.circular(AlfredRadii.innerBlock),
+    border: Border.all(color: colors.outlineVariant),
+  );
+}
+
+/// Alfred's client palette and concentric controls.
 ThemeData alfredTheme(Brightness brightness) {
   final bool dark = brightness == Brightness.dark;
   final Color accent = dark ? const Color(0xff5f9fc5) : const Color(0xff24638a);
@@ -36,10 +60,10 @@ ThemeData alfredTheme(Brightness brightness) {
         outlineVariant: border,
       );
   final RoundedRectangleBorder buttonShape = RoundedRectangleBorder(
-    borderRadius: BorderRadius.circular(5),
+    borderRadius: BorderRadius.circular(AlfredRadii.control),
   );
   final OutlineInputBorder inputBorder = OutlineInputBorder(
-    borderRadius: BorderRadius.circular(5),
+    borderRadius: BorderRadius.circular(AlfredRadii.control),
     borderSide: BorderSide(color: colors.outline),
   );
 
@@ -61,12 +85,50 @@ ThemeData alfredTheme(Brightness brightness) {
         fontWeight: FontWeight.w600,
       ),
     ),
+    cardTheme: CardThemeData(
+      color: raised,
+      margin: EdgeInsets.zero,
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AlfredRadii.card),
+        side: BorderSide(color: border),
+      ),
+    ),
+    dialogTheme: DialogThemeData(
+      backgroundColor: raised,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AlfredRadii.dialog),
+      ),
+    ),
+    bottomSheetTheme: BottomSheetThemeData(
+      backgroundColor: raised,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(AlfredRadii.sheet),
+        ),
+      ),
+    ),
+    popupMenuTheme: PopupMenuThemeData(
+      color: raised,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AlfredRadii.card),
+        side: BorderSide(color: border),
+      ),
+    ),
+    chipTheme: ChipThemeData(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AlfredRadii.capsule),
+      ),
+    ),
     dividerTheme: DividerThemeData(color: border, thickness: 1),
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(shape: buttonShape),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(shape: buttonShape),
+    ),
+    textButtonTheme: TextButtonThemeData(
+      style: TextButton.styleFrom(shape: buttonShape),
     ),
     iconButtonTheme: IconButtonThemeData(
       style: IconButton.styleFrom(shape: buttonShape),
