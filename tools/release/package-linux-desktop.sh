@@ -7,7 +7,7 @@ output=${3:?usage: package-linux-desktop.sh VERSION BUNDLE OUTPUT}
 [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
 test -x "$bundle/alfred_client"
 test -f "$bundle/data/icudtl.dat"
-test -f "$bundle/libflutter_linux_gtk.so"
+test -f "$bundle/lib/libflutter_linux_gtk.so"
 mkdir -p "$output"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
@@ -35,6 +35,7 @@ Priority: optional
 Architecture: amd64
 Maintainer: Alfred contributors
 Depends: libc6, libstdc++6, libgtk-3-0, libsecret-1-0, libasound2 | libasound2t64
+Recommends: ffmpeg, pulseaudio-utils
 Description: Alfred Desktop personal assistant
 EOF
 dpkg-deb --build --root-owner-group "$stage" "$output/Alfred-$version-linux-amd64.deb"
