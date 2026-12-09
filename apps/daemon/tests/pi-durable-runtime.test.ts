@@ -223,6 +223,113 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
     }
   });
 
+  it("waits for admitted Pi Durable work to finish after submission is queued", async () => {
+    let releaseResponse = () => {};
+    let notifyRequest: (() => void) | undefined;
+    let requestCount = 0;
+    const finishResponse = (response: import("node:http").ServerResponse) => {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.end(
+        'data: {"id":"completion","object":"chat.completion.chunk","created":0,"model":"drain-test","choices":[{"index":0,"delta":{"content":"Finished"},"finish_reason":null}]}\n\n' +
+          'data: {"id":"completion","object":"chat.completion.chunk","created":0,"model":"drain-test","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n' +
+          "data: [DONE]\n\n",
+      );
+    };
+    const requestReceived = new Promise<void>((resolve) => {
+      notifyRequest = resolve;
+    });
+    const modelServer = createServer((_request, response) => {
+      requestCount += 1;
+      if (requestCount > 1) {
+        finishResponse(response);
+        return;
+      }
+      notifyRequest?.();
+      releaseResponse = () => {
+        finishResponse(response);
+      };
+    });
+    await new Promise<void>((resolve) => modelServer.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = modelServer.address();
+      if (address === null || typeof address === "string") throw new Error("Missing model port");
+      runtime = await createPiDurableAgentRuntime({
+        sqlitePath: join(makeTempDir(), "main.sqlite"),
+        localModel: {
+          modelId: "drain-test",
+          baseUrl: `http://127.0.0.1:${String(address.port)}/v1`,
+        },
+        modelSpec: "hosted/model",
+        retry: { enabled: false },
+      });
+      server = await startDaemonServer({ host: "127.0.0.1", port: 0, agentRuntime: runtime });
+      const client = await connectWs(server.port);
+      client.sendJson(createHelloMessage());
+      expect((await client.nextMessage()).type).toBe("snapshot");
+      client.sendJson(
+        createSubmitMessage({
+          threadId: DEFAULT_MAIN_THREAD_ID,
+          requestId: "req-drain-test",
+          text: "Wait until this Agent turn finishes.",
+        }),
+      );
+
+      await requestReceived;
+      client.sendJson(
+        createSubmitMessage({
+          threadId: DEFAULT_MAIN_THREAD_ID,
+          requestId: "req-drain-queued",
+          text: "This queued turn must also finish before the host update.",
+        }),
+      );
+      let queuedAck: DaemonMessage;
+      do {
+        queuedAck = await client.nextMessage();
+      } while (queuedAck.type !== "ack" || queuedAck.requestId !== "req-drain-queued");
+      let drained = false;
+      const idle = server.drainWork().then(() => {
+        drained = true;
+      });
+      await Promise.resolve();
+      expect(drained).toBe(false);
+      client.sendJson(
+        createSubmitMessage({
+          threadId: DEFAULT_MAIN_THREAD_ID,
+          requestId: "req-after-drain",
+          text: "This work must wait until the updater reopens Alfred.",
+        }),
+      );
+      let rejected: DaemonMessage;
+      do {
+        rejected = await client.nextMessage();
+      } while (rejected.type !== "error");
+      expect(rejected).toMatchObject({
+        code: "invalid_state",
+        message: "Alfred is preparing a host update. Try again shortly.",
+      });
+      releaseResponse();
+      await idle;
+
+      const snapshot = await runtime.getSnapshot();
+      expect(snapshot.status).toBe("idle");
+      expect(snapshot.queued ?? []).toHaveLength(0);
+      expect(snapshot.messages.filter((message) => message.role === "owner")).toHaveLength(2);
+      expect(snapshot.messages.at(-1)).toMatchObject({
+        role: "agent",
+        text: "Finished",
+        status: "complete",
+      });
+      await client.close();
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        modelServer.close((error) => {
+          if (error === undefined) resolve();
+          else reject(error);
+        }),
+      );
+    }
+  });
+
   it("keeps a local Main Agent Thread off hosted models after restart without local settings", async () => {
     const sqlitePath = join(makeTempDir(), "main.sqlite");
     runtime = await createPiDurableAgentRuntime({

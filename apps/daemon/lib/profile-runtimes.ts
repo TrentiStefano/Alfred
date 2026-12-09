@@ -32,6 +32,13 @@ export function openProfileRuntimes(
   return {
     store,
     runtimeFor,
+    waitForIdle: async () => {
+      const current = [...runtimes.values()];
+      for (const pending of current) {
+        const runtime = await pending.catch(() => undefined);
+        await runtime?.waitForIdle?.();
+      }
+    },
     close: async () => {
       try {
         await Promise.all(

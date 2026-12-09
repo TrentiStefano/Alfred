@@ -11,6 +11,9 @@ import { startApprovalExpiry } from "./approval-answers.ts";
 import { webAppHandler } from "./web-app.ts";
 import { pushHttp, type PushEndpointPolicy } from "./push-http.ts";
 import { permissionsHttp } from "./permissions-http.ts";
+import { createWorkAdmission } from "./work-admission.ts";
+import { hostUpdateHttp } from "./host-update-http.ts";
+import { createHostReleaseChecker } from "./host-release-checker.ts";
 
 export interface DaemonServerOptions {
   host?: string;
@@ -24,10 +27,14 @@ export interface DaemonServerOptions {
   pushPublicKey?: () => string;
   /** Where pushes may go; Apple's push service unless a test allows a local endpoint. */
   pushEndpoints?: PushEndpointPolicy;
+  releaseVersion?: string;
+  releasePublicKey?: string;
 }
 
 export interface DaemonServer {
   port: number;
+  drainWork(): Promise<void>;
+  resumeWork(): void;
   close(): Promise<void>;
 }
 
@@ -47,7 +54,12 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
 }
 
 /** Handles the daemon's own routes. Returns false when the request is not one of them. */
-function handleApiRequest(method: string, path: string, res: ServerResponse): boolean {
+function handleApiRequest(
+  method: string,
+  path: string,
+  res: ServerResponse,
+  releaseVersion?: string,
+): boolean {
   if (method === "OPTIONS") {
     res.writeHead(204, CORS_HEADERS);
     res.end();
@@ -55,7 +67,7 @@ function handleApiRequest(method: string, path: string, res: ServerResponse): bo
   }
 
   if (method === "GET" && path === "/health") {
-    sendJson(res, 200, createHealthResponse());
+    sendJson(res, 200, createHealthResponse(true, releaseVersion));
     return true;
   }
 
@@ -75,9 +87,22 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   const host = options.host ?? "127.0.0.1";
   const port = options.port ?? 0;
   const runtime = options.agentRuntime ?? createStubAgentRuntime();
+  const admission = createWorkAdmission();
   const auth = options.profiles === undefined ? undefined : profileHttp(options.profiles.store);
   const permissions =
     options.profiles === undefined ? undefined : permissionsHttp(options.profiles.store);
+  const hostReleaseChecker =
+    options.profiles === undefined
+      ? undefined
+      : createHostReleaseChecker({
+          store: options.profiles.store,
+          publicKey: options.releasePublicKey,
+          installedVersion: options.releaseVersion,
+        });
+  const hostUpdates =
+    options.profiles === undefined || hostReleaseChecker === undefined
+      ? undefined
+      : hostUpdateHttp(options.profiles.store, hostReleaseChecker);
   const webApp = options.webRoot === undefined ? undefined : webAppHandler(options.webRoot);
   const push =
     options.profiles === undefined || options.pushPublicKey === undefined
@@ -95,7 +120,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const method = req.method ?? "GET";
     const path = (req.url ?? "/").split("?")[0] ?? "/";
-    if (handleApiRequest(method, path, res)) return;
+    if (handleApiRequest(method, path, res, options.releaseVersion)) return;
     if (method === "GET" && path === "/voice/status") {
       sendJson(res, 200, {
         dictation: voice !== undefined,
@@ -111,6 +136,18 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     }
     if (push !== undefined && (path === "/auth/push" || path.startsWith("/auth/push/"))) {
       void push(req, path, (status, payload) => {
+        sendJson(res, status, payload);
+      }).catch(() => {
+        sendFailure(res);
+      });
+      return;
+    }
+    if (path === "/auth/host-updates" || path.startsWith("/auth/host-updates/")) {
+      if (hostUpdates === undefined) {
+        sendNotFound(res);
+        return;
+      }
+      void hostUpdates(req, path, (status, payload) => {
         sendJson(res, status, payload);
       }).catch(() => {
         sendFailure(res);
@@ -152,7 +189,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         sendFailure(res);
       });
   });
-  const wsServer = attachWebSocketServer(server, runtime, options.profiles, voice);
+  const wsServer = attachWebSocketServer(server, runtime, options.profiles, voice, admission);
 
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
@@ -173,9 +210,29 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         });
 
   const address = server.address() as AddressInfo;
+  const hostUpdateInterval =
+    hostReleaseChecker === undefined
+      ? undefined
+      : setInterval(
+          () => {
+            if (hostReleaseChecker.settings().enabled) void hostReleaseChecker.check();
+          },
+          7 * 24 * 60 * 60 * 1000,
+        );
+  hostUpdateInterval?.unref();
+  if (hostReleaseChecker?.settings().enabled === true) void hostReleaseChecker.check();
   return {
     port: address.port,
+    drainWork: async () => {
+      await admission.drain();
+      await runtime.waitForIdle?.();
+      await options.profiles?.waitForIdle?.();
+    },
+    resumeWork: () => {
+      admission.reopen();
+    },
     close: async () => {
+      clearInterval(hostUpdateInterval);
       stopExpiry?.();
       await Promise.all([wsServer.close(), voice?.close()]);
       server.closeIdleConnections();
