@@ -1214,9 +1214,43 @@ class _ThreadScreenState extends State<ThreadScreen>
     );
   }
 
+  Widget _buildPrimaryComposerAction({
+    required bool morphToStop,
+    required bool canSubmit,
+    required bool voiceActive,
+  }) {
+    final ButtonStyle circleStyle = IconButton.styleFrom(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AlfredRadii.capsule),
+      ),
+      minimumSize: const Size(40, 40),
+      padding: EdgeInsets.zero,
+    );
+    if (morphToStop) {
+      return IconButton.filled(
+        tooltip: 'Stop',
+        style: circleStyle,
+        onPressed: _client.stopTurn,
+        icon: const Icon(Icons.stop_rounded),
+      );
+    }
+    return IconButton.filled(
+      tooltip: 'Send',
+      style: circleStyle,
+      onPressed: canSubmit && _hasDraft && !voiceActive ? _handleSubmit : null,
+      icon: const Icon(Icons.arrow_upward_rounded),
+    );
+  }
+
   Widget _buildComposer(String agentName) {
     final bool canSubmit =
         _client.canSubmit && _client.pendingRequestId == null;
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    final VoiceInput? voice = _voice;
+    final bool showVoice = voice != null && voice.enabled;
+    final bool canStop = _client.canStop;
+    final bool morphToStop = canStop && !_hasDraft;
+    final bool showStopPill = canStop && _hasDraft;
     return SafeArea(
       top: false,
       child: Padding(
@@ -1225,47 +1259,78 @@ class _ThreadScreenState extends State<ThreadScreen>
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            if (_voice?.statusText case final String status)
+            if (voice?.statusText case final String status)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
-                child: Text(_voice!.preview.isEmpty ? status : _voice!.preview),
+                child: Text(voice!.preview.isEmpty ? status : voice.preview),
               ),
-            if (_voice?.error case final String error)
+            if (voice?.error case final String error)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: _ErrorBanner(message: error),
               ),
-            Row(
-              children: <Widget>[
-                Expanded(
-                  child: TextField(
-                    controller: _composerController,
-                    enabled: canSubmit,
-                    textInputAction: TextInputAction.send,
-                    onSubmitted: (String _) => _handleSubmit(),
-                    decoration: InputDecoration(
-                      hintText: 'Message $agentName...',
+            FloatingSurface(
+              borderRadius: BorderRadius.circular(AlfredRadii.sheet),
+              color: colors.surfaceContainerHighest,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(14, 6, 8, 8),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    TextField(
+                      controller: _composerController,
+                      enabled: canSubmit,
+                      minLines: 1,
+                      maxLines: 6,
+                      textInputAction: TextInputAction.send,
+                      onSubmitted: (String _) => _handleSubmit(),
+                      decoration: InputDecoration(
+                        hintText: 'Message $agentName...',
+                        filled: false,
+                        border: InputBorder.none,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: InputBorder.none,
+                        disabledBorder: InputBorder.none,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 8,
+                        ),
+                      ),
                     ),
-                  ),
+                    const SizedBox(height: 4),
+                    Row(
+                      children: <Widget>[
+                        if (showVoice) ..._voiceControls(voice, canSubmit),
+                        const Spacer(),
+                        if (showStopPill) ...<Widget>[
+                          OutlinedButton(
+                            onPressed: _client.stopTurn,
+                            style: OutlinedButton.styleFrom(
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(
+                                  AlfredRadii.capsule,
+                                ),
+                              ),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                              ),
+                              minimumSize: const Size(0, 36),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            child: const Text('Stop'),
+                          ),
+                          const SizedBox(width: 8),
+                        ],
+                        _buildPrimaryComposerAction(
+                          morphToStop: morphToStop,
+                          canSubmit: canSubmit,
+                          voiceActive: voice?.active ?? false,
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
-                if (_voice case final VoiceInput voice when voice.enabled)
-                  ..._voiceControls(voice, canSubmit),
-                const SizedBox(width: 8),
-                if (_client.canStop) ...<Widget>[
-                  OutlinedButton(
-                    onPressed: _client.stopTurn,
-                    child: const Text('Stop'),
-                  ),
-                  const SizedBox(width: 8),
-                ],
-                FilledButton(
-                  onPressed:
-                      canSubmit && _hasDraft && !(_voice?.active ?? false)
-                      ? _handleSubmit
-                      : null,
-                  child: const Text('Send'),
-                ),
-              ],
+              ),
             ),
           ],
         ),
