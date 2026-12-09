@@ -104,6 +104,9 @@ jobs:
         env:
           ALFRED_RELEASE_PUBLIC_KEY: ${{ needs.metadata.outputs.public_key }}
           ALFRED_RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+          # Authenticode signing runs only for tag builds that have a certificate configured.
+          ALFRED_WINDOWS_CERTIFICATE: ${{ github.event_name == 'push' && secrets.ALFRED_WINDOWS_CERTIFICATE || '' }}
+          ALFRED_WINDOWS_CERTIFICATE_PASSWORD: ${{ github.event_name == 'push' && secrets.ALFRED_WINDOWS_CERTIFICATE_PASSWORD || '' }}
         run: |
           $version = $env:ALFRED_RELEASE_VERSION
           $arguments = @('--release', "--build-name=$version", "--dart-define=ALFRED_RELEASE_VERSION=$version", "--dart-define=ALFRED_RELEASE_PUBLIC_KEY=$env:ALFRED_RELEASE_PUBLIC_KEY")

@@ -147,6 +147,7 @@ exit /b %ERRORLEVEL%
     if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) {
         throw 'The compiler did not produce the Alfred Host installer.'
     }
+    & (Join-Path $PSScriptRoot 'sign-windows.ps1') -Path $installer
 
     $installProbe = Join-Path $temporary 'installer-stage'
     $stageData = Join-Path $temporary 'installer-stage-data'

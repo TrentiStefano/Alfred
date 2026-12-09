@@ -21,3 +21,13 @@ ln -s /Applications "$stage/Applications"
 hdiutil create -quiet -volname Alfred -srcfolder "$stage" -ov -format UDZO \
   "$output/Alfred-$version-macos-$architecture.dmg"
 hdiutil verify "$output/Alfred-$version-macos-$architecture.dmg"
+mount=$(mktemp -d)
+hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mount" "$output/Alfred-$version-macos-$architecture.dmg"
+trap 'hdiutil detach -quiet "$mount" || true; rm -rf "$stage"' EXIT
+test -x "$mount/Alfred.app/Contents/MacOS/alfred_client"
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$mount/Alfred.app/Contents/Info.plist")" = "$version"
+codesign --verify --deep --strict "$mount/Alfred.app"
+case "$architecture" in
+  arm64) lipo -archs "$mount/Alfred.app/Contents/MacOS/alfred_client" | grep -qw arm64 ;;
+  x64) lipo -archs "$mount/Alfred.app/Contents/MacOS/alfred_client" | grep -qw x86_64 ;;
+esac

@@ -44,6 +44,8 @@ foreach ($name in @('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
     }
 }
 
+& (Join-Path $PSScriptRoot 'sign-windows.ps1') -Path (Join-Path $Bundle 'alfred_client.exe')
+
 $definition = Join-Path $PSScriptRoot '../../packaging/windows/alfred-desktop.iss'
 & $Compiler "/DAppVersion=$Version" "/DSourceDir=$Bundle" "/DRuntimeDir=$Runtime" "/DOutputDir=$Output" $definition
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -51,5 +53,27 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $installer = Join-Path $Output "Alfred-Setup-$Version-windows-x64.exe"
 if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) {
     throw 'The compiler did not produce the Alfred Desktop installer.'
+}
+& (Join-Path $PSScriptRoot 'sign-windows.ps1') -Path $installer
+
+# Install into an empty per-account directory, check the payload, then uninstall.
+$temporaryRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
+$probe = Join-Path $temporaryRoot ('ad' + [guid]::NewGuid().ToString('N'))
+try {
+    $install = Start-Process -FilePath $installer -ArgumentList @("/DIR=`"$probe`"", '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS') -WindowStyle Hidden -Wait -PassThru
+    if ($install.ExitCode -ne 0) { throw 'The Desktop installer could not install into an empty directory.' }
+    foreach ($name in @('alfred_client.exe', 'flutter_windows.dll', 'data/app.so', 'data/icudtl.dat', 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $probe $name) -PathType Leaf)) {
+            throw "The installed Desktop app is missing $name."
+        }
+    }
+    $installedVersion = (Get-Item -LiteralPath (Join-Path $probe 'alfred_client.exe')).VersionInfo
+    if (('{0}.{1}.{2}' -f $installedVersion.FileMajorPart, $installedVersion.FileMinorPart, $installedVersion.FileBuildPart) -ne $Version) {
+        throw 'The installed Desktop app has the wrong version.'
+    }
+    $uninstall = Start-Process -FilePath (Join-Path $probe 'unins000.exe') -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -WindowStyle Hidden -Wait -PassThru
+    if ($uninstall.ExitCode -ne 0) { throw 'The Desktop uninstaller failed.' }
+} finally {
+    Remove-Item -LiteralPath $probe -Recurse -Force -ErrorAction SilentlyContinue
 }
 Write-Output $installer
