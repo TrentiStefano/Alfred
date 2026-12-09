@@ -680,8 +680,6 @@ class _ThreadScreenState extends State<ThreadScreen>
 
         final bool wide = MediaQuery.sizeOf(context).width >= 720;
         final TargetPlatform? menuPlatform = desktopMenuPlatform;
-        final ColorScheme appBarColors = Theme.of(context).colorScheme;
-        final bool highContrast = MediaQuery.highContrastOf(context);
         final bool delegated = thread?.kind == ThreadKind.delegated;
         final List<Widget> banners = <Widget>[
           if (_client.errorMessage != null)
@@ -719,11 +717,7 @@ class _ThreadScreenState extends State<ThreadScreen>
             shape: const Border(),
             flexibleSpace: FloatingSurface(
               border: Border(
-                bottom: BorderSide(
-                  color: appBarColors.outlineVariant.withValues(
-                    alpha: highContrast ? 1 : 0.6,
-                  ),
-                ),
+                bottom: BorderSide(color: FloatingSurface.hairline(context)),
               ),
             ),
             title: wide
@@ -1579,7 +1573,6 @@ class _ThreadDetails extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
-    final bool highContrast = MediaQuery.highContrastOf(context);
     final ThreadSnapshot? snapshot = thread;
     return Padding(
       padding: const EdgeInsets.all(8),
@@ -1591,11 +1584,7 @@ class _ThreadDetails extends StatelessWidget {
           clipBehavior: Clip.antiAlias,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(AlfredRadii.card),
-            side: BorderSide(
-              color: theme.colorScheme.outlineVariant.withValues(
-                alpha: highContrast ? 1 : 0.6,
-              ),
-            ),
+            side: BorderSide(color: FloatingSurface.hairline(context)),
           ),
           child: ListView(
             padding: const EdgeInsets.all(16),
@@ -1651,19 +1640,11 @@ class _MobileAgentPill extends StatelessWidget {
     final ThemeData theme = Theme.of(context);
     final ColorScheme colors = theme.colorScheme;
     final bool highContrast = MediaQuery.highContrastOf(context);
-    final Color dotColor = switch (status) {
-      ThreadConnectionStatus.connected => colors.primary,
-      ThreadConnectionStatus.connecting => colors.secondary,
-      ThreadConnectionStatus.streaming => colors.tertiary,
-      ThreadConnectionStatus.reconnecting => colors.secondary,
-      ThreadConnectionStatus.disconnected => colors.outline,
-      ThreadConnectionStatus.error => colors.error,
-    };
-    final Color statusTextColor = switch (status) {
-      ThreadConnectionStatus.streaming => colors.tertiary,
-      ThreadConnectionStatus.error => colors.error,
-      _ => colors.onSurfaceVariant,
-    };
+    final _StatusPalette palette = _StatusPalette.of(status, colors);
+    final Color dotColor = palette.accent;
+    final Color statusTextColor = palette.emphasized
+        ? palette.accent
+        : colors.onSurfaceVariant;
 
     return Tooltip(
       message: 'Edit ${agent.name}',
@@ -2004,6 +1985,58 @@ class _MobileNavigationSheet extends StatelessWidget {
   }
 }
 
+/// The colors that mark each [ThreadConnectionStatus], shared by the Desktop
+/// status chip and the phone's Agent pill.
+class _StatusPalette {
+  const _StatusPalette({
+    required this.accent,
+    required this.container,
+    required this.onContainer,
+    this.emphasized = false,
+  });
+
+  factory _StatusPalette.of(
+    ThreadConnectionStatus status,
+    ColorScheme colors,
+  ) => switch (status) {
+    ThreadConnectionStatus.connected => _StatusPalette(
+      accent: colors.primary,
+      container: colors.primaryContainer,
+      onContainer: colors.onPrimaryContainer,
+    ),
+    ThreadConnectionStatus.connecting ||
+    ThreadConnectionStatus.reconnecting => _StatusPalette(
+      accent: colors.secondary,
+      container: colors.secondaryContainer,
+      onContainer: colors.onSecondaryContainer,
+    ),
+    ThreadConnectionStatus.streaming => _StatusPalette(
+      accent: colors.tertiary,
+      container: colors.tertiaryContainer,
+      onContainer: colors.onTertiaryContainer,
+      emphasized: true,
+    ),
+    ThreadConnectionStatus.disconnected => _StatusPalette(
+      accent: colors.outline,
+      container: colors.surfaceContainerHighest,
+      onContainer: colors.onSurfaceVariant,
+    ),
+    ThreadConnectionStatus.error => _StatusPalette(
+      accent: colors.error,
+      container: colors.errorContainer,
+      onContainer: colors.onErrorContainer,
+      emphasized: true,
+    ),
+  };
+
+  final Color accent;
+  final Color container;
+  final Color onContainer;
+
+  /// Whether the status text takes the accent instead of a muted color.
+  final bool emphasized;
+}
+
 class _StatusChip extends StatelessWidget {
   const _StatusChip({required this.status});
 
@@ -2012,22 +2045,9 @@ class _StatusChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ColorScheme colors = Theme.of(context).colorScheme;
-    final Color background = switch (status) {
-      ThreadConnectionStatus.connected => colors.primaryContainer,
-      ThreadConnectionStatus.connecting => colors.secondaryContainer,
-      ThreadConnectionStatus.streaming => colors.tertiaryContainer,
-      ThreadConnectionStatus.reconnecting => colors.secondaryContainer,
-      ThreadConnectionStatus.disconnected => colors.surfaceContainerHighest,
-      ThreadConnectionStatus.error => colors.errorContainer,
-    };
-    final Color foreground = switch (status) {
-      ThreadConnectionStatus.connected => colors.onPrimaryContainer,
-      ThreadConnectionStatus.connecting => colors.onSecondaryContainer,
-      ThreadConnectionStatus.streaming => colors.onTertiaryContainer,
-      ThreadConnectionStatus.reconnecting => colors.onSecondaryContainer,
-      ThreadConnectionStatus.disconnected => colors.onSurfaceVariant,
-      ThreadConnectionStatus.error => colors.onErrorContainer,
-    };
+    final _StatusPalette palette = _StatusPalette.of(status, colors);
+    final Color background = palette.container;
+    final Color foreground = palette.onContainer;
 
     return Semantics(
       container: true,

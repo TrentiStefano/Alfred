@@ -32,15 +32,9 @@ class DesktopTitleBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final ColorScheme colors = Theme.of(context).colorScheme;
-    final bool highContrast = MediaQuery.highContrastOf(context);
     return FloatingSurface(
       border: Border(
-        bottom: BorderSide(
-          color: colors.outlineVariant.withValues(
-            alpha: highContrast ? 1 : 0.6,
-          ),
-        ),
+        bottom: BorderSide(color: FloatingSurface.hairline(context)),
       ),
       child: SizedBox(
         height: desktopTitleBarHeight,

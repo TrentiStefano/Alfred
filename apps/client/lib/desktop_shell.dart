@@ -4,6 +4,7 @@ import 'package:phosphor_icons/phosphor_icons.dart';
 
 import 'agent_appearance.dart';
 import 'alfred_theme.dart';
+import 'floating_surface.dart';
 import 'desktop_menu_bar.dart';
 import 'profile_client.dart' show AgentSummary;
 
@@ -93,7 +94,6 @@ class _DesktopShellState extends State<DesktopShell> {
   @override
   Widget build(BuildContext context) {
     final ColorScheme colors = Theme.of(context).colorScheme;
-    final bool highContrast = MediaQuery.highContrastOf(context);
     Widget pane = IndexedStack(
       index: _settingsSelected ? 1 : 0,
       sizing: StackFit.expand,
@@ -110,11 +110,7 @@ class _DesktopShellState extends State<DesktopShell> {
           clipBehavior: Clip.antiAlias,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(AlfredRadii.panel),
-            side: BorderSide(
-              color: colors.outlineVariant.withValues(
-                alpha: highContrast ? 1 : 0.6,
-              ),
-            ),
+            side: BorderSide(color: FloatingSurface.hairline(context)),
           ),
           child: pane,
         ),

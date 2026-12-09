@@ -30,6 +30,12 @@ class FloatingSurface extends StatelessWidget {
   final double webOpacity;
   final bool isWeb;
 
+  /// The soft hairline between floating chrome and the content beneath it,
+  /// drawn at full strength under high contrast.
+  static Color hairline(BuildContext context) =>
+      Theme.of(context).colorScheme.outlineVariant
+          .withValues(alpha: MediaQuery.highContrastOf(context) ? 1 : 0.6);
+
   @override
   Widget build(BuildContext context) {
     final ColorScheme colors = Theme.of(context).colorScheme;
