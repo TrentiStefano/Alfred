@@ -48,6 +48,24 @@ afterEach(async () => {
   if (dataDir !== undefined) rmSync(dataDir, { recursive: true, force: true });
 });
 
+function silentWav(): Buffer {
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0);
+  header.write("WAVEfmt ", 8);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt32LE(32_000, 28);
+  header.write("data", 36);
+  header.writeUInt32LE(32_000, 40);
+  return Buffer.concat([header, Buffer.alloc(32_000)]);
+}
+
+function replyFrames(body: string): unknown[] {
+  return body
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as unknown);
+}
+
 function wireJson(data: RawData): unknown {
   const bytes = Array.isArray(data)
     ? Buffer.concat(data)
@@ -81,7 +99,7 @@ it("speaks the reply to a turn from the same Main Agent Thread", async () => {
     req.once("end", () => {
       spoken.push(wireJson(chunks));
       res.writeHead(200, { "content-type": "audio/wav" });
-      res.end("RIFF");
+      res.end(silentWav());
     });
   });
   synthesizer.listen(0, "127.0.0.1");
@@ -103,7 +121,6 @@ it("speaks the reply to a turn from the same Main Agent Thread", async () => {
     language: "auto",
     fallbackLanguage: "en",
   });
-  expect((await fetch(url, { method: "POST", headers, body })).status).toBe(202);
   await runtime.submit({
     threadId: DEFAULT_MAIN_THREAD_ID,
     requestId: "voice-test-turn",
@@ -111,7 +128,17 @@ it("speaks the reply to a turn from the same Main Agent Thread", async () => {
   });
   const response = await fetch(url, { method: "POST", headers, body });
   expect(response.status).toBe(200);
-  expect(await response.text()).toBe("RIFF");
+  expect(replyFrames(await response.text())).toEqual([
+    {
+      type: "sentence",
+      index: 0,
+      text: reply,
+      language: "it",
+      durationMs: 1000,
+      audio: silentWav().toString("base64"),
+    },
+    { type: "done", sentences: 1 },
+  ]);
   expect(spoken).toEqual([{ input: reply, language: "it", response_format: "wav" }]);
 });
 
@@ -232,7 +259,7 @@ it("runs Dictation, Voice mode and typed turns on the Agent's hosted model witho
     req.once("end", () => {
       spoken.push(wireJson(chunks));
       res.writeHead(200, { "content-type": "audio/wav" });
-      res.end("RIFF");
+      res.end(silentWav());
     });
   });
   synthesizer.listen(0, "127.0.0.1");
@@ -280,13 +307,16 @@ it("runs Dictation, Voice mode and typed turns on the Agent's hosted model witho
       }),
     ),
   );
-  const speak = () =>
-    fetch(`${origin}/voice/reply`, {
-      method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-      body: JSON.stringify({ requestId: "voice-hosted-turn", language: "auto" }),
-    }).then(async (response) => ({ status: response.status, body: await response.text() }));
-  await expect.poll(speak).toEqual({ status: 200, body: "RIFF" });
+  const spokenReply = await fetch(`${origin}/voice/reply`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify({ requestId: "voice-hosted-turn", language: "auto" }),
+  });
+  expect(spokenReply.status).toBe(200);
+  expect(replyFrames(await spokenReply.text())).toMatchObject([
+    { type: "sentence", text: "Ho aggiunto il pane alla lista." },
+    { type: "done" },
+  ]);
   expect(spoken).toEqual([
     { input: "Ho aggiunto il pane alla lista.", language: "it", response_format: "wav" },
   ]);

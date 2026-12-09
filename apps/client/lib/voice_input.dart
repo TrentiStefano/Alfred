@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -16,6 +17,25 @@ enum VoiceLanguage {
   const VoiceLanguage(this.code, this.label);
   final String code;
   final String label;
+}
+
+/// One streamed sentence: its caption text and how long its audio plays.
+/// A stand-in such as "(code in the Thread)" has a zero duration and no audio.
+class VoiceSentence {
+  const VoiceSentence({
+    required this.index,
+    required this.text,
+    required this.duration,
+  });
+  final int index;
+  final String text;
+  final Duration duration;
+}
+
+class _Clip {
+  _Clip(this.sentence, this.audio);
+  final VoiceSentence sentence;
+  final Uint8List? audio;
 }
 
 enum _Stage { idle, opening, listening, finalizing, waiting, speaking }
@@ -73,7 +93,18 @@ class VoiceInput extends ChangeNotifier {
   String preview = '';
   String? error;
 
+  /// The sentence being spoken, or null. Its caption should appear when it
+  /// starts playing; `duration` paces the reveal.
+  VoiceSentence? currentSentence;
+
+  /// Index of the last sentence whose clip played to the end in this reply, or
+  /// -1. After an interrupt this marks where the Profile stopped listening.
+  int lastFinishedIndex = -1;
+
   _Stage _stage = _Stage.idle;
+  final ListQueue<_Clip> _clips = ListQueue<_Clip>();
+  bool _streamDone = false;
+  bool _draining = false;
   WebSocketChannel? _socket;
   StreamSubscription<Object?>? _subscription;
   Completer<void>? _replyAbort;
@@ -228,6 +259,9 @@ class VoiceInput extends ChangeNotifier {
     unawaited(_playReply(requestId, language.code, fallbackLanguage));
   }
 
+  /// One request per reply: the daemon streams newline-delimited JSON frames,
+  /// each a sentence with its caption text, WAV audio and duration, and the
+  /// client plays the clips back to back while later ones are still arriving.
   Future<void> _playReply(
     String requestId,
     String language,
@@ -236,47 +270,113 @@ class VoiceInput extends ChangeNotifier {
     final int run = _run;
     final Completer<void> abort = Completer<void>();
     _replyAbort = abort;
+    _clips.clear();
+    _streamDone = false;
+    currentSentence = null;
+    lastFinishedIndex = -1;
     try {
-      while (_run == run) {
-        final http.AbortableRequest request =
-            http.AbortableRequest(
-                'POST',
-                daemon.resolve('/voice/reply'),
-                abortTrigger: abort.future,
-              )
-              ..headers['authorization'] = 'Bearer $token'
-              ..headers['content-type'] = 'application/json'
-              ..body = jsonEncode(<String, String>{
-                'requestId': requestId,
-                'language': language,
-                'fallbackLanguage': fallbackLanguage,
-              });
-        final http.Response response = await http.Response.fromStream(
-          await httpClient.send(request),
-        );
-        if (_run != run) return;
-        if (response.statusCode == 202) {
-          await Future<void>.delayed(const Duration(milliseconds: 700));
-          continue;
-        }
-        if (response.statusCode == 200) {
-          _stage = _Stage.speaking;
-          notifyListeners();
-          await _audio.play(response.bodyBytes);
-        } else if (response.statusCode != 204) {
-          _fail(
-            'Alfred could not play the reply. Check the Thread for details.',
-          );
-          return;
-        }
-        if (_run == run) await _openRecording();
+      final http.AbortableRequest request =
+          http.AbortableRequest(
+              'POST',
+              daemon.resolve('/voice/reply'),
+              abortTrigger: abort.future,
+            )
+            ..headers['authorization'] = 'Bearer $token'
+            ..headers['content-type'] = 'application/json'
+            ..body = jsonEncode(<String, String>{
+              'requestId': requestId,
+              'language': language,
+              'fallbackLanguage': fallbackLanguage,
+            });
+      final http.StreamedResponse response = await httpClient.send(request);
+      if (_run != run) return;
+      if (response.statusCode == 204) {
+        await _openRecording();
         return;
       }
+      if (response.statusCode != 200) {
+        _fail('Alfred could not play the reply. Check the Thread for details.');
+        return;
+      }
+      await for (final String line
+          in response.stream
+              .transform(utf8.decoder)
+              .transform(const LineSplitter())) {
+        if (_run != run) return;
+        if (line.isEmpty) continue;
+        switch (jsonDecode(line)) {
+          case {
+            'type': 'sentence',
+            'index': final int index,
+            'text': final String text,
+            'durationMs': final int durationMs,
+            'audio': final String? audio,
+          }:
+            _clips.add(
+              _Clip(
+                VoiceSentence(
+                  index: index,
+                  text: text,
+                  duration: Duration(milliseconds: durationMs),
+                ),
+                audio == null ? null : base64Decode(audio),
+              ),
+            );
+            unawaited(_drainClips(run));
+          case {'type': 'done'}:
+            _streamDone = true;
+          case {'type': 'error'}:
+            if (_run == run) {
+              _fail(
+                'Alfred could not play the whole reply. '
+                'Check the Thread for the text.',
+              );
+            }
+            return;
+          default:
+            throw const FormatException('Unknown reply frame');
+        }
+      }
+      if (_run != run) return;
+      _streamDone = true;
+      await _drainClips(run);
     } on Object {
       if (_run == run) _fail('Alfred could not play the reply.');
     } finally {
       if (identical(_replyAbort, abort)) _replyAbort = null;
     }
+  }
+
+  /// Plays queued clips in order. Safe to call whenever a clip arrives.
+  Future<void> _drainClips(int run) async {
+    if (_draining) return;
+    _draining = true;
+    try {
+      while (_run == run && _clips.isNotEmpty) {
+        final _Clip clip = _clips.removeFirst();
+        currentSentence = clip.sentence;
+        _stage = _Stage.speaking;
+        notifyListeners();
+        final Uint8List? audio = clip.audio;
+        if (audio != null) await _audio.play(audio);
+        if (_run != run) return;
+        lastFinishedIndex = clip.sentence.index;
+      }
+      if (_run != run) return;
+      if (_streamDone) {
+        currentSentence = null;
+        await _openRecording();
+      } else {
+        _stage = _Stage.waiting;
+        notifyListeners();
+      }
+    } on Object {
+      if (_run == run) _fail('Alfred could not play the reply.');
+    } finally {
+      _draining = false;
+    }
+    // A clip may have arrived while the last one finished.
+    if (_run == run && _clips.isNotEmpty) await _drainClips(run);
   }
 
   void stop() {
@@ -289,6 +389,10 @@ class VoiceInput extends ChangeNotifier {
 
   void interrupt() {
     if (!speaking) return;
+    _replyAbort?.complete();
+    _replyAbort = null;
+    _clips.clear();
+    currentSentence = null;
     _audio.interrupt();
     unawaited(_openRecording());
   }
@@ -322,6 +426,8 @@ class VoiceInput extends ChangeNotifier {
     _audio.interrupt();
     _replyAbort?.complete();
     _replyAbort = null;
+    _clips.clear();
+    currentSentence = null;
   }
 
   @override
