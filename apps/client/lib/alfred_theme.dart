@@ -7,6 +7,7 @@ abstract final class AlfredRadii {
   static const double capsule = 999;
   static const double sheet = 24;
   static const double dialog = 24;
+  static const double bubble = 18;
   static const double card = 16;
   static const double panel = 16;
   static const double control = 12;

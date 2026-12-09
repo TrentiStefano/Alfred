@@ -22,6 +22,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:phosphor_icons/phosphor_icons.dart';
 import 'package:stream_channel/stream_channel.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
@@ -1595,7 +1596,7 @@ void main() {
     saveResult.complete(edits.last);
     await tester.pumpAndSettle();
     expect(find.widgetWithText(TextButton, 'Alfred Example'), findsOneWidget);
-    expect(find.byType(AgentAvatarImage), findsNWidgets(2));
+    expect(find.byType(AgentAvatarImage), findsNWidgets(3));
     final AgentAvatarImage rowAvatar = tester.widget<AgentAvatarImage>(
       find.descendant(
         of: find.widgetWithText(TextButton, 'Alfred Example'),
@@ -1819,9 +1820,22 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       await tester.pumpWidget(app);
       await connect();
-      expect(find.text('Kitchen Agent'), findsOneWidget);
       expect(
-        tester.widget<AgentAvatarImage>(find.byType(AgentAvatarImage)).avatar,
+        find.descendant(
+          of: find.byType(AppBar),
+          matching: find.text('Kitchen Agent'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<AgentAvatarImage>(
+              find.descendant(
+                of: find.byType(AppBar),
+                matching: find.byType(AgentAvatarImage),
+              ),
+            )
+            .avatar,
         AgentAvatar.pairRight,
       );
 
@@ -1834,9 +1848,22 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
       await connect();
-      expect(find.text('Pantry Agent'), findsOneWidget);
       expect(
-        tester.widget<AgentAvatarImage>(find.byType(AgentAvatarImage)).ink,
+        find.descendant(
+          of: find.byType(AppBar),
+          matching: find.text('Pantry Agent'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<AgentAvatarImage>(
+              find.descendant(
+                of: find.byType(AppBar),
+                matching: find.byType(AgentAvatarImage),
+              ),
+            )
+            .ink,
         AgentInk.green,
       );
     },
@@ -4470,6 +4497,690 @@ void main() {
         await tester.pump();
         final ClientMessage stopMsg = await channel.nextClientMessage();
         expect(stopMsg, isA<ClientStopMessage>());
+      },
+    );
+  });
+
+  group('Thread transcript refresh', () {
+    testWidgets(
+      'asymmetric Owner bubble and borderless Agent prose preserve semantics and active AgentAppearance',
+      (WidgetTester tester) async {
+        _setViewport(tester, const Size(1280, 800));
+        final List<_FakeWebSocketChannel> channels = <_FakeWebSocketChannel>[];
+        await tester.pumpWidget(
+          AlfredApp(
+            daemonBaseUri: Uri.parse('https://alfred.example.invalid'),
+            profileStorage: _MemorySessionStorage()..token = 'session-token',
+            httpClient: MockClient((http.Request request) async {
+              return switch (request.url.path) {
+                '/auth/session' => http.Response(
+                  jsonEncode(<String, Object?>{
+                    'username': 'owner',
+                    'owner': true,
+                    'passwordChangeRequired': false,
+                  }),
+                  200,
+                ),
+                '/auth/agents/main/appearance' => http.Response('null', 200),
+                '/auth/agents' => http.Response(
+                  jsonEncode(<String, Object?>{
+                    'agents': <Object?>[
+                      <String, Object?>{
+                        'id': 'main',
+                        'kind': 'main',
+                        'description': 'The Main Agent.',
+                        'threadId': kDefaultMainThreadId,
+                        'appearance': <String, Object?>{
+                          'name': 'Alfred',
+                          'avatarId': 'solo',
+                          'ink': 'black',
+                        },
+                      },
+                      <String, Object?>{
+                        'id': 'shopping',
+                        'kind': 'sub',
+                        'description': 'Keeps the Shopping Lists.',
+                        'threadId': 'direct:shopping',
+                        'appearance': <String, Object?>{
+                          'name': 'Shopping',
+                          'avatarId': 'pair-left',
+                          'ink': 'blue',
+                        },
+                      },
+                    ],
+                  }),
+                  200,
+                ),
+                '/auth/shopping-list/drafts' => http.Response(
+                  jsonEncode(<String, Object?>{'surfaces': <Object?>[]}),
+                  200,
+                ),
+                _ => http.Response('{}', 200),
+              };
+            }),
+            webSocketChannelFactory: (Uri _) {
+              final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+              channels.add(channel);
+              return channel;
+            },
+          ),
+        );
+        await tester.pump();
+        await channels.last.nextClientMessage();
+        channels.last.sendFromServer(
+          const DaemonSnapshotMessage(
+            protocolVersion: 1,
+            seq: 0,
+            thread: ThreadSnapshot(
+              id: kDefaultMainThreadId,
+              agentName: kDefaultMainAgentName,
+              agentId: 'main',
+              kind: ThreadKind.main,
+              status: ThreadStatus.idle,
+              messages: <ThreadMessage>[],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.widgetWithText(TextButton, 'Shopping'));
+        await tester.pump();
+        await channels.last.nextClientMessage();
+        const String ownerText = 'Buy tea';
+        const String agentText =
+            'Added green tea and chamomile tea to your Shared Shopping List '
+            'with a reminder for Saturday morning.';
+        channels.last.sendFromServer(
+          const DaemonSnapshotMessage(
+            protocolVersion: 1,
+            seq: 1,
+            thread: ThreadSnapshot(
+              id: 'direct:shopping',
+              agentName: 'Shopping',
+              agentId: 'shopping',
+              kind: ThreadKind.direct,
+              status: ThreadStatus.idle,
+              messages: <ThreadMessage>[
+                ThreadMessage(
+                  id: 'm1',
+                  role: ThreadMessageRole.owner,
+                  text: ownerText,
+                  status: ThreadMessageStatus.complete,
+                  createdAt: '2026-12-06T12:00:00.000Z',
+                ),
+                ThreadMessage(
+                  id: 'm2',
+                  role: ThreadMessageRole.agent,
+                  text: agentText,
+                  status: ThreadMessageStatus.complete,
+                  createdAt: '2026-12-06T12:00:01.000Z',
+                ),
+              ],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Owner bubble: no visible "Owner" text, 18px rounded primaryContainer,
+        // right-aligned, full semantics kept.
+        expect(find.text('Owner'), findsNothing);
+        expect(
+          find.bySemanticsLabel('Owner (complete): $ownerText'),
+          findsOneWidget,
+        );
+        final Finder ownerSemantic = find.bySemanticsLabel(
+          'Owner (complete): $ownerText',
+        );
+        final DecoratedBox ownerBox = tester.widget<DecoratedBox>(
+          find
+              .descendant(
+                of: ownerSemantic,
+                matching: find.byType(DecoratedBox),
+              )
+              .first,
+        );
+        final BoxDecoration ownerDecoration =
+            ownerBox.decoration as BoxDecoration;
+        expect(ownerDecoration.borderRadius, BorderRadius.circular(18));
+        final Finder transcriptList = find.ancestor(
+          of: ownerSemantic,
+          matching: find.byType(ListView),
+        );
+        final BuildContext threadContext = tester.element(transcriptList);
+        expect(
+          ownerDecoration.color,
+          Theme.of(threadContext).colorScheme.primaryContainer,
+        );
+        final Align ownerAlign = tester.widget<Align>(
+          find
+              .descendant(of: ownerSemantic, matching: find.byType(Align))
+              .first,
+        );
+        expect(ownerAlign.alignment, Alignment.centerRight);
+
+        // Agent reply: borderless full-width flush-left prose beneath 20px
+        // AgentAvatarImage + Agent name row, full semantics kept.
+        final Finder agentSemantic = find.bySemanticsLabel(
+          'Shopping (complete): $agentText',
+        );
+        expect(agentSemantic, findsOneWidget);
+        expect(
+          find.descendant(
+            of: agentSemantic,
+            matching: find.byType(DecoratedBox),
+          ),
+          // Only AgentAvatarImage's inner DecoratedBox, never a bubble wrapper.
+          findsOneWidget,
+        );
+        final AgentAvatarImage avatar = tester.widget<AgentAvatarImage>(
+          find.descendant(
+            of: agentSemantic,
+            matching: find.byType(AgentAvatarImage),
+          ),
+        );
+        expect(avatar.size, 20);
+        expect(avatar.avatar, AgentAvatar.pairLeft);
+        expect(avatar.ink, AgentInk.blue);
+        expect(
+          find.descendant(of: agentSemantic, matching: find.text('Shopping')),
+          findsOneWidget,
+        );
+        final Rect transcriptRect = tester.getRect(transcriptList);
+        final Rect agentBodyRect = tester.getRect(find.text(agentText));
+        expect(agentBodyRect.left, closeTo(transcriptRect.left + 16, 1));
+        expect(agentBodyRect.width, greaterThan(560));
+      },
+    );
+
+    testWidgets(
+      'queued Owner bubble renders as 18px right-aligned hairline bubble with waiting indicator',
+      (WidgetTester tester) async {
+        _setViewport(tester, const Size(390, 844));
+        await _pumpWaitingThread(
+          tester,
+          queued: const <QueuedMessage>[_queuedEnvelopes],
+        );
+
+        expect(find.text('Owner'), findsNothing);
+        final Finder queuedSemantic = find.bySemanticsLabel(
+          'Owner (queued): Also buy envelopes. Waiting for the Approval above',
+        );
+        expect(queuedSemantic, findsOneWidget);
+
+        final Align align = tester.widget<Align>(
+          find
+              .descendant(of: queuedSemantic, matching: find.byType(Align))
+              .first,
+        );
+        expect(align.alignment, Alignment.centerRight);
+
+        final DecoratedBox box = tester.widget<DecoratedBox>(
+          find
+              .descendant(
+                of: queuedSemantic,
+                matching: find.byType(DecoratedBox),
+              )
+              .first,
+        );
+        final BoxDecoration decoration = box.decoration as BoxDecoration;
+        final ColorScheme colors = Theme.of(tester.element(queuedSemantic))
+            .colorScheme;
+        expect(decoration.color, colors.surfaceContainerLow);
+        expect(decoration.borderRadius, BorderRadius.circular(18));
+        expect(
+          decoration.border,
+          Border.all(color: colors.outlineVariant, width: 1),
+        );
+        expect(
+          find.descendant(
+            of: queuedSemantic,
+            matching: find.byIcon(PhosphorIconsLight.clock),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: queuedSemantic,
+            matching: find.text('Waiting for the Approval above'),
+          ),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'empty Thread renders centered Agent greeting with avatar, name, and prompt text',
+      (WidgetTester tester) async {
+        _setViewport(tester, const Size(390, 844));
+        final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+        await tester.pumpWidget(
+          AlfredApp(
+            daemonBaseUri: Uri.parse('https://alfred.example.invalid'),
+            profileStorage: _MemorySessionStorage()..token = 'session-token',
+            httpClient: MockClient((http.Request request) async {
+              return switch (request.url.path) {
+                '/auth/session' => http.Response(
+                  jsonEncode(<String, Object?>{
+                    'username': 'owner',
+                    'owner': true,
+                    'passwordChangeRequired': false,
+                  }),
+                  200,
+                ),
+                '/auth/agents/main/appearance' => http.Response(
+                  jsonEncode(<String, Object?>{
+                    'name': 'Kitchen Agent',
+                    'avatarId': 'pair-right',
+                    'ink': 'plum',
+                  }),
+                  200,
+                ),
+                '/auth/agents' => http.Response(
+                  jsonEncode(<String, Object?>{'agents': <Object?>[]}),
+                  200,
+                ),
+                '/auth/shopping-list/drafts' => http.Response(
+                  jsonEncode(<String, Object?>{'surfaces': <Object?>[]}),
+                  200,
+                ),
+                _ => http.Response('{}', 200),
+              };
+            }),
+            webSocketChannelFactory: (Uri _) => channel,
+          ),
+        );
+        await tester.pump();
+        await channel.nextClientMessage();
+        channel.sendFromServer(
+          const DaemonSnapshotMessage(
+            protocolVersion: 1,
+            seq: 0,
+            thread: ThreadSnapshot(
+              id: kDefaultMainThreadId,
+              agentName: 'Alfred',
+              status: ThreadStatus.idle,
+              messages: <ThreadMessage>[],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        const String prompt =
+            'Send a message to start a Thread with Kitchen Agent.';
+        expect(find.text(prompt), findsOneWidget);
+        final Finder greeting = find
+            .ancestor(of: find.text(prompt), matching: find.byType(Column))
+            .first;
+        final AgentAvatarImage avatar = tester.widget<AgentAvatarImage>(
+          find.descendant(
+            of: greeting,
+            matching: find.byType(AgentAvatarImage),
+          ),
+        );
+        expect(avatar.avatar, AgentAvatar.pairRight);
+        expect(avatar.ink, AgentInk.plum);
+        expect(
+          find.descendant(of: greeting, matching: find.text('Kitchen Agent')),
+          findsOneWidget,
+        );
+        final Rect scaffoldRect = tester.getRect(find.byType(Scaffold));
+        final Rect promptRect = tester.getRect(find.text(prompt));
+        expect(promptRect.center.dx, closeTo(scaffoldRect.center.dx, 2));
+      },
+    );
+
+    testWidgets(
+      'ApprovalCard uses 16px outer corners, 10px arguments block, and capsule action buttons',
+      (WidgetTester tester) async {
+        _setViewport(tester, const Size(1280, 800));
+        final _FakeWebSocketChannel channel = await _pumpSignedInWaitingThread(
+          tester,
+          approvals: const <Approval>[_pendingNote],
+          rules: () => <Map<String, Object?>>[
+            _toolRules(
+              'alfred_save_note',
+              effectiveRisk: 'write',
+              standingAllowed: true,
+            ),
+          ],
+        );
+
+        final Finder cardFinder = find.byKey(
+          ValueKey<String>('approval-${_pendingNote.id}'),
+        );
+        final Card card = tester.widget<Card>(cardFinder);
+        final RoundedRectangleBorder cardShape =
+            card.shape! as RoundedRectangleBorder;
+        expect(cardShape.borderRadius, BorderRadius.circular(16));
+
+        final Finder argsFinder = find.ancestor(
+          of: find.byType(SelectableText),
+          matching: find.byType(Container),
+        );
+        final BoxDecoration argsDecoration =
+            tester.widget<Container>(argsFinder.first).decoration!
+                as BoxDecoration;
+        expect(argsDecoration.borderRadius, BorderRadius.circular(10));
+
+        for (final Finder button in <Finder>[
+          find.widgetWithText(OutlinedButton, 'Reject'),
+          find.widgetWithText(OutlinedButton, 'Approve and allow from now on'),
+          find.widgetWithText(FilledButton, 'Approve'),
+        ]) {
+          final ButtonStyleButton widget = tester.widget<ButtonStyleButton>(
+            button,
+          );
+          final OutlinedBorder? shape = widget.style?.shape?.resolve(
+            <WidgetState>{},
+          );
+          expect(
+            shape,
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
+          );
+        }
+
+        await tester.tap(find.widgetWithText(FilledButton, 'Approve'));
+        await tester.pump();
+        final ClientApprovalDecisionMessage answer =
+            await channel.nextClientMessage() as ClientApprovalDecisionMessage;
+        expect(answer.decision, ApprovalDecision.approve);
+      },
+    );
+
+    testWidgets(
+      'HandoffCard uses 16px surfaceContainerHighest card, 1px outlineVariant border, ink pill header, and 10px brief block',
+      (WidgetTester tester) async {
+        _setViewport(tester, const Size(1280, 800));
+        const String brief = 'Pick up green tea and oat milk.';
+        final List<_FakeWebSocketChannel> channels = <_FakeWebSocketChannel>[];
+        await tester.pumpWidget(
+          AlfredApp(
+            daemonBaseUri: Uri.parse('https://alfred.example.invalid'),
+            profileStorage: _MemorySessionStorage()..token = 'session-token',
+            httpClient: MockClient((http.Request request) async {
+              return switch (request.url.path) {
+                '/auth/session' => http.Response(
+                  jsonEncode(<String, Object?>{
+                    'username': 'owner',
+                    'owner': true,
+                    'passwordChangeRequired': false,
+                  }),
+                  200,
+                ),
+                '/auth/agents/main/appearance' => http.Response('null', 200),
+                '/auth/agents' => http.Response(
+                  jsonEncode(<String, Object?>{
+                    'agents': <Object?>[
+                      <String, Object?>{
+                        'id': 'main',
+                        'kind': 'main',
+                        'description': 'The Main Agent.',
+                        'threadId': kDefaultMainThreadId,
+                        'appearance': <String, Object?>{
+                          'name': 'Alfred',
+                          'avatarId': 'solo',
+                          'ink': 'black',
+                        },
+                      },
+                      <String, Object?>{
+                        'id': 'shopping',
+                        'kind': 'sub',
+                        'description': 'Keeps the Shopping Lists.',
+                        'threadId': 'direct:shopping',
+                        'appearance': <String, Object?>{
+                          'name': 'Shopping',
+                          'avatarId': 'pair-left',
+                          'ink': 'blue',
+                        },
+                      },
+                    ],
+                  }),
+                  200,
+                ),
+                '/auth/shopping-list/drafts' => http.Response(
+                  jsonEncode(<String, Object?>{'surfaces': <Object?>[]}),
+                  200,
+                ),
+                _ => http.Response('{}', 200),
+              };
+            }),
+            webSocketChannelFactory: (Uri _) {
+              final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+              channels.add(channel);
+              return channel;
+            },
+          ),
+        );
+        await tester.pump();
+        await channels.last.nextClientMessage();
+        channels.last.sendFromServer(
+          const DaemonSnapshotMessage(
+            protocolVersion: 1,
+            seq: 0,
+            thread: ThreadSnapshot(
+              id: kDefaultMainThreadId,
+              agentName: kDefaultMainAgentName,
+              agentId: 'main',
+              kind: ThreadKind.main,
+              status: ThreadStatus.idle,
+              messages: <ThreadMessage>[
+                ThreadMessage(
+                  id: 'h1',
+                  role: ThreadMessageRole.agent,
+                  text: '',
+                  status: ThreadMessageStatus.complete,
+                  handoff: HandoffSuggestion(agentId: 'shopping', brief: brief),
+                  createdAt: '2026-12-06T12:00:00.000Z',
+                ),
+              ],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final Finder cardFinder = find.byType(HandoffCard);
+        final ColorScheme colors = Theme.of(tester.element(cardFinder))
+            .colorScheme;
+        final Material cardMaterial = tester.widget<Material>(
+          find
+              .descendant(of: cardFinder, matching: find.byType(Material))
+              .first,
+        );
+        expect(cardMaterial.color, colors.surfaceContainerHighest);
+        final RoundedRectangleBorder cardShape =
+            cardMaterial.shape! as RoundedRectangleBorder;
+        expect(cardShape.borderRadius, BorderRadius.circular(16));
+        expect(cardShape.side, BorderSide(color: colors.outlineVariant));
+
+        final Finder pillBox = find.ancestor(
+          of: find.text('Continue with Shopping'),
+          matching: find.byType(DecoratedBox),
+        );
+        final BoxDecoration pillDecoration =
+            tester.widget<DecoratedBox>(pillBox.first).decoration
+                as BoxDecoration;
+        expect(pillDecoration.borderRadius, BorderRadius.circular(999));
+
+        final Finder briefBox = find.ancestor(
+          of: find.text(brief),
+          matching: find.byType(Container),
+        );
+        final BoxDecoration briefDecoration =
+            tester.widget<Container>(briefBox.first).decoration!
+                as BoxDecoration;
+        expect(briefDecoration.borderRadius, BorderRadius.circular(10));
+      },
+    );
+
+    testWidgets(
+      'Shopping List draft surface uses 16px card, 10px items field, and capsule buttons',
+      (WidgetTester tester) async {
+        _setViewport(tester, const Size(1280, 800));
+        final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+        final List<Map<String, Object?>> actions = <Map<String, Object?>>[];
+        final Map<String, Object?> reviewDraft = <String, Object?>{
+          'id': 'draft-review',
+          'listId': 'shared',
+          'items': <String>['Tea', 'Rice'],
+          'status': 'review',
+          'surface': <String, Object?>{
+            'version': '1.0',
+            'createSurface': <String, Object?>{
+              'surfaceId': 'draft-review-review',
+              'catalogId': 'https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json',
+              'components': <Map<String, Object?>>[
+                <String, Object?>{
+                  'id': 'root',
+                  'component': 'Column',
+                  'children': <String>[
+                    'title',
+                    'destination',
+                    'items',
+                    'submit',
+                    'cancel',
+                  ],
+                },
+                <String, Object?>{
+                  'id': 'title',
+                  'component': 'Text',
+                  'text': 'Review Shopping List batch',
+                },
+                <String, Object?>{
+                  'id': 'destination',
+                  'component': 'Text',
+                  'text': 'Shared Shopping List',
+                },
+                <String, Object?>{
+                  'id': 'items',
+                  'component': 'TextField',
+                  'value': <String, String>{'@path': '/itemsText'},
+                  'usageHint': 'multiline',
+                },
+                <String, Object?>{
+                  'id': 'submit',
+                  'component': 'Button',
+                  'child': 'submit-label',
+                  'action': <String, Object?>{
+                    'event': <String, Object?>{
+                      'name': 'submit',
+                      'context': <String, Object?>{
+                        'itemsText': <String, String>{'@path': '/itemsText'},
+                      },
+                    },
+                  },
+                },
+                <String, Object?>{
+                  'id': 'submit-label',
+                  'component': 'Text',
+                  'text': 'Submit batch',
+                },
+                <String, Object?>{
+                  'id': 'cancel',
+                  'component': 'Button',
+                  'child': 'cancel-label',
+                  'action': <String, Object?>{
+                    'event': <String, Object?>{
+                      'name': 'cancel',
+                      'context': <String, Object?>{},
+                    },
+                  },
+                },
+                <String, Object?>{
+                  'id': 'cancel-label',
+                  'component': 'Text',
+                  'text': 'Cancel',
+                },
+              ],
+              'dataModel': <String, Object?>{
+                'itemsText': 'Tea\nRice',
+                'listId': 'shared',
+              },
+            },
+          },
+        };
+        await tester.pumpWidget(
+          AlfredApp(
+            daemonBaseUri: Uri.parse('https://alfred.example.invalid'),
+            profileStorage: _MemorySessionStorage()..token = 'session-token',
+            httpClient: MockClient((http.Request request) async {
+              if (request.url.path == '/auth/session') {
+                return http.Response(
+                  '{"username":"owner","owner":true,"passwordChangeRequired":false}',
+                  200,
+                );
+              }
+              if (request.url.path == '/auth/shopping-list/drafts' &&
+                  request.method == 'GET') {
+                return http.Response(
+                  jsonEncode(<String, Object?>{
+                    'surfaces': <Object?>[reviewDraft],
+                  }),
+                  200,
+                );
+              }
+              if (request.url.path.startsWith('/auth/shopping-list/drafts/') &&
+                  request.method == 'POST') {
+                final Map<String, Object?> body =
+                    jsonDecode(request.body) as Map<String, Object?>;
+                actions.add(body['action']! as Map<String, Object?>);
+                return http.Response('{}', 200);
+              }
+              return http.Response('{}', 200);
+            }),
+            webSocketChannelFactory: (Uri _) => channel,
+          ),
+        );
+        await tester.pump();
+        channel.sendFromServer(
+          const DaemonSnapshotMessage(
+            protocolVersion: 1,
+            seq: 0,
+            thread: ThreadSnapshot(
+              id: kDefaultMainThreadId,
+              agentName: 'Alfred',
+              status: ThreadStatus.idle,
+              messages: <ThreadMessage>[],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final Finder surface = find.byKey(
+          const ValueKey<String>('a2ui-draft-review'),
+        );
+        final ColorScheme colors = Theme.of(tester.element(surface))
+            .colorScheme;
+        final Card card = tester.widget<Card>(
+          find.descendant(of: surface, matching: find.byType(Card)),
+        );
+        final RoundedRectangleBorder cardShape =
+            card.shape! as RoundedRectangleBorder;
+        expect(cardShape.borderRadius, BorderRadius.circular(16));
+        expect(cardShape.side, BorderSide(color: colors.outlineVariant));
+
+        final TextField itemsField = tester.widget<TextField>(
+          find.descendant(of: surface, matching: find.byType(TextField)),
+        );
+        final OutlineInputBorder fieldBorder =
+            itemsField.decoration!.enabledBorder! as OutlineInputBorder;
+        expect(fieldBorder.borderRadius, BorderRadius.circular(10));
+
+        for (final String label in <String>['Submit batch', 'Cancel']) {
+          final OutlinedButton button = tester.widget<OutlinedButton>(
+            find.descendant(
+              of: surface,
+              matching: find.widgetWithText(OutlinedButton, label),
+            ),
+          );
+          expect(
+            button.style?.shape?.resolve(<WidgetState>{}),
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
+          );
+        }
+
+        await tester.tap(find.widgetWithText(OutlinedButton, 'Submit batch'));
+        await tester.pumpAndSettle();
+        expect(actions.single['name'], 'submit');
       },
     );
   });
