@@ -7,6 +7,9 @@ import 'package:crypto/crypto.dart';
 import 'package:cryptography/cryptography.dart';
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
+
+import 'alfred_theme.dart';
+
 import 'package:path_provider/path_provider.dart';
 
 import 'desktop_updates_stub.dart'
@@ -572,7 +575,14 @@ class _DesktopUpdatesSettingsState extends State<DesktopUpdatesSettings> {
               if (_compareVersions(release.version, kDesktopReleaseVersion) >
                   0) ...<Widget>[
                 const SizedBox(height: 8),
-                Text(release.notes),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: AlfredDecorations.innerBlock(
+                    Theme.of(context).colorScheme,
+                  ),
+                  child: Text(release.notes),
+                ),
                 const SizedBox(height: 8),
                 FilledButton(
                   onPressed: updates.loading ? null : updates.install,

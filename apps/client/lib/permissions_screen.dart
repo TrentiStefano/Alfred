@@ -287,16 +287,19 @@ class RegrantNotice extends StatelessWidget {
   final VoidCallback? onOpenPermissions;
 
   @override
-  Widget build(BuildContext context) => MaterialBanner(
+  Widget build(BuildContext context) => ClipRRect(
     key: const ValueKey<String>('regrant-notice'),
-    content: const Text(
-      'Your Standing Approval for one Shopping List was removed. Shopping List batches now follow the Permissions page, where you can grant Standing Approval for adding to a Shopping List again.',
+    borderRadius: BorderRadius.circular(AlfredRadii.card),
+    child: MaterialBanner(
+      content: const Text(
+        'Your Standing Approval for one Shopping List was removed. Shopping List batches now follow the Permissions page, where you can grant Standing Approval for adding to a Shopping List again.',
+      ),
+      actions: <Widget>[
+        if (onOpenPermissions case final VoidCallback open)
+          TextButton(onPressed: open, child: const Text('Open Permissions')),
+        TextButton(onPressed: onDismiss, child: const Text('Dismiss')),
+      ],
     ),
-    actions: <Widget>[
-      if (onOpenPermissions case final VoidCallback open)
-        TextButton(onPressed: open, child: const Text('Open Permissions')),
-      TextButton(onPressed: onDismiss, child: const Text('Dismiss')),
-    ],
   );
 }
 
