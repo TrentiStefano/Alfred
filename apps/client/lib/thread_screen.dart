@@ -1259,10 +1259,26 @@ class _ThreadScreenState extends State<ThreadScreen>
     final int end = draft.selection.isValid
         ? draft.selection.end
         : draft.text.length;
+    final String before = draft.text.substring(0, start);
+    final String after = draft.text.substring(end);
+    final String lead = _needsSpaceBetween(before, transcript) ? ' ' : '';
+    final String trail = _needsSpaceBetween(transcript, after) ? ' ' : '';
+    final String inserted = '$lead$transcript';
     _composerController.value = TextEditingValue(
-      text: draft.text.replaceRange(start, end, transcript),
-      selection: TextSelection.collapsed(offset: start + transcript.length),
+      text: '$before$inserted$trail$after',
+      selection: TextSelection.collapsed(offset: start + inserted.length),
     );
+  }
+
+  /// Whether dictated text joined as `left` then `right` needs one space.
+  static bool _needsSpaceBetween(String left, String right) {
+    if (left.isEmpty || right.isEmpty) return false;
+    final RegExp whitespace = RegExp(r'\s');
+    if (whitespace.hasMatch(left[left.length - 1]) ||
+        whitespace.hasMatch(right[0])) {
+      return false;
+    }
+    return !RegExp(r'[.,;:!?%)\]}…]').hasMatch(right[0]);
   }
 
   Widget _buildPrimaryComposerAction({
@@ -1313,11 +1329,6 @@ class _ThreadScreenState extends State<ThreadScreen>
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            if (voice?.statusText case final String status)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Text(voice!.preview.isEmpty ? status : voice.preview),
-              ),
             if (voice?.error case final String error)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
@@ -1351,6 +1362,17 @@ class _ThreadScreenState extends State<ThreadScreen>
                         ),
                       ),
                     ),
+                    if (voice?.statusText case final String status)
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                          child: Text(
+                            voice!.preview.isEmpty ? status : voice.preview,
+                            style: TextStyle(color: colors.onSurfaceVariant),
+                          ),
+                        ),
+                      ),
                     const SizedBox(height: 4),
                     Row(
                       children: <Widget>[
