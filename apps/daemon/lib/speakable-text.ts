@@ -67,7 +67,7 @@ function endsSentence(token: string, nextToken: string | undefined): boolean {
   if (!TERMINATOR.test(token)) return false;
   const bare = token.replace(/["'”’)\]»]+$/u, "");
   if (!/[.]$/.test(bare) || /[!?…]$/u.test(bare)) return true;
-  const word = bare.slice(0, -1).replace(/^["'“‘(\[«]+/u, "");
+  const word = bare.slice(0, -1).replace(/^["'“‘([«]+/u, "");
   if (ABBREVIATIONS.has(word.toLowerCase())) return false;
   // Initials such as "J." and dotted forms such as "U.S." or "e.g."
   if (/^(\p{L}\.)*\p{L}$/u.test(word) && word.length <= 3 && /\p{Lu}|\./u.test(word)) return false;

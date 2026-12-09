@@ -7,11 +7,11 @@ import { afterEach, expect, it } from "vitest";
 import type { ThreadMessage, ThreadSnapshot } from "@alfred/protocol";
 import {
   openProfileRuntimes,
+  speakableSentences,
   startDaemonServer,
   type AgentRuntime,
   type DaemonServer,
 } from "../index.ts";
-import { speakableSentences } from "../lib/speakable-text.ts";
 
 let daemon: DaemonServer | undefined;
 let dataDir: string | undefined;
@@ -22,7 +22,11 @@ afterEach(async () => {
   daemon = undefined;
   await new Promise<void>((resolve) => {
     if (synthesizer === undefined) resolve();
-    else synthesizer.close(() => resolve());
+    else {
+      synthesizer.close(() => {
+        resolve();
+      });
+    }
   });
   synthesizer = undefined;
   if (dataDir !== undefined) rmSync(dataDir, { recursive: true, force: true });
@@ -109,7 +113,9 @@ async function start(
   let overlapped = false;
   synthesizer = createServer((req, res) => {
     const chunks: Buffer[] = [];
-    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("data", (chunk: Buffer) => {
+      chunks.push(chunk);
+    });
     req.once("end", () => {
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
         input: string;
@@ -118,7 +124,7 @@ async function start(
       spoken.push({ input: body.input, language: body.language });
       open++;
       overlapped ||= open > 1;
-      const audio = options.synthesize?.(body.input, body.language) ?? wav(1000);
+      const audio: Buffer = options.synthesize?.(body.input, body.language) ?? wav(1000);
       open--;
       res.writeHead(200, { "content-type": "audio/wav" });
       res.end(audio);
@@ -169,7 +175,7 @@ async function* frames(response: Response): AsyncGenerator<Frame> {
   for (;;) {
     const next = await reader.read();
     if (next.done) return;
-    pending += decoder.decode(next.value, { stream: true });
+    pending += decoder.decode(next.value as Uint8Array, { stream: true });
     for (let end = pending.indexOf("\n"); end >= 0; end = pending.indexOf("\n")) {
       yield JSON.parse(pending.slice(0, end)) as Frame;
       pending = pending.slice(end + 1);

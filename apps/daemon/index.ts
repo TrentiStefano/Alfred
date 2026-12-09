@@ -81,3 +81,4 @@ export { createHostReleaseChecker } from "./lib/host-release-checker.ts";
 export { createWorkAdmission, type WorkAdmission } from "./lib/work-admission.ts";
 export { watchHostDrainControl } from "./lib/host-drain-control.ts";
 export { toolActivityLabel } from "./lib/activity.ts";
+export { speakableSentences, type Speakable } from "./lib/speakable-text.ts";

@@ -132,21 +132,18 @@ export function createVoiceReply(synthesisUrl: string, profiles: ProfileAccess) 
     aborted.signal.addEventListener("abort", poke);
     const turnTimer = setTimeout(stop, TURN_WAIT_MS);
     let unsubscribe: (() => void) | undefined;
-    let started = false;
     let sent = 0;
     const held: Speakable[] = [];
 
+    const isAborted = () => aborted.signal.aborted;
     const stillSignedIn = () => profiles.store.authenticate(token)?.id === account.id;
     const fail = (code: number, message: string) => {
       if (res.destroyed || res.writableEnded) return;
-      if (!started) status(code);
+      if (!res.headersSent) status(code);
       else res.end(`${JSON.stringify({ type: "error", message })}\n`);
     };
     const write = (frame: unknown) => {
-      if (!started) {
-        res.writeHead(200, { "content-type": "application/x-ndjson" });
-        started = true;
-      }
+      if (!res.headersSent) res.writeHead(200, { "content-type": "application/x-ndjson" });
       res.write(`${JSON.stringify(frame)}\n`);
     };
 
@@ -193,7 +190,7 @@ export function createVoiceReply(synthesisUrl: string, profiles: ProfileAccess) 
     const emit = async (item: Speakable, voice: Language) => {
       if (!stillSignedIn()) {
         stop();
-        if (!started) status(401);
+        if (!res.headersSent) status(401);
         else res.end();
         return;
       }
@@ -225,7 +222,9 @@ export function createVoiceReply(synthesisUrl: string, profiles: ProfileAccess) 
       const first = await (await profiles.runtimeFor(account.id)).getSnapshot();
       const runtime = await profiles.runtimeFor(account.id);
       const subscription = await runtime.subscribeThread(first.id, poke);
-      unsubscribe = subscription.unsubscribe;
+      unsubscribe = () => {
+        subscription.unsubscribe();
+      };
       let turnSeen = false;
       while (!aborted.signal.aborted) {
         if (!dirty) {
@@ -262,20 +261,21 @@ export function createVoiceReply(synthesisUrl: string, profiles: ProfileAccess) 
             (item) => item.spoken && letters(item.text) >= LANGUAGE_CONFIRMATION_LETTERS,
           );
           if (confirming !== undefined) {
-            language = detect(confirming.text, { only: ["it", "en"] }) || fallbackLanguage;
+            const found = detect(confirming.text, { only: ["it", "en"] });
+            language = found === "it" || found === "en" ? found : fallbackLanguage;
           } else if (reply.done) {
             language = fallbackLanguage;
           }
         }
         if (language !== undefined) {
-          while (held.length > 0 && !aborted.signal.aborted) {
+          while (held.length > 0 && !isAborted()) {
             const item = held[0];
             if (item === undefined) break;
             await emit(item, language);
             held.shift();
           }
         }
-        if (aborted.signal.aborted) return;
+        if (isAborted()) return;
         if (reply.done && held.length === 0) {
           if (sent === 0) status(204);
           else {
@@ -293,8 +293,8 @@ export function createVoiceReply(synthesisUrl: string, profiles: ProfileAccess) 
       unsubscribe?.();
       res.off("close", stop);
       synthesizing.delete(account.id);
-      if (aborted.signal.aborted && !res.writableEnded && !res.destroyed) {
-        if (!started) res.writeHead(408);
+      if (isAborted() && !res.writableEnded && !res.destroyed) {
+        if (!res.headersSent) res.writeHead(408);
         res.end();
       }
     }
