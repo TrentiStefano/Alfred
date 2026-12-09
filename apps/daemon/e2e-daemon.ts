@@ -1,4 +1,5 @@
-import { dirname, resolve } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import {
@@ -13,6 +14,7 @@ import { DEFAULT_MAIN_AGENT_NAME, DEFAULT_MAIN_THREAD_ID } from "@alfred/protoco
 import {
   createPiDurableAgentRuntime,
   installSignalShutdown,
+  openProfileRuntimes,
   openProfiles,
   startDaemonServer,
   type AgentRuntime,
@@ -103,9 +105,14 @@ function parseControlCommand(line: string): ControlCommand | undefined {
   return undefined;
 }
 
+/**
+ * With a data directory, the fixture serves the Owner's Main Agent and a Notes Subagent the way the
+ * daemon does, one Harness each; otherwise only a Main Agent on `ALFRED_E2E_SQLITE_PATH`.
+ */
+const dataDir = process.env.ALFRED_E2E_DATA_DIR;
 const sqlitePath = process.env.ALFRED_E2E_SQLITE_PATH;
-if (sqlitePath === undefined || sqlitePath.trim().length === 0) {
-  throw new Error("ALFRED_E2E_SQLITE_PATH is required.");
+if (dataDir === undefined && (sqlitePath === undefined || sqlitePath.trim().length === 0)) {
+  throw new Error("ALFRED_E2E_SQLITE_PATH or ALFRED_E2E_DATA_DIR is required.");
 }
 
 const host = process.env.ALFRED_DAEMON_HOST ?? "127.0.0.1";
@@ -124,6 +131,12 @@ let activeStream: ControlledStream | undefined;
 
 /** An auto-mode prompt containing this makes the model call the fake `write` Tool. */
 const SAVE_NOTE_MARKER = "[save-note]";
+/** An auto-mode prompt containing this makes the Main Agent ask the Notes Subagent to save a note. */
+const DELEGATE_MARKER = "[delegate]";
+/** In the Notes Subagent's instructions, so the model knows which Agent it answers for. */
+const SUBAGENT_MARKER = "[e2e-notes-subagent]";
+/** The Subagent never finishes answering after its Tool call, so the daemon can be killed then. */
+const hangSubagent = process.env.ALFRED_E2E_HANG_SUBAGENT === "true";
 
 function streamText(stream: AssistantMessageEventStream, text: string): void {
   stream.push({ type: "start", partial: makeAssistantMessage("", "pending") });
@@ -143,13 +156,13 @@ function streamText(stream: AssistantMessageEventStream, text: string): void {
   stream.push({ type: "done", reason: "stop", message: finalMsg });
 }
 
-function streamSaveNoteCall(stream: AssistantMessageEventStream, call: number): void {
-  const toolCall = {
-    type: "toolCall" as const,
-    id: `e2e-save-note-${String(call)}`,
-    name: "alfred_save_note",
-    arguments: { text: "Buy stamps" },
-  };
+function streamToolCall(
+  stream: AssistantMessageEventStream,
+  id: string,
+  name: string,
+  args: Record<string, string>,
+): void {
+  const toolCall = { type: "toolCall" as const, id, name, arguments: args };
   const pending = makeAssistantMessage("", "pending");
   const done: AssistantMessage = { ...makeAssistantMessage("", "toolUse"), content: [toolCall] };
   stream.push({ type: "start", partial: pending });
@@ -167,10 +180,26 @@ function startStream(_model: unknown, context: AiContext): AssistantMessageEvent
   if (mode === "auto") {
     emitEvent({ event: "stream_started", callCount: currentCall, prompt });
     const lastMessage = context.messages.at(-1);
+    const subagent = JSON.stringify(context).includes(SUBAGENT_MARKER);
+    if (lastMessage?.role !== "toolResult" && !subagent && prompt.includes(DELEGATE_MARKER)) {
+      queueMicrotask(() => {
+        streamToolCall(stream, `e2e-delegate-${String(currentCall)}`, "delegate", {
+          agent: "notes",
+          question: `Save a note ${SAVE_NOTE_MARKER}`,
+        });
+      });
+      return stream;
+    }
     if (lastMessage?.role !== "toolResult" && prompt.includes(SAVE_NOTE_MARKER)) {
       queueMicrotask(() => {
-        streamSaveNoteCall(stream, currentCall);
+        streamToolCall(stream, `e2e-save-note-${String(currentCall)}`, "alfred_save_note", {
+          text: "Buy stamps",
+        });
       });
+      return stream;
+    }
+    if (lastMessage?.role === "toolResult" && subagent && hangSubagent) {
+      emitEvent({ event: "subagent_answering", callCount: currentCall });
       return stream;
     }
     if (lastMessage?.role === "toolResult") {
@@ -282,88 +311,160 @@ const provider = createProvider({
 const models = createModels();
 models.setProvider(provider);
 
-const exampleAgentPath = resolve(
-  dirname(fileURLToPath(import.meta.url)),
-  "agents",
-  "main.example.md",
-);
-
-const store =
-  process.env.ALFRED_E2E_SIGN_IN === "true" ? openProfiles(`${sqlitePath}.profiles`) : undefined;
-
-const innerRuntime = await createPiDurableAgentRuntime({
-  sqlitePath,
-  agentDefinitionPath: exampleAgentPath,
-  ...(store === undefined
-    ? {}
-    : { approvals: { store: store.approvals, notes: store.demoNotes, profileId: "owner" } }),
-  models,
-  model: { provider: PROVIDER_ID, modelId: MODEL_ID },
-  retry: {
-    enabled: retryEnabled,
-    maxRetries: 3,
-    baseDelayMs: retryBaseDelayMs,
-    maxAgentDelayMs: retryBaseDelayMs,
-  },
-  progress: {
-    partialIntervalMs,
-    persistWithinMs,
-  },
-});
-
-const agentRuntime: AgentRuntime = {
-  getSnapshot: (threadId) => innerRuntime.getSnapshot(threadId),
-  subscribeThread: async (threadId, listener) => {
-    const subscription = await innerRuntime.subscribeThread(threadId, listener);
-    emitEvent({ event: "client_subscribed", threadId, seq: subscription.seq });
-    return subscription;
-  },
-  submit: (input) => innerRuntime.submit(input),
-  ...(innerRuntime.wakeApproval !== undefined
-    ? {
-        wakeApproval: (taskId, approvalId) =>
-          innerRuntime.wakeApproval?.(taskId, approvalId) ?? Promise.resolve(),
-      }
-    : {}),
-  ...(innerRuntime.close !== undefined
-    ? { close: () => innerRuntime.close?.() ?? Promise.resolve() }
-    : {}),
+const retry = {
+  enabled: retryEnabled,
+  maxRetries: 3,
+  baseDelayMs: retryBaseDelayMs,
+  maxAgentDelayMs: retryBaseDelayMs,
 };
+const progress = { partialIntervalMs, persistWithinMs };
 
-if (store !== undefined) await store.bootstrap("fixture-owner", "synthetic-password");
-const server = await startDaemonServer({
-  host,
-  port,
-  agentRuntime,
-  ...(webRoot === undefined ? {} : { webRoot }),
-  ...(store === undefined
-    ? {}
-    : {
-        profiles: {
-          store,
-          runtimeFor: (profileId, agentId = "main") =>
-            profileId === "owner" && agentId === "main"
-              ? Promise.resolve(agentRuntime)
-              : Promise.reject(
-                  new Error("The streaming fixture supports the Owner's Main Agent only."),
-                ),
-          agentsOf: () => [
-            {
-              id: "main",
-              kind: "main",
-              name: DEFAULT_MAIN_AGENT_NAME,
-              description: "The fixture's Main Agent.",
-              threadId: DEFAULT_MAIN_THREAD_ID,
-              tools: [],
+/** The Owner's Main Agent alone, from the example definition, on one SQLite file. */
+async function serveMainAgent(sqlitePath: string) {
+  const exampleAgentPath = resolve(
+    dirname(fileURLToPath(import.meta.url)),
+    "agents",
+    "main.example.md",
+  );
+
+  const store =
+    process.env.ALFRED_E2E_SIGN_IN === "true" ? openProfiles(`${sqlitePath}.profiles`) : undefined;
+
+  const innerRuntime = await createPiDurableAgentRuntime({
+    sqlitePath,
+    agentDefinitionPath: exampleAgentPath,
+    ...(store === undefined
+      ? {}
+      : { approvals: { store: store.approvals, notes: store.demoNotes, profileId: "owner" } }),
+    models,
+    model: { provider: PROVIDER_ID, modelId: MODEL_ID },
+    retry,
+    progress,
+  });
+
+  const agentRuntime: AgentRuntime = {
+    getSnapshot: (threadId) => innerRuntime.getSnapshot(threadId),
+    subscribeThread: async (threadId, listener) => {
+      const subscription = await innerRuntime.subscribeThread(threadId, listener);
+      emitEvent({ event: "client_subscribed", threadId, seq: subscription.seq });
+      return subscription;
+    },
+    submit: (input) => innerRuntime.submit(input),
+    ...(innerRuntime.wakeApproval !== undefined
+      ? {
+          wakeApproval: (taskId, approvalId) =>
+            innerRuntime.wakeApproval?.(taskId, approvalId) ?? Promise.resolve(),
+        }
+      : {}),
+    ...(innerRuntime.close !== undefined
+      ? { close: () => innerRuntime.close?.() ?? Promise.resolve() }
+      : {}),
+  };
+
+  if (store !== undefined) await store.bootstrap("fixture-owner", "synthetic-password");
+  return startDaemonServer({
+    host,
+    port,
+    agentRuntime,
+    ...(webRoot === undefined ? {} : { webRoot }),
+    ...(store === undefined
+      ? {}
+      : {
+          profiles: {
+            store,
+            runtimeFor: (profileId, agentId = "main") =>
+              profileId === "owner" && agentId === "main"
+                ? Promise.resolve(agentRuntime)
+                : Promise.reject(
+                    new Error("The streaming fixture supports the Owner's Main Agent only."),
+                  ),
+            agentsOf: () => [
+              {
+                id: "main",
+                kind: "main",
+                name: DEFAULT_MAIN_AGENT_NAME,
+                description: "The fixture's Main Agent.",
+                threadId: DEFAULT_MAIN_THREAD_ID,
+                tools: [],
+              },
+            ],
+            close: () => {
+              store.close();
+              return Promise.resolve();
             },
-          ],
-          close: () => {
-            store.close();
-            return Promise.resolve();
           },
+        }),
+  });
+}
+
+/**
+ * The Owner's Main Agent and its Notes Subagent, opened as the daemon opens them: from definition
+ * files in the data directory, each in its own Harness, resuming interrupted work at once. The
+ * command `{"cmd":"notes"}` reports the Owner's saved notes, so a test can count the writes.
+ */
+async function serveAgents(dir: string) {
+  const model = `${PROVIDER_ID}/${MODEL_ID}`;
+  mkdirSync(join(dir, "agents"), { recursive: true });
+  writeFileSync(
+    join(dir, "agents", "notes.md"),
+    `---
+name: Notes
+description: Keeps the Profile's notes.
+model: ${model}
+modules: [demo-notes]
+---
+
+You keep the Profile's notes. ${SUBAGENT_MARKER}
+`,
+  );
+  const mainAgentPath = join(dir, "e2e-main-agent.md");
+  writeFileSync(
+    mainAgentPath,
+    `---
+name: Alfred
+description: The fixture's Main Agent.
+model: ${model}
+modules: []
+connectors: []
+---
+
+You are the fixture's Main Agent.
+`,
+  );
+  const profiles = openProfileRuntimes(
+    dir,
+    (agentSqlitePath, _owner, profileId, store, agent) =>
+      createPiDurableAgentRuntime({
+        sqlitePath: agentSqlitePath,
+        agent,
+        models,
+        retry,
+        progress,
+        approvals: {
+          store: store.approvals,
+          ...(agent.kind === "sub" ? { notes: store.demoNotes } : {}),
+          profileId,
         },
       }),
-});
+    { mainAgentPath: () => mainAgentPath },
+  );
+  await profiles.store.bootstrap("fixture-owner", "synthetic-password");
+  for (const agent of profiles.agentsOf("owner")) await profiles.runtimeFor("owner", agent.id);
+  createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", (line) => {
+    if (line.trim() === JSON.stringify({ cmd: "notes" })) {
+      emitEvent({ event: "notes", notes: profiles.store.demoNotes.list("owner") });
+    }
+  });
+  return startDaemonServer({
+    host,
+    port,
+    profiles,
+    ...(webRoot === undefined ? {} : { webRoot }),
+  });
+}
+
+const server =
+  dataDir === undefined ? await serveMainAgent(sqlitePath ?? "") : await serveAgents(dataDir);
 emitEvent({ event: "listening", host, port: server.port });
 
 installSignalShutdown({
