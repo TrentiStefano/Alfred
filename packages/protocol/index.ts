@@ -97,6 +97,7 @@ export {
   DeltaActivityEventSchema,
   DeltaEventSchema,
   DeltaHandoffEventSchema,
+  DeltaInterruptedEventSchema,
   DeltaMessageSchema,
   DeltaQueuedEventSchema,
   DeltaTextDeltaEventSchema,
@@ -136,6 +137,7 @@ export {
   type DeltaActivityEvent,
   type DeltaEvent,
   type DeltaHandoffEvent,
+  type DeltaInterruptedEvent,
   type DeltaMessage,
   type DeltaQueuedEvent,
   type DeltaTextDeltaEvent,
@@ -159,3 +161,9 @@ export {
   type ThreadSnapshot,
   type ThreadStatus,
 } from "./lib/ws.ts";
+export {
+  InterruptionSchema,
+  VoiceInterruptRequestSchema,
+  type Interruption,
+  type VoiceInterruptRequest,
+} from "./lib/voice.ts";

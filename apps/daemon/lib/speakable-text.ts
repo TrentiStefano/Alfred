@@ -170,3 +170,65 @@ export function speakableSentences(markdown: string, final: boolean): Speakable[
   flushParagraph(true, true);
   return out;
 }
+
+const TRAILING_MARKUP = /^(?:\]\([^)]*\)|\*\*|__|~~|[*_`])+/;
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Where each of `sentences` ends in the Markdown they came from: for sentence `i`, the offset just
+ * after it in `markdown` with line breaks normalised as `speakableSentences` reads them. `sentences`
+ * must be what `speakableSentences` returned for `markdown` or for a prefix of it. A sentence whose
+ * words cannot be found ends where the one before it did.
+ */
+export function sentenceEnds(markdown: string, sentences: readonly Speakable[]): number[] {
+  const text = markdown.replace(/\r\n?/g, "\n");
+  const ends: number[] = [];
+  let cursor = 0;
+  for (const sentence of sentences) {
+    if (!sentence.spoken) {
+      let end: number | undefined;
+      if (sentence.text === CODE_STAND_IN) {
+        const open = /^[ \t]*(```|~~~)[^\n]*$/m.exec(text.slice(cursor));
+        if (open !== null) {
+          const after = cursor + open.index + open[0].length;
+          const close = /^[ \t]*(```|~~~)[^\n]*$/m.exec(text.slice(after));
+          end = close === null ? text.length : after + close.index + close[0].length;
+        }
+      } else if (sentence.text === TABLE_STAND_IN) {
+        const open = /^[ \t]*\|[^\n]*$/m.exec(text.slice(cursor));
+        if (open !== null) {
+          end = cursor + open.index + open[0].length;
+          for (;;) {
+            const next = /^\n[ \t]*\|[^\n]*/.exec(text.slice(end));
+            if (next === null) break;
+            end += next[0].length;
+          }
+        }
+      } else {
+        const url = /(?:https?:\/\/|www\.)[^\s)>\]"']*/i.exec(text.slice(cursor));
+        if (url !== null) end = cursor + url.index + url[0].length;
+      }
+      cursor = end ?? cursor;
+      ends.push(cursor);
+      continue;
+    }
+    let end = cursor;
+    for (const token of sentence.text.split(/\s+/).filter((part) => part.length > 0)) {
+      const found = new RegExp(
+        String.raw`(?<![\p{L}\p{N}])${escapeRegExp(token)}(?![\p{L}\p{N}])`,
+        "u",
+      ).exec(text.slice(end));
+      if (found === null) continue;
+      end += found.index + found[0].length;
+    }
+    if (end > cursor) {
+      end += TRAILING_MARKUP.exec(text.slice(end))?.[0].length ?? 0;
+      cursor = end;
+    }
+    ends.push(cursor);
+  }
+  return ends;
+}

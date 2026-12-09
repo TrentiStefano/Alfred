@@ -3596,6 +3596,119 @@ void main() {
       expect(channels.last.submissions, isEmpty);
     });
 
+    group('Interrupted marker', () {
+      const ThreadSnapshot spoken = ThreadSnapshot(
+        id: kDefaultMainThreadId,
+        agentName: kDefaultMainAgentName,
+        agentId: 'main',
+        kind: ThreadKind.main,
+        status: ThreadStatus.idle,
+        messages: <ThreadMessage>[
+          ThreadMessage(
+            id: 'entry-1',
+            role: ThreadMessageRole.owner,
+            text: 'What is on the list?',
+            status: ThreadMessageStatus.complete,
+            requestId: 'req-1',
+            createdAt: '2026-12-06T12:00:00.000Z',
+          ),
+          ThreadMessage(
+            id: 'entry-2',
+            role: ThreadMessageRole.agent,
+            text: 'The bread is on the list. The milk is too.',
+            status: ThreadMessageStatus.complete,
+            createdAt: '2026-12-06T12:00:01.000Z',
+          ),
+        ],
+      );
+
+      testWidgets('appears after the last heard sentence from a delta', (
+        WidgetTester tester,
+      ) async {
+        final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
+          tester,
+        );
+        channels.last.sendFromServer(
+          const DaemonSnapshotMessage(
+            protocolVersion: 1,
+            seq: 3,
+            thread: spoken,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('interrupted-marker')),
+          findsNothing,
+        );
+
+        channels.last.sendFromServer(
+          const DaemonDeltaMessage(
+            protocolVersion: 1,
+            threadId: kDefaultMainThreadId,
+            seq: 4,
+            event: DeltaInterruptedEvent(
+              interruption: Interruption(
+                requestId: 'req-1',
+                afterSentence: 0,
+                offset: 25,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final Finder marker = find.byKey(
+          const ValueKey<String>('interrupted-marker'),
+        );
+        expect(marker, findsOneWidget);
+        expect(find.text('Interrupted'), findsOneWidget);
+        // The full reply stays, split around the marker.
+        expect(find.text('The bread is on the list.'), findsOneWidget);
+        expect(find.text('The milk is too.'), findsOneWidget);
+        expect(
+          tester.getTopLeft(marker).dy,
+          greaterThan(
+            tester.getTopLeft(find.text('The bread is on the list.')).dy,
+          ),
+        );
+        expect(
+          tester.getTopLeft(marker).dy,
+          lessThan(tester.getTopLeft(find.text('The milk is too.')).dy),
+        );
+      });
+
+      testWidgets('is part of a reloaded snapshot, on a phone', (
+        WidgetTester tester,
+      ) async {
+        _setViewport(tester, const Size(390, 844));
+        final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
+          tester,
+        );
+        channels.last.sendFromServer(
+          DaemonSnapshotMessage(
+            protocolVersion: 1,
+            seq: 5,
+            thread: ThreadSnapshot(
+              id: spoken.id,
+              agentName: spoken.agentName,
+              agentId: 'main',
+              kind: ThreadKind.main,
+              status: ThreadStatus.idle,
+              messages: spoken.messages,
+              interruptions: const <Interruption>[
+                Interruption(requestId: 'req-1', afterSentence: -1, offset: 0),
+              ],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Interrupted'), findsOneWidget);
+        expect(
+          find.text('The bread is on the list. The milk is too.'),
+          findsOneWidget,
+        );
+      });
+    });
+
     /// The daemon's answer to opening the Shopping Subagent's delegated Thread.
     Future<void> openDelegatedThread(
       WidgetTester tester,

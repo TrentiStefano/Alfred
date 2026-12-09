@@ -82,11 +82,18 @@ class VoiceModeScreen extends StatelessWidget {
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: <Widget>[
-                            VoiceShape(
-                              phase: phase,
-                              color: ink,
-                              inputLevel: voice.level,
-                              outputLevel: outputLevel,
+                            // Tapping the shape while Alfred speaks interrupts him;
+                            // in any other phase `interrupt` does nothing.
+                            GestureDetector(
+                              key: const ValueKey<String>('voice-shape-tap'),
+                              behavior: HitTestBehavior.opaque,
+                              onTap: voice.interrupt,
+                              child: VoiceShape(
+                                phase: phase,
+                                color: ink,
+                                inputLevel: voice.level,
+                                outputLevel: outputLevel,
+                              ),
                             ),
                             const SizedBox(height: 32),
                             Text(

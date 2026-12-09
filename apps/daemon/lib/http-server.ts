@@ -5,6 +5,7 @@ import { createStubAgentRuntime, type AgentRuntime } from "./agent-runtime.ts";
 import { attachWebSocketServer } from "./ws-server.ts";
 import { createVoiceEndpoint, type VoiceOptions } from "./voice.ts";
 import { createVoiceReply } from "./voice-reply.ts";
+import { createVoiceInterrupt } from "./voice-interrupt.ts";
 import { profileHttp } from "./profile-http.ts";
 import type { ProfileAccess } from "./profiles.ts";
 import { agentsHttp, isAgentsPath } from "./agents-http.ts";
@@ -118,6 +119,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     options.voice?.synthesisUrl === undefined || options.profiles === undefined
       ? undefined
       : createVoiceReply(options.voice.synthesisUrl, options.profiles);
+  const voiceInterrupt =
+    voiceReply === undefined || options.profiles === undefined
+      ? undefined
+      : createVoiceInterrupt(options.profiles);
   // The API always answers first; the web app only serves what no API route claims.
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const method = req.method ?? "GET";
@@ -132,6 +137,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     }
     if (method === "POST" && path === "/voice/reply" && voiceReply !== undefined) {
       void voiceReply(req, res).catch(() => {
+        sendFailure(res);
+      });
+      return;
+    }
+    if (method === "POST" && path === "/voice/interrupt" && voiceInterrupt !== undefined) {
+      void voiceInterrupt(req, res).catch(() => {
         sendFailure(res);
       });
       return;

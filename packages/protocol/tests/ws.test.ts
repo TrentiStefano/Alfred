@@ -302,6 +302,22 @@ describe("WebSocket wire protocol contract", () => {
     );
   });
 
+  it("parses where the Profile stopped listening, in a snapshot and as a delta", () => {
+    expect(parseDaemonMessage(validFixture.daemon.snapshotWithInterruption)).toEqual(
+      validFixture.daemon.snapshotWithInterruption,
+    );
+    expect(parseDaemonMessage(validFixture.daemon.deltaInterrupted)).toEqual(
+      createDeltaMessage({
+        threadId: "main",
+        seq: 15,
+        event: {
+          kind: "interrupted",
+          interruption: { requestId: "req-020", afterSentence: -1, offset: 0 },
+        },
+      }),
+    );
+  });
+
   it("parses live Approval rule changes", () => {
     expect(parseDaemonMessage(validFixture.daemon.rulesChangedEveryProfile)).toEqual(
       createRulesChangedMessage({
