@@ -482,6 +482,7 @@ class AlfredWsClient extends ChangeNotifier {
       agentName: currentThread?.agentName ?? kDefaultMainAgentName,
       agentId: currentThread?.agentId,
       kind: currentThread?.kind,
+      delegatedFrom: currentThread?.delegatedFrom,
       status: turnFailed
           ? ThreadStatus.error
           : nextStatus == ThreadConnectionStatus.streaming

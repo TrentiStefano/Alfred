@@ -10,15 +10,19 @@ import {
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import {
   Harness,
+  ToolResultEntry,
   createRegistry,
+  defineDoc,
   type AgentChange,
   type Conversation,
+  type ConversationId,
   type Cursor,
   type EntryRecord,
   type HarnessSettings,
   type InboxState,
   type LiveState,
   type ModelRef,
+  type SubmissionRecord,
   type TaskId,
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
@@ -35,12 +39,14 @@ import { createLocalAgentProvider, type LocalAgentModel } from "./local-agent-mo
 import {
   AgentRuntimeError,
   type AgentRuntime,
+  type DelegatedQuestion,
   type SubmitInput,
   type SubmitResult,
   type ThreadDeltaEvent,
   type ThreadSubscription,
 } from "./agent-runtime.ts";
 import {
+  ALFRED_DELEGATION_ENTRY_KIND,
   ALFRED_OWNER_ENTRY_KIND,
   projectEntry,
   projectLiveGeneration,
@@ -55,10 +61,27 @@ import type { ApprovalStore } from "./approvals.ts";
 import { ApprovalAnswered, createApprovalGate } from "./approval-gate.ts";
 import { createSaveNoteTool, type DemoNoteStore } from "./demo-note-tool.ts";
 import { GATED_TOOLS } from "./tool-catalog.ts";
+import {
+  DelegationSettled,
+  createDelegateTool,
+  delegatedThreadId,
+  type DelegatedAnswer,
+  type Delegation,
+  type DelegationOutcome,
+} from "./delegation.ts";
 
 const ENTRY_SCAN_PAGE_SIZE = 256;
 const WATCH_WINDOW_MIN = 200;
 const WATCH_WINDOW_MAX = 400;
+
+/** A Subagent's delegated Threads: each Thread id with the conversation that holds it. */
+const DelegatedThreads = defineDoc<{ threads: Record<string, number> }>({
+  kind: "alfred.delegated-threads",
+  version: 1,
+  scope: "session",
+  initial: () => ({ threads: {} }),
+  checkpointWhen: () => true,
+});
 
 export interface AgentModelRef {
   provider: string;
@@ -84,7 +107,10 @@ export interface PiDurableAgentRuntimeOptions {
    * The Agent this runtime serves, with its definition and Thread. Without it, the runtime serves a
    * Main Agent loaded from `agentDefinitionPath`/`agentsDir` in the `threadId` Thread.
    */
-  agent?: Pick<ProfileAgent, "id" | "threadId" | "definition">;
+  agent?: Pick<ProfileAgent, "id" | "threadId" | "definition"> & {
+    /** A Main Agent's way to its Profile's Subagents; with it, the Agent gets the `delegate` Tool. */
+    delegation?: Delegation;
+  };
   threadId?: string;
   agentDefinitionPath?: string;
   modelSpec?: string;
@@ -352,6 +378,10 @@ export async function createPiDurableAgentRuntime(
       }),
     );
   }
+  const delegation = options.agent?.delegation;
+  if (agentId === MAIN_AGENT_ID && delegation !== undefined && delegation.subagents.length > 0) {
+    registry.install(createDelegateTool(delegation, mainThreadId));
+  }
   const harness = await Harness.open(
     storage,
     {
@@ -376,176 +406,258 @@ export async function createPiDurableAgentRuntime(
   };
   await conversation.configure(agentChange, BACKGROUND_CONTEXT);
 
-  const watch = await conversation.watch(BACKGROUND_CONTEXT, {
-    min: WATCH_WINDOW_MIN,
-    max: WATCH_WINDOW_MAX,
-  });
-
-  let cachedEntries: EntryRecord[] =
-    watch.value.before !== undefined
-      ? await readAllEntries(conversation)
-      : [...watch.value.entries];
-  let cachedLive = watch.value.docs["pi.live"] as LiveState | undefined;
-  let cachedQueued: QueuedMessage[] = projectQueued(
-    watch.value.docs["pi.inbox"] as InboxState | undefined,
-  );
-
-  const listeners = new Set<(delta: ThreadDeltaEvent) => void>();
-  let seq = 0;
-  let lastProcessedEntryId = 0;
-  let lastTerminalAssistantEntryId: number | undefined;
-  let lastCreatedAt: string | undefined;
-  let activeGeneration: ActiveGenerationState | undefined;
-  let lastEmittedFailureTaskId: string | undefined;
-
-  // Seed state from persisted transcript before starting the live watcher.
-  for (const entry of cachedEntries) {
-    lastProcessedEntryId = Math.max(lastProcessedEntryId, entry.id);
-    const projected = projectEntry(entry);
-    if (projected === undefined) {
-      continue;
-    }
-    lastCreatedAt = projected.createdAt;
-    if (projected.kind === "agent") {
-      lastTerminalAssistantEntryId = projected.entryId;
-    }
-  }
-  const seededGeneration = projectLiveGeneration(cachedLive);
-  if (seededGeneration !== undefined) {
-    activeGeneration = {
-      taskId: seededGeneration.taskId,
-      attempt: seededGeneration.attempt,
-      messageId: seededGeneration.messageId,
-      emittedText: seededGeneration.text,
-    };
-  }
-  if (cachedLive?.runFailure !== undefined) {
-    lastEmittedFailureTaskId = String(cachedLive.runFailure.taskId);
+  /** One Thread this runtime serves: a conversation of its Harness, projected into Thread terms. */
+  interface ThreadView {
+    threadId: string;
+    conversation: Conversation;
+    snapshot(): ThreadSnapshot;
+    subscribe(listener: (delta: ThreadDeltaEvent) => void): ThreadSubscription;
+    emit(event: DeltaEvent): void;
+    stop(): Promise<void>;
   }
 
-  function emitDelta(event: DeltaEvent): void {
-    seq += 1;
-    const payload: ThreadDeltaEvent = {
-      threadId: mainThreadId,
-      seq,
-      event,
-    };
-    for (const listener of listeners) {
-      listener(payload);
-    }
-  }
-  // Every device of this Profile sees each Approval change, from any Thread or Module, live.
-  const unsubscribeApprovals = options.approvals?.store.subscribe(
-    options.approvals.profileId,
-    (approval) => {
-      emitDelta({ kind: "approval", approval });
-    },
-  );
+  /** Every view's change, for `waitForIdle`. */
+  const changeListeners = new Set<() => void>();
 
-  function processViewChange(
-    entries: readonly EntryRecord[],
-    before: number | undefined,
-    live: LiveState | undefined,
-    inbox: InboxState | undefined,
-  ): void {
-    if (entries.length > 0) {
-      const firstId = entries[0]?.id;
-      if (firstId !== undefined) {
-        cachedEntries = [...cachedEntries.filter((entry) => entry.id < firstId), ...entries];
-      }
-    } else if (before === undefined) {
-      cachedEntries = [];
-    }
-    cachedLive = live;
+  async function openThreadView(conversation: Conversation, threadId: string): Promise<ThreadView> {
+    const watch = await conversation.watch(BACKGROUND_CONTEXT, {
+      min: WATCH_WINDOW_MIN,
+      max: WATCH_WINDOW_MAX,
+    });
 
-    for (const entry of entries) {
-      if (entry.id <= lastProcessedEntryId) {
-        continue;
-      }
-      lastProcessedEntryId = entry.id;
+    let cachedEntries: EntryRecord[] =
+      watch.value.before !== undefined
+        ? await readAllEntries(conversation)
+        : [...watch.value.entries];
+    let cachedLive = watch.value.docs["pi.live"] as LiveState | undefined;
+    let cachedQueued: QueuedMessage[] = projectQueued(
+      watch.value.docs["pi.inbox"] as InboxState | undefined,
+    );
 
+    const listeners = new Set<(delta: ThreadDeltaEvent) => void>();
+    let seq = 0;
+    let lastProcessedEntryId = 0;
+    let lastTerminalAssistantEntryId: number | undefined;
+    let lastCreatedAt: string | undefined;
+    let activeGeneration: ActiveGenerationState | undefined;
+    let lastEmittedFailureTaskId: string | undefined;
+
+    // Seed state from persisted transcript before starting the live watcher.
+    for (const entry of cachedEntries) {
+      lastProcessedEntryId = Math.max(lastProcessedEntryId, entry.id);
       const projected = projectEntry(entry);
       if (projected === undefined) {
         continue;
       }
       lastCreatedAt = projected.createdAt;
-
-      if (projected.kind === "owner") {
-        emitDelta({
-          kind: "turn_start",
-          messageId: projected.messageId,
-          role: "owner",
-          text: projected.text,
-          ...(projected.requestId !== undefined ? { requestId: projected.requestId } : {}),
-          createdAt: projected.createdAt,
-        });
-        emitDelta({
-          kind: "turn_finish",
-          messageId: projected.messageId,
-          status: "complete",
-        });
-        continue;
+      if (projected.kind === "agent") {
+        lastTerminalAssistantEntryId = projected.entryId;
       }
+    }
+    const seededGeneration = projectLiveGeneration(cachedLive);
+    if (seededGeneration !== undefined) {
+      activeGeneration = {
+        taskId: seededGeneration.taskId,
+        attempt: seededGeneration.attempt,
+        messageId: seededGeneration.messageId,
+        emittedText: seededGeneration.text,
+      };
+    }
+    if (cachedLive?.runFailure !== undefined) {
+      lastEmittedFailureTaskId = String(cachedLive.runFailure.taskId);
+    }
 
-      if (projected.kind === "agent_tool_use") {
-        if (activeGeneration !== undefined) {
+    function emitDelta(event: DeltaEvent): void {
+      seq += 1;
+      const payload: ThreadDeltaEvent = {
+        threadId,
+        seq,
+        event,
+      };
+      for (const listener of listeners) {
+        listener(payload);
+      }
+      for (const changed of changeListeners) {
+        changed();
+      }
+    }
+
+    function processViewChange(
+      entries: readonly EntryRecord[],
+      before: number | undefined,
+      live: LiveState | undefined,
+      inbox: InboxState | undefined,
+    ): void {
+      if (entries.length > 0) {
+        const firstId = entries[0]?.id;
+        if (firstId !== undefined) {
+          cachedEntries = [...cachedEntries.filter((entry) => entry.id < firstId), ...entries];
+        }
+      } else if (before === undefined) {
+        cachedEntries = [];
+      }
+      cachedLive = live;
+
+      for (const entry of entries) {
+        if (entry.id <= lastProcessedEntryId) {
+          continue;
+        }
+        lastProcessedEntryId = entry.id;
+
+        const projected = projectEntry(entry);
+        if (projected === undefined) {
+          continue;
+        }
+        lastCreatedAt = projected.createdAt;
+
+        if (projected.kind === "owner") {
+          emitDelta({
+            kind: "turn_start",
+            messageId: projected.messageId,
+            role: "owner",
+            text: projected.text,
+            ...(projected.requestId !== undefined ? { requestId: projected.requestId } : {}),
+            createdAt: projected.createdAt,
+          });
           emitDelta({
             kind: "turn_finish",
-            messageId: activeGeneration.messageId,
+            messageId: projected.messageId,
             status: "complete",
+          });
+          continue;
+        }
+
+        if (projected.kind === "agent_tool_use") {
+          if (activeGeneration !== undefined) {
+            emitDelta({
+              kind: "turn_finish",
+              messageId: activeGeneration.messageId,
+              status: "complete",
+            });
+            activeGeneration = undefined;
+          }
+          continue;
+        }
+
+        const messageId = activeGeneration?.messageId ?? projected.messageId;
+        if (activeGeneration === undefined) {
+          emitDelta({
+            kind: "turn_start",
+            messageId,
+            role: "agent",
+            createdAt: projected.createdAt,
+          });
+        }
+
+        if (projected.status === "complete") {
+          const alreadyEmitted = activeGeneration?.emittedText ?? "";
+          const remaining = projected.text.startsWith(alreadyEmitted)
+            ? projected.text.slice(alreadyEmitted.length)
+            : projected.text;
+          if (remaining.length > 0) {
+            emitDelta({
+              kind: "text_delta",
+              messageId,
+              delta: remaining,
+            });
+          }
+          emitDelta({
+            kind: "turn_finish",
+            messageId,
+            status: "complete",
+          });
+        } else {
+          emitDelta({
+            kind: "turn_error",
+            messageId,
+            status: projected.status,
+            message: projected.text,
+          });
+        }
+
+        lastTerminalAssistantEntryId = projected.entryId;
+        activeGeneration = undefined;
+      }
+
+      const generation = projectLiveGeneration(live);
+      if (generation !== undefined) {
+        if (
+          activeGeneration !== undefined &&
+          (activeGeneration.taskId !== generation.taskId ||
+            activeGeneration.attempt !== generation.attempt)
+        ) {
+          emitDelta({
+            kind: "turn_error",
+            messageId: activeGeneration.messageId,
+            status: "interrupted",
+            message: "Response interrupted.",
           });
           activeGeneration = undefined;
         }
-        continue;
-      }
-
-      const messageId = activeGeneration?.messageId ?? projected.messageId;
-      if (activeGeneration === undefined) {
-        emitDelta({
-          kind: "turn_start",
-          messageId,
-          role: "agent",
-          createdAt: projected.createdAt,
-        });
-      }
-
-      if (projected.status === "complete") {
-        const alreadyEmitted = activeGeneration?.emittedText ?? "";
-        const remaining = projected.text.startsWith(alreadyEmitted)
-          ? projected.text.slice(alreadyEmitted.length)
-          : projected.text;
-        if (remaining.length > 0) {
+        if (activeGeneration === undefined) {
+          activeGeneration = {
+            taskId: generation.taskId,
+            attempt: generation.attempt,
+            messageId: generation.messageId,
+            emittedText: generation.text,
+          };
+          emitDelta({
+            kind: "turn_start",
+            messageId: generation.messageId,
+            role: "agent",
+            createdAt: generation.createdAt,
+          });
           emitDelta({
             kind: "text_delta",
-            messageId,
-            delta: remaining,
+            messageId: generation.messageId,
+            delta: generation.text,
+          });
+        } else if (
+          generation.text.length > activeGeneration.emittedText.length &&
+          generation.text.startsWith(activeGeneration.emittedText)
+        ) {
+          const delta = generation.text.slice(activeGeneration.emittedText.length);
+          activeGeneration.emittedText = generation.text;
+          emitDelta({
+            kind: "text_delta",
+            messageId: activeGeneration.messageId,
+            delta,
           });
         }
-        emitDelta({
-          kind: "turn_finish",
-          messageId,
-          status: "complete",
-        });
-      } else {
-        emitDelta({
-          kind: "turn_error",
-          messageId,
-          status: projected.status,
-          message: projected.text,
-        });
       }
 
-      lastTerminalAssistantEntryId = projected.entryId;
-      activeGeneration = undefined;
-    }
+      if (live?.runFailure !== undefined) {
+        const failure = projectRunFailure(live, lastTerminalAssistantEntryId, modelsInitError);
+        if (failure !== undefined && lastEmittedFailureTaskId !== failure.taskId) {
+          if (activeGeneration !== undefined) {
+            emitDelta({
+              kind: "turn_error",
+              messageId: activeGeneration.messageId,
+              status: failure.status,
+              message: failure.message,
+            });
+            activeGeneration = undefined;
+          } else {
+            emitDelta({
+              kind: "turn_start",
+              messageId: failure.messageId,
+              role: "agent",
+              createdAt: lastCreatedAt ?? new Date().toISOString(),
+            });
+            emitDelta({
+              kind: "turn_error",
+              messageId: failure.messageId,
+              status: failure.status,
+              message: failure.message,
+            });
+          }
+          lastEmittedFailureTaskId = failure.taskId;
+        }
+      } else {
+        lastEmittedFailureTaskId = undefined;
+      }
 
-    const generation = projectLiveGeneration(live);
-    if (generation !== undefined) {
-      if (
-        activeGeneration !== undefined &&
-        (activeGeneration.taskId !== generation.taskId ||
-          activeGeneration.attempt !== generation.attempt)
-      ) {
+      if (live?.run === undefined && activeGeneration !== undefined) {
         emitDelta({
           kind: "turn_error",
           messageId: activeGeneration.messageId,
@@ -554,159 +666,203 @@ export async function createPiDurableAgentRuntime(
         });
         activeGeneration = undefined;
       }
-      if (activeGeneration === undefined) {
-        activeGeneration = {
-          taskId: generation.taskId,
-          attempt: generation.attempt,
-          messageId: generation.messageId,
-          emittedText: generation.text,
+
+      // After the Owner entries above, so a message the run picked up is never missing from the Thread.
+      const queued = projectQueued(inbox);
+      if (!sameQueued(queued, cachedQueued)) {
+        cachedQueued = queued;
+        emitDelta({ kind: "queued", messages: queued });
+      }
+    }
+
+    watch.start((call) => {
+      if (call.kind === "value") {
+        processViewChange(
+          call.value.entries,
+          call.value.before,
+          call.value.docs["pi.live"],
+          call.value.docs["pi.inbox"] as InboxState | undefined,
+        );
+      }
+      return Promise.resolve();
+    });
+
+    function snapshot(): ThreadSnapshot {
+      return {
+        id: threadId,
+        agentName: agentDef.name,
+        status: deriveThreadStatus(cachedLive),
+        messages: mapEntriesToMessages(cachedEntries, cachedLive, modelsInitError),
+        ...(options.approvals !== undefined
+          ? {
+              approvals: options.approvals.store.waiting(options.approvals.profileId),
+            }
+          : {}),
+        ...(cachedQueued.length > 0 ? { queued: cachedQueued } : {}),
+      };
+    }
+
+    return {
+      threadId,
+      conversation,
+      snapshot,
+      subscribe(listener) {
+        const current = snapshot();
+        const currentSeq = seq;
+        listeners.add(listener);
+        return {
+          snapshot: current,
+          seq: currentSeq,
+          unsubscribe: () => {
+            listeners.delete(listener);
+          },
         };
-        emitDelta({
-          kind: "turn_start",
-          messageId: generation.messageId,
-          role: "agent",
-          createdAt: generation.createdAt,
-        });
-        emitDelta({
-          kind: "text_delta",
-          messageId: generation.messageId,
-          delta: generation.text,
-        });
-      } else if (
-        generation.text.length > activeGeneration.emittedText.length &&
-        generation.text.startsWith(activeGeneration.emittedText)
-      ) {
-        const delta = generation.text.slice(activeGeneration.emittedText.length);
-        activeGeneration.emittedText = generation.text;
-        emitDelta({
-          kind: "text_delta",
-          messageId: activeGeneration.messageId,
-          delta,
-        });
-      }
-    }
-
-    if (live?.runFailure !== undefined) {
-      const failure = projectRunFailure(live, lastTerminalAssistantEntryId, modelsInitError);
-      if (failure !== undefined && lastEmittedFailureTaskId !== failure.taskId) {
-        if (activeGeneration !== undefined) {
-          emitDelta({
-            kind: "turn_error",
-            messageId: activeGeneration.messageId,
-            status: failure.status,
-            message: failure.message,
-          });
-          activeGeneration = undefined;
-        } else {
-          emitDelta({
-            kind: "turn_start",
-            messageId: failure.messageId,
-            role: "agent",
-            createdAt: lastCreatedAt ?? new Date().toISOString(),
-          });
-          emitDelta({
-            kind: "turn_error",
-            messageId: failure.messageId,
-            status: failure.status,
-            message: failure.message,
-          });
-        }
-        lastEmittedFailureTaskId = failure.taskId;
-      }
-    } else {
-      lastEmittedFailureTaskId = undefined;
-    }
-
-    if (live?.run === undefined && activeGeneration !== undefined) {
-      emitDelta({
-        kind: "turn_error",
-        messageId: activeGeneration.messageId,
-        status: "interrupted",
-        message: "Response interrupted.",
-      });
-      activeGeneration = undefined;
-    }
-
-    // After the Owner entries above, so a message the run picked up is never missing from the Thread.
-    const queued = projectQueued(inbox);
-    if (!sameQueued(queued, cachedQueued)) {
-      cachedQueued = queued;
-      emitDelta({ kind: "queued", messages: queued });
-    }
+      },
+      emit: emitDelta,
+      async stop() {
+        await watch.stop();
+        listeners.clear();
+      },
+    };
   }
 
-  watch.start((call) => {
-    if (call.kind === "value") {
-      processViewChange(
-        call.value.entries,
-        call.value.before,
-        call.value.docs["pi.live"],
-        call.value.docs["pi.inbox"] as InboxState | undefined,
-      );
+  const mainView = await openThreadView(conversation, mainThreadId);
+  const views = new Map<string, Promise<ThreadView>>([[mainThreadId, Promise.resolve(mainView)]]);
+  const delegatedPrefix = delegatedThreadId(agentId, "");
+
+  /**
+   * The view of a delegated Thread: its conversation is created on first use and recorded with the
+   * Thread id in the same commit, so the Thread and its context outlive restarts.
+   */
+  function delegatedView(threadId: string): Promise<ThreadView> {
+    const existing = views.get(threadId);
+    if (existing !== undefined) return existing;
+    const opening = (async () => {
+      const recorded = (await harness.snapshot(DelegatedThreads, BACKGROUND_CONTEXT))?.threads[
+        threadId
+      ];
+      let delegated =
+        recorded === undefined
+          ? undefined
+          : await harness.conversation(recorded as ConversationId, BACKGROUND_CONTEXT);
+      if (delegated === undefined) {
+        delegated = await harness.createConversation(
+          {
+            ownership: { kind: "ownerless" },
+            init: async (tx, id) => {
+              (await tx.doc(DelegatedThreads)).threads[threadId] = id;
+            },
+          },
+          BACKGROUND_CONTEXT,
+        );
+      }
+      await delegated.configure(agentChange, BACKGROUND_CONTEXT);
+      return openThreadView(delegated, threadId);
+    })();
+    views.set(threadId, opening);
+    void opening.catch(() => views.delete(threadId));
+    return opening;
+  }
+
+  function viewFor(threadId: string, requestId?: string): Promise<ThreadView> {
+    if (threadId === mainThreadId) return Promise.resolve(mainView);
+    if (agentId !== MAIN_AGENT_ID && threadId.startsWith(delegatedPrefix)) {
+      return delegatedView(threadId);
     }
-    return Promise.resolve();
-  });
+    return Promise.reject(
+      new AgentRuntimeError("unknown_thread", `Unknown thread "${threadId}".`, {
+        threadId,
+        ...(requestId !== undefined ? { requestId } : {}),
+      }),
+    );
+  }
+
+  // A Subagent's delegated Threads resume with it, so their work counts for `waitForIdle`.
+  if (agentId !== MAIN_AGENT_ID) {
+    const recorded = await harness.snapshot(DelegatedThreads, BACKGROUND_CONTEXT);
+    for (const threadId of Object.keys(recorded?.threads ?? {})) await delegatedView(threadId);
+  }
+
+  // Every device of this Profile sees each Approval change, from any Thread or Module, live.
+  const unsubscribeApprovals = options.approvals?.store.subscribe(
+    options.approvals.profileId,
+    (approval) => {
+      for (const pending of views.values()) {
+        void pending.then((view) => {
+          view.emit({ kind: "approval", approval });
+        });
+      }
+    },
+  );
+
+  /** What a settled delegated question produced: the final answer and the Tool results before it. */
+  async function answerOf(
+    delegated: Conversation,
+    record: SubmissionRecord,
+  ): Promise<DelegatedAnswer> {
+    if (record.status !== "done" || record.type !== "input") {
+      const detail =
+        record.status === "unanswered" && record.detail !== undefined
+          ? `: ${typeof record.detail === "string" ? record.detail : JSON.stringify(record.detail)}`
+          : "";
+      const reason = record.status === "unanswered" ? record.reason : record.status;
+      return {
+        status: "failed",
+        reason: sanitizeErrorMessage(`${reason}${detail}`, "The Subagent failed."),
+      };
+    }
+    const toolResults: { tool: string; text: string; isError: boolean }[] = [];
+    let answer = "";
+    let cursor: Cursor | undefined;
+    do {
+      const page = await delegated.entries(
+        { order: "ascending", minEntryId: record.entry, maxEntryId: record.answer },
+        ENTRY_SCAN_PAGE_SIZE,
+        cursor,
+        BACKGROUND_CONTEXT,
+      );
+      for (const entry of page.items) {
+        const message = entry.model?.[0];
+        if (ToolResultEntry.is(entry) && message?.role === "toolResult") {
+          toolResults.push({
+            tool: message.toolName,
+            text: message.content.map((part) => (part.type === "text" ? part.text : "")).join(""),
+            isError: message.isError,
+          });
+        } else if (entry.id === record.answer) {
+          const projected = projectEntry(entry);
+          if (projected?.kind === "agent") answer = projected.text;
+        }
+      }
+      cursor = page.next;
+    } while (cursor !== undefined);
+    return { status: "answered", answer, toolResults };
+  }
 
   harness.resume();
 
   let closePromise: Promise<void> | undefined;
 
-  function buildSnapshotSync(): ThreadSnapshot {
-    return {
-      id: mainThreadId,
-      agentName: agentDef.name,
-      status: deriveThreadStatus(cachedLive),
-      messages: mapEntriesToMessages(cachedEntries, cachedLive, modelsInitError),
-      ...(options.approvals !== undefined
-        ? {
-            approvals: options.approvals.store.waiting(options.approvals.profileId),
-          }
-        : {}),
-      ...(cachedQueued.length > 0 ? { queued: cachedQueued } : {}),
-    };
-  }
-
   return {
-    getSnapshot(threadId = mainThreadId): Promise<ThreadSnapshot> {
-      if (threadId !== mainThreadId) {
-        return Promise.reject(
-          new AgentRuntimeError("unknown_thread", `Unknown thread "${threadId}".`, {
-            threadId,
-          }),
-        );
-      }
-      return Promise.resolve(buildSnapshotSync());
+    async getSnapshot(threadId = mainThreadId): Promise<ThreadSnapshot> {
+      return (await viewFor(threadId)).snapshot();
     },
 
-    subscribeThread(
+    async subscribeThread(
       threadId: string,
       listener: (delta: ThreadDeltaEvent) => void,
     ): Promise<ThreadSubscription> {
-      if (threadId !== mainThreadId) {
-        return Promise.reject(
-          new AgentRuntimeError("unknown_thread", `Unknown thread "${threadId}".`, {
-            threadId,
-          }),
-        );
-      }
-      const snapshot = buildSnapshotSync();
-      const currentSeq = seq;
-      listeners.add(listener);
-      return Promise.resolve({
-        snapshot,
-        seq: currentSeq,
-        unsubscribe: () => {
-          listeners.delete(listener);
-        },
-      });
+      return (await viewFor(threadId)).subscribe(listener);
     },
 
     async submit(input: SubmitInput): Promise<SubmitResult> {
       if (input.threadId !== mainThreadId) {
-        throw new AgentRuntimeError("unknown_thread", `Unknown thread "${input.threadId}".`, {
-          threadId: input.threadId,
-          requestId: input.requestId,
-        });
+        await viewFor(input.threadId, input.requestId);
+        throw new AgentRuntimeError(
+          "invalid_state",
+          "This Thread is read-only: it shows the questions the Main Agent delegated.",
+          { threadId: input.threadId, requestId: input.requestId },
+        );
       }
 
       await ensureModelsLoaded();
@@ -744,34 +900,73 @@ export async function createPiDurableAgentRuntime(
       };
     },
 
-    async waitForIdle(this: AgentRuntime): Promise<void> {
-      let unsubscribe: (() => void) | undefined;
+    async delegate(request: DelegatedQuestion): Promise<{ settled: Promise<DelegatedAnswer> }> {
+      if (agentId === MAIN_AGENT_ID || !request.threadId.startsWith(delegatedPrefix)) {
+        throw new AgentRuntimeError(
+          "unknown_thread",
+          `Unknown delegated thread "${request.threadId}".`,
+          { threadId: request.threadId, requestId: request.requestId },
+        );
+      }
+      await ensureModelsLoaded();
+      const delegated = (await delegatedView(request.threadId)).conversation;
+      // The request id makes the question idempotent: asking again finds the same submission.
+      const submissionId = await delegated.commit(async (tx) => {
+        const existing = await tx.submissionByRequest(delegated.id, request.requestId);
+        if (existing !== undefined) return existing.id;
+        return delegated.admit(tx, {
+          type: "input",
+          content: request.question,
+          requestId: request.requestId,
+          entry: { kind: ALFRED_DELEGATION_ENTRY_KIND, data: { requestId: request.requestId } },
+        });
+      }, BACKGROUND_CONTEXT);
+      const submission = await harness.submission(submissionId, BACKGROUND_CONTEXT);
+      if (submission === undefined) {
+        throw new AgentRuntimeError("runtime_error", "The delegated question was lost.", {
+          threadId: request.threadId,
+          requestId: request.requestId,
+        });
+      }
+      return {
+        settled: submission.wait(BACKGROUND_CONTEXT).then((record) => answerOf(delegated, record)),
+      };
+    },
+
+    async settleDelegation(taskId: number, outcome: DelegationOutcome): Promise<void> {
+      // `duplicate`, `closed` or `not_found` mean the call already has its outcome or is gone.
+      await harness.signal(
+        taskId as TaskId,
+        DelegationSettled,
+        "answer",
+        outcome,
+        BACKGROUND_CONTEXT,
+      );
+    },
+
+    async waitForIdle(): Promise<void> {
       let settled = false;
       await new Promise<void>((resolve) => {
         const check = () => {
-          void this.getSnapshot().then((snapshot) => {
+          void Promise.all(views.values()).then((open) => {
+            const snapshots = open.map((view) => view.snapshot());
             const approvalsWaiting =
-              snapshot.approvals?.some((approval) => approval.status === "pending") ?? false;
+              snapshots[0]?.approvals?.some((approval) => approval.status === "pending") ?? false;
             if (
               !settled &&
-              snapshot.status === "idle" &&
-              (snapshot.queued?.length ?? 0) === 0 &&
-              !approvalsWaiting
+              !approvalsWaiting &&
+              snapshots.every(
+                (snapshot) => snapshot.status === "idle" && (snapshot.queued?.length ?? 0) === 0,
+              )
             ) {
               settled = true;
-              unsubscribe?.();
+              changeListeners.delete(check);
               resolve();
             }
           });
         };
-        void this.subscribeThread(mainThreadId, () => {
-          check();
-        }).then((subscription) => {
-          unsubscribe = () => {
-            subscription.unsubscribe();
-          };
-          check();
-        });
+        changeListeners.add(check);
+        check();
       });
     },
 
@@ -783,8 +978,11 @@ export async function createPiDurableAgentRuntime(
     close(): Promise<void> {
       closePromise ??= (async () => {
         unsubscribeApprovals?.();
-        await watch.stop();
-        listeners.clear();
+        changeListeners.clear();
+        for (const pending of views.values()) {
+          const view = await pending.catch(() => undefined);
+          await view?.stop();
+        }
         await harness.close(BACKGROUND_CONTEXT);
         await searxng?.close();
       })();

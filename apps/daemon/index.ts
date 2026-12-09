@@ -3,6 +3,7 @@ export {
   AgentRuntimeError,
   createStubAgentRuntime,
   type AgentRuntime,
+  type DelegatedQuestion,
   type StubAgentRuntimeOptions,
   type SubmitInput,
   type SubmitResult,
@@ -24,7 +25,19 @@ export {
   type ProfileAccess,
   type ProfileStore,
 } from "./lib/profiles.ts";
-export { openProfileRuntimes, type ProfileRuntimesOptions } from "./lib/profile-runtimes.ts";
+export {
+  openProfileRuntimes,
+  type ProfileRuntimesOptions,
+  type RuntimeAgent,
+} from "./lib/profile-runtimes.ts";
+export {
+  DelegationSettled,
+  delegatedThreadId,
+  type DelegateRequest,
+  type DelegatedAnswer,
+  type Delegation,
+  type DelegationOutcome,
+} from "./lib/delegation.ts";
 export {
   MAIN_AGENT_ID,
   directThreadId,

@@ -1099,6 +1099,8 @@ export interface AgentListing {
   description: string;
   /** The Main Agent Thread, or the Subagent's direct Thread. */
   threadId: string;
+  /** A Subagent the Main Agent may ask: its read-only Thread of the Main Agent Thread's questions. */
+  delegatedThreadId?: string;
 }
 
 export interface ProfileAccess {

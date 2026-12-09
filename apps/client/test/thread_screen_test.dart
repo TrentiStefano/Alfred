@@ -3096,6 +3096,7 @@ void main() {
                       'kind': 'sub',
                       'description': 'Keeps the Shopping Lists.',
                       'threadId': 'direct:shopping',
+                      'delegatedThreadId': 'delegated:shopping:main',
                       'appearance': <String, Object?>{
                         'name': 'Shopping',
                         'avatarId': 'pair-left',
@@ -3234,6 +3235,96 @@ void main() {
       await tester.tap(find.text('Shopping').last);
       await openShoppingThread(tester, channels);
       expect(find.text('Your lists are ready.'), findsOneWidget);
+    });
+
+    /// The daemon's answer to opening the Shopping Subagent's delegated Thread.
+    Future<void> openDelegatedThread(
+      WidgetTester tester,
+      List<_FakeWebSocketChannel> channels,
+    ) async {
+      await tester.pump();
+      final ClientMessage hello = await channels.last.nextClientMessage();
+      expect(hello, isA<ClientHelloMessage>());
+      expect((hello as ClientHelloMessage).threadId, 'delegated:shopping:main');
+      channels.last.sendFromServer(
+        const DaemonSnapshotMessage(
+          protocolVersion: 1,
+          seq: 3,
+          thread: ThreadSnapshot(
+            id: 'delegated:shopping:main',
+            agentName: 'Shopping',
+            agentId: 'shopping',
+            kind: ThreadKind.delegated,
+            delegatedFrom: kDefaultMainThreadId,
+            status: ThreadStatus.idle,
+            messages: <ThreadMessage>[
+              ThreadMessage(
+                id: 'entry-1',
+                role: ThreadMessageRole.owner,
+                text: 'Is tea on the list?',
+                status: ThreadMessageStatus.complete,
+                createdAt: '2026-12-06T12:00:00.000Z',
+              ),
+              ThreadMessage(
+                id: 'entry-2',
+                role: ThreadMessageRole.agent,
+                text: 'Yes, tea is on the list.',
+                status: ThreadMessageStatus.complete,
+                createdAt: '2026-12-06T12:00:01.000Z',
+              ),
+            ],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets(
+      'a delegated Thread opens under its Subagent, marked and read-only',
+      (WidgetTester tester) async {
+        final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
+          tester,
+        );
+
+        await tester.tap(
+          find.widgetWithText(TextButton, 'Shopping: Delegated from Alfred'),
+        );
+        await openDelegatedThread(tester, channels);
+
+        expect(find.text('Delegated from Alfred'), findsOneWidget);
+        expect(find.text('Is tea on the list?'), findsOneWidget);
+        expect(find.text('Yes, tea is on the list.'), findsOneWidget);
+        expect(find.byType(TextField), findsNothing);
+        expect(find.widgetWithText(FilledButton, 'Send'), findsNothing);
+        expect(
+          find.text(
+            'Read-only: the questions Alfred delegated to Shopping, and its answers.',
+          ),
+          findsOneWidget,
+        );
+
+        // The Subagent's direct Thread still takes the Profile's messages.
+        await tester.tap(find.widgetWithText(TextButton, 'Shopping'));
+        await openShoppingThread(tester, channels);
+        expect(find.text('Delegated from Alfred'), findsNothing);
+        expect(find.byType(TextField), findsOneWidget);
+      },
+    );
+
+    testWidgets('a delegated Thread opens from the app bar on a phone', (
+      WidgetTester tester,
+    ) async {
+      _setViewport(tester, const Size(390, 844));
+      final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
+        tester,
+      );
+
+      await tester.tap(find.byTooltip('Agents'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Shopping: Delegated from Alfred'));
+      await openDelegatedThread(tester, channels);
+      expect(find.text('Delegated from Alfred'), findsOneWidget);
+      expect(find.byType(TextField), findsNothing);
     });
   });
 }

@@ -189,9 +189,18 @@ export function attachWebSocketServer(
       const threadId = message.threadId ?? DEFAULT_MAIN_THREAD_ID;
       // The Thread's Agent, among the signed-in Profile's own: another Profile's Thread is unknown.
       let agent: AgentListing | undefined;
+      // A delegated Thread: the Main Agent Thread whose questions it holds.
+      let delegatedFrom: string | undefined;
       if (profiles !== undefined && account !== undefined) {
         conn.profileId = account.id;
-        agent = profiles.agentsOf(account.id).find((candidate) => candidate.threadId === threadId);
+        const agents = profiles.agentsOf(account.id);
+        agent = agents.find(
+          (candidate) =>
+            candidate.threadId === threadId || candidate.delegatedThreadId === threadId,
+        );
+        if (agent?.delegatedThreadId === threadId) {
+          delegatedFrom = agents.find((candidate) => candidate.kind === "main")?.threadId;
+        }
         if (agent === undefined) {
           sendMessage(
             conn.socket,
@@ -249,7 +258,9 @@ export function attachWebSocketServer(
             agentName: appearance?.name ?? thread.agentName,
             ...(agent === undefined
               ? {}
-              : { agentId: agent.id, kind: agent.kind === "main" ? "main" : "direct" }),
+              : delegatedFrom !== undefined
+                ? { agentId: agent.id, kind: "delegated", delegatedFrom }
+                : { agentId: agent.id, kind: agent.kind === "main" ? "main" : "direct" }),
           },
         }),
       );

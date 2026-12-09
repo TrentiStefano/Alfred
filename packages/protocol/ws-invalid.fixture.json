@@ -457,6 +457,23 @@
           "messages": []
         }
       }
+    },
+    {
+      "name": "snapshot_empty_delegated_from",
+      "payload": {
+        "type": "snapshot",
+        "protocolVersion": 1,
+        "seq": 0,
+        "thread": {
+          "id": "delegated:shopping:main",
+          "agentName": "Shopping",
+          "agentId": "shopping",
+          "kind": "delegated",
+          "delegatedFrom": "",
+          "status": "idle",
+          "messages": []
+        }
+      }
     }
   ]
 }
