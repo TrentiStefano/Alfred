@@ -1,7 +1,15 @@
-import { defineExtension, type ToolRegistration } from "@earendil-works/pi-durable";
+import {
+  defineExtension,
+  type ToolExecutionResult,
+  type ToolPark,
+  type ToolRegistration,
+} from "@earendil-works/pi-durable";
 import { arr, bool, obj, opt, str, type Schema } from "@earendil-works/pi-schema";
 import type { RiskLevel } from "@alfred/plugin-sdk";
 import { MAIN_AGENT_ID } from "./agent-config.ts";
+import { ApprovalAnswered } from "./approval-gate.ts";
+import { shoppingBatchCallKey } from "./approvals.ts";
+import { delegatedFromOf } from "./delegation.ts";
 import type { AgentOrigin, ProfileStore } from "./profiles.ts";
 
 /**
@@ -55,7 +63,7 @@ export function createShoppingListTools(
     }),
     risk: "write" as const,
     replay: "safe" as const,
-    execute: ({ listId, items, review }, api) => {
+    execute: ({ listId, items, review }, api): Promise<ToolExecutionResult | ToolPark> => {
       if (review === true) {
         const draft = store.createShoppingListDraft(
           profileId,
@@ -82,14 +90,29 @@ export function createShoppingListTools(
         });
       }
       const requestKey = shoppingRequestKey(agentId, api.taskId, api.callId);
+      const callOrigin = originOf(api);
+      // In a delegated Thread the call waits for the batch's Approval, like other gated Tools, so the
+      // Main Agent hears the outcome. Elsewhere it returns at once and the Profile answers later.
+      const parks =
+        callOrigin !== undefined && delegatedFromOf(agentId, callOrigin.threadId) !== undefined;
       const operation = store.submitShoppingListBatch(
         profileId,
         requestKey,
         listId,
         items,
         false,
-        originOf(api),
+        callOrigin,
+        parks ? Number(api.taskId) : undefined,
       );
+      if (parks && operation?.status === "pending") {
+        const approval = store.approvals.forCall(shoppingBatchCallKey(operation.id));
+        if (approval !== undefined) {
+          return Promise.resolve({
+            kind: "sleep" as const,
+            signals: [ApprovalAnswered.key(approval.id)],
+          });
+        }
+      }
       const message =
         operation === undefined
           ? "This Shopping List is unavailable or not editable. No items were added."

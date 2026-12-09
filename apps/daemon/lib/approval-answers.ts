@@ -38,6 +38,7 @@ export async function answerApproval(
 }
 
 /**
+ * Wakes each Shopping List batch call that waits for its Approval once that Approval is settled.
  * Expires each pending Approval when its 7 days are up, and tells its Agent: on start, for
  * everything that came due while the daemon was down, and then at each next expiry. An Approval
  * expires exactly once, because expiring is a recorded change that only a pending Approval can make.
@@ -62,8 +63,12 @@ export function startApprovalExpiry(
   const unsubscribe = approvals.subscribeAll((approval) => {
     if (approval.status === "pending") timer.arm();
   });
+  const unsubscribeBatches = approvals.subscribeParkedBatches((call) => {
+    void wake(profiles, call).catch(onError);
+  });
   return () => {
     timer.stop();
     unsubscribe();
+    unsubscribeBatches();
   };
 }

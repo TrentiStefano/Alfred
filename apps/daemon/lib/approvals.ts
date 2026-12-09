@@ -122,6 +122,11 @@ export class ApprovalRefusal extends Error {
   }
 }
 
+/** The call key of the Approval for the Shopping List batch `operationId`. */
+export function shoppingBatchCallKey(operationId: string): string {
+  return `shopping:${operationId}`;
+}
+
 /** What an Approval stands for: a parked Tool call, or a Shopping List batch waiting to be applied. */
 export type ApprovalSource = "tool_call" | "shopping_list_batch";
 
@@ -178,7 +183,7 @@ function toApproval(row: Row): Approval {
  */
 export type ApprovalSettler = (
   ref: string,
-  decision: ApprovalDecision,
+  decision: ApprovalDecision | "cancel",
   profileId: string,
 ) => "applied" | "denied" | "refused";
 
@@ -198,6 +203,11 @@ export interface ShoppingBatchApproval {
   threadId: string;
   listName: string;
   items: string[];
+  /**
+   * The Tool call's task when the batch's call waits for the answer, such as in a delegated Thread:
+   * settling the Approval then wakes it. A batch made without one returns to its Agent at once.
+   */
+  taskId?: number;
 }
 
 type Listener = (approval: Approval) => void;
@@ -295,6 +305,7 @@ export function createApprovalStore(
   `);
 
   const listeners = new Map<string, Set<Listener>>();
+  const parkedBatchListeners = new Set<(call: ClaimedAnswer) => void>();
   const allProfileListeners = new Set<(approval: Approval, profileId: string) => void>();
   const settlers = new Map<ApprovalSource, ApprovalSettler>();
 
@@ -376,6 +387,22 @@ export function createApprovalStore(
         listener(approval, deciderId);
       }),
     ];
+    // A Shopping List batch whose Tool call waits is woken however its Approval was settled: from
+    // the inbox, from the Shopping List Page, or by expiring.
+    const row = approval.status === "pending" ? undefined : byId(approval.id);
+    if (row?.source === "shopping_list_batch" && row.task_id > 0) {
+      const woken: ClaimedAnswer = {
+        approval,
+        profileId: row.profile_id,
+        agentId: row.agent_id,
+        taskId: row.task_id,
+      };
+      for (const listener of parkedBatchListeners) {
+        calls.push(() => {
+          listener(woken);
+        });
+      }
+    }
     for (const call of calls) {
       try {
         call();
@@ -451,6 +478,15 @@ export function createApprovalStore(
       };
     },
 
+    /**
+     * Listen for the Shopping List batches whose Tool call waits for their Approval, as each is
+     * settled, to wake the call. Returns `stop`.
+     */
+    subscribeParkedBatches(listener: (call: ClaimedAnswer) => void): () => void {
+      parkedBatchListeners.add(listener);
+      return () => parkedBatchListeners.delete(listener);
+    },
+
     /** Applies answers to Approvals of `source` inside the answer's transaction. */
     settleWith(source: ApprovalSource, settler: ApprovalSettler): void {
       settlers.set(source, settler);
@@ -493,8 +529,8 @@ export function createApprovalStore(
      */
     parkShoppingBatch(batch: ShoppingBatchApproval): Approval {
       return insert({
-        callKey: `shopping:${batch.operationId}`,
-        taskId: 0,
+        callKey: shoppingBatchCallKey(batch.operationId),
+        taskId: batch.taskId ?? 0,
         profileId: batch.profileId,
         deciderId: batch.deciderId,
         agentId: batch.agentId,
@@ -600,24 +636,36 @@ export function createApprovalStore(
     },
 
     /**
-     * Marks every Approval still pending for a parked call that `agentId` of `profileId` made in
-     * `threadId` as cancelled, and announces each: the work that asked was stopped, so they leave the
-     * inbox. Returns them.
+     * Marks every Approval still pending for a parked call or a Shopping List batch that `agentId` of
+     * `profileId` made in `threadId` as cancelled, and announces each: the work that asked was
+     * stopped, so they leave the inbox. A batch is cancelled in the same transaction. Returns them.
      */
     cancelPending(target: { profileId: string; agentId: string; threadId: string }): Approval[] {
       const rows = db
         .prepare(
-          `SELECT id, decider_id FROM approvals
+          `SELECT id, decider_id, source, source_ref FROM approvals
              WHERE profile_id = ? AND agent_id = ? AND thread_id = ? AND status = 'pending'
-               AND source = 'tool_call' ORDER BY created_at, id`,
+             ORDER BY created_at, id`,
         )
-        .all(target.profileId, target.agentId, target.threadId) as unknown as {
-        id: string;
-        decider_id: string;
-      }[];
+        .all(target.profileId, target.agentId, target.threadId) as unknown as Pick<
+        Row,
+        "id" | "decider_id" | "source" | "source_ref"
+      >[];
       const cancelled: Approval[] = [];
       for (const row of rows) {
-        const approval = decide(row.id, "cancelled", undefined);
+        db.exec("BEGIN IMMEDIATE");
+        let approval: Approval | undefined;
+        try {
+          const settler = row.source_ref === null ? undefined : settlers.get(row.source);
+          if (settler !== undefined && row.source_ref !== null) {
+            settler(row.source_ref, "cancel", target.profileId);
+          }
+          approval = decide(row.id, "cancelled", undefined);
+          db.exec("COMMIT");
+        } catch (error) {
+          db.exec("ROLLBACK");
+          throw error;
+        }
         if (approval === undefined) continue;
         cancelled.push(approval);
         announce(approval, row.decider_id);

@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
-import { createApprovalStore, type ApprovalStore } from "./approvals.ts";
+import { createApprovalStore, shoppingBatchCallKey, type ApprovalStore } from "./approvals.ts";
 import { createDemoNoteStore } from "./demo-note-tool.ts";
 import { createPushSubscriptionStore } from "./push-notifications.ts";
 import {
@@ -639,6 +639,10 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
         approval: submitted.status === "pending",
       };
     },
+    /**
+     * Records `profileId`'s batch once per `requestKey`, adding it now or asking for an Approval as
+     * the rules say. With `parkedTaskId`, the Tool call that made it waits for that Approval.
+     */
     submitShoppingListBatch(
       profileId: string,
       requestKey: string,
@@ -646,6 +650,7 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
       items: string[],
       review: boolean,
       origin: AgentOrigin = MAIN_AGENT_ORIGIN,
+      parkedTaskId?: number,
     ) {
       db.exec("BEGIN IMMEDIATE");
       try {
@@ -701,7 +706,7 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
           insertShoppingListItems(db, listId, items);
           if (!route.ask && route.standing !== undefined) {
             this.approvals.recordStandingCall({
-              callKey: `shopping:${id}`,
+              callKey: shoppingBatchCallKey(id),
               profileId,
               tool: SHOPPING_BATCH_TOOL.name,
               agentName,
@@ -723,6 +728,7 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
                 threadId: origin.threadId,
                 listName: this.shoppingListName(listId) ?? "Shopping List",
                 items,
+                ...(parkedTaskId !== undefined ? { taskId: parkedTaskId } : {}),
               });
         db.exec("COMMIT");
         if (approval !== undefined && ask !== undefined) {
@@ -976,7 +982,7 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
     const result = store.applyShoppingListDecision(
       profileId,
       operationId,
-      decision === "approve" ? "approve" : "deny",
+      decision === "reject" ? "deny" : decision,
     );
     return result === undefined ? "refused" : result ? "applied" : "denied";
   });
