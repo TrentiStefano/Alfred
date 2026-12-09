@@ -113,7 +113,13 @@ jobs:
             flutter build web @arguments
           } finally { Pop-Location }
           choco install innosetup --no-progress -y
-          $redist = Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\Microsoft.VC143.CRT" -Directory | Select-Object -First 1
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $visualStudio = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $visualStudio) { throw 'The Visual Studio C++ toolchain was not found.' }
+          $redist = Get-ChildItem (Join-Path $visualStudio 'VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT') -Directory |
+            Where-Object { $_.Parent.Parent.Name -match '^\d+\.\d+\.\d+$' } |
+            Sort-Object { [version]$_.Parent.Parent.Name } -Descending |
+            Select-Object -First 1
           if (-not $redist) { throw 'The Visual C++ x64 runtime was not found.' }
           $out = Join-Path $env:RUNNER_TEMP 'release-artifacts'
           ./tools/release/package-windows-desktop.ps1 -Version $version -Bundle apps/client/build/windows/x64/runner/Release -Runtime $redist.FullName -Output $out
@@ -133,7 +139,7 @@ jobs:
             --dart-define="ALFRED_RELEASE_VERSION=$version" \
             --dart-define="ALFRED_RELEASE_PUBLIC_KEY=$ALFRED_RELEASE_PUBLIC_KEY"
           cd ../..
-          ./tools/release/package-macos-desktop.sh "$version" "$target" apps/client/build/macos/Build/Products/Release "$RUNNER_TEMP/release-artifacts"
+          bash tools/release/package-macos-desktop.sh "$version" "$target" apps/client/build/macos/Build/Products/Release "$RUNNER_TEMP/release-artifacts"
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |
@@ -152,7 +158,7 @@ jobs:
             --dart-define="ALFRED_RELEASE_VERSION=$version" \
             --dart-define="ALFRED_RELEASE_PUBLIC_KEY=$ALFRED_RELEASE_PUBLIC_KEY"
           cd ../..
-          ./tools/release/package-linux-desktop.sh "$version" apps/client/build/linux/x64/release/bundle "$RUNNER_TEMP/release-artifacts"
+          bash tools/release/package-linux-desktop.sh "$version" apps/client/build/linux/x64/release/bundle "$RUNNER_TEMP/release-artifacts"
       - uses: actions/upload-artifact@v6
         with:
           name: release-${{ matrix.target }}

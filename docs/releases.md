@@ -23,4 +23,4 @@ process.stdout.write(
 
 Each Desktop build embeds the stable version and public key with `ALFRED_RELEASE_VERSION` and `ALFRED_RELEASE_PUBLIC_KEY` Dart defines. The Windows host payload carries the same values in `host/release.json`. It keeps the daemon, matching Flutter web bundle, and Node runtime under `host/`; it does not contain owner configuration or state. The launcher requires `ALFRED_DATA_DIR` to point to a separate persistent directory.
 
-The Windows host installer is payload-only. Passing `/DIR=<empty-directory> /VERYSILENT /SUPPRESSMSGBOXES /NORESTART` writes `host/` below the selected directory and does not create or start a service. The Owner's host setup and upgrade commands are managed separately from the release payload.
+The Windows host installer is payload-only. Passing `/DIR=<empty-directory> /VERYSILENT /SUPPRESSMSGBOXES /NORESTART` writes `host/` below the selected directory and does not create or start a service. The package includes the commands for [setting up and upgrading the host](windows-host-install.md).

@@ -14,6 +14,10 @@ mkdir -p "$output"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 ditto "$app_bundle" "$stage/Alfred.app"
+codesign --force --deep --preserve-metadata=entitlements,flags,runtime \
+  --sign "${ALFRED_MACOS_SIGNING_IDENTITY:--}" "$stage/Alfred.app"
+codesign --verify --deep --strict "$stage/Alfred.app"
+ln -s /Applications "$stage/Applications"
 hdiutil create -quiet -volname Alfred -srcfolder "$stage" -ov -format UDZO \
   "$output/Alfred-$version-macos-$architecture.dmg"
 hdiutil verify "$output/Alfred-$version-macos-$architecture.dmg"
