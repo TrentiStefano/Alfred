@@ -715,11 +715,15 @@ class _ThreadScreenState extends State<ThreadScreen>
             backgroundColor: Colors.transparent,
             centerTitle: !wide,
             shape: const Border(),
-            flexibleSpace: FloatingSurface(
-              border: Border(
-                bottom: BorderSide(color: FloatingSurface.hairline(context)),
-              ),
-            ),
+            flexibleSpace: wide
+                ? FloatingSurface(
+                    border: Border(
+                      bottom: BorderSide(
+                        color: FloatingSurface.hairline(context),
+                      ),
+                    ),
+                  )
+                : const _PhoneHeaderScrim(),
             title: wide
                 ? Text(agentName, overflow: TextOverflow.ellipsis)
                 : _MobileAgentPill(
@@ -2358,6 +2362,47 @@ class _DelegatedNote extends StatelessWidget {
           textAlign: TextAlign.center,
         ),
       ),
+    );
+  }
+}
+
+/// The phone header's backdrop: the scaffold background at the very top,
+/// behind the status bar, fading to transparent below the header so the
+/// transcript stays faintly visible. Under high contrast it is an opaque
+/// surface with a hairline instead.
+class _PhoneHeaderScrim extends StatelessWidget {
+  const _PhoneHeaderScrim();
+
+  @override
+  Widget build(BuildContext context) {
+    final Color background = Theme.of(context).scaffoldBackgroundColor;
+    if (MediaQuery.highContrastOf(context)) {
+      return DecoratedBox(
+        key: const ValueKey<String>('phone-header-scrim'),
+        decoration: BoxDecoration(
+          color: background,
+          border: Border(
+            bottom: BorderSide(color: FloatingSurface.hairline(context)),
+          ),
+        ),
+        child: const SizedBox.expand(),
+      );
+    }
+    return DecoratedBox(
+      key: const ValueKey<String>('phone-header-scrim'),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: <Color>[
+            background,
+            background.withValues(alpha: 0.9),
+            background.withValues(alpha: 0),
+          ],
+          stops: const <double>[0, 0.55, 1],
+        ),
+      ),
+      child: const SizedBox.expand(),
     );
   }
 }

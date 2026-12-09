@@ -467,6 +467,56 @@ Finder _inInbox(Finder finder) => find.descendant(
 );
 
 void main() {
+  group('phone header scrim', () {
+    final Finder scrim = find.byKey(
+      const ValueKey<String>('phone-header-scrim'),
+    );
+
+    testWidgets('fades from the top of the screen, behind the status bar', (
+      WidgetTester tester,
+    ) async {
+      _setViewport(tester, const Size(390, 844));
+      tester.view.padding = const FakeViewPadding(top: 47);
+      await _pumpWaitingThread(tester);
+
+      final Rect box = tester.getRect(scrim);
+      expect(box.top, 0);
+      expect(box.height, greaterThan(47 + 40));
+      expect(
+        tester.getTopLeft(find.byTooltip('Navigation')).dy,
+        greaterThanOrEqualTo(47),
+      );
+      final BoxDecoration decoration =
+          tester.widget<DecoratedBox>(scrim).decoration as BoxDecoration;
+      expect(decoration.gradient, isNotNull);
+      expect(decoration.color, isNull);
+    });
+
+    testWidgets('is an opaque surface under high contrast', (
+      WidgetTester tester,
+    ) async {
+      _setViewport(tester, const Size(390, 844));
+      tester.view.padding = const FakeViewPadding(top: 47);
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(highContrast: true);
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      await _pumpWaitingThread(tester);
+
+      final BoxDecoration decoration =
+          tester.widget<DecoratedBox>(scrim).decoration as BoxDecoration;
+      expect(decoration.gradient, isNull);
+      expect(decoration.color!.a, 1);
+    });
+
+    testWidgets('is absent on desktop', (WidgetTester tester) async {
+      _setViewport(tester, const Size(1280, 800));
+      await _pumpWaitingThread(tester);
+      expect(scrim, findsNothing);
+    });
+  });
+
   for (final (String layout, Size size) in <(String, Size)>[
     ('desktop', const Size(1280, 800)),
     ('iPhone', const Size(390, 844)),
