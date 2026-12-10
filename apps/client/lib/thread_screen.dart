@@ -1343,12 +1343,11 @@ class _ThreadScreenState extends State<ThreadScreen>
   }
 
   /// Voice mode pauses its microphone while an Approval waits here, and the
-  /// Profile answers by tap; Dictation has no screen for it, so it ends.
+  /// Profile answers by tap. Dictation is left alone.
   void _syncVoiceApprovals(VoiceInput voice) {
+    if (!voice.handsFree) return;
     final bool waiting = _waitingApprovals().isNotEmpty;
-    if (!voice.handsFree) {
-      if (waiting && voice.microphoneOpen) voice.cancel();
-    } else if (waiting) {
+    if (waiting) {
       voice.holdForApproval();
     } else {
       voice.releaseApproval();
@@ -1645,7 +1644,7 @@ class _ThreadScreenState extends State<ThreadScreen>
                 padding: const EdgeInsets.only(bottom: 8),
                 child: _ErrorBanner(message: error),
               ),
-            if (MediaQuery.sizeOf(context).width < 720)
+            if (isPhoneLayout(context))
               _buildPhoneComposerPill(
                 agentName: agentName,
                 canSubmit: canSubmit,

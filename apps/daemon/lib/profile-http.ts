@@ -1,4 +1,4 @@
-import type { IncomingMessage } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   ProfileCredentialsSchema,
   ProfilePasswordSchema,
@@ -16,6 +16,28 @@ export function bearerToken(req: IncomingMessage): string {
   return req.headers.authorization?.startsWith("Bearer ") === true && token.success
     ? token.data
     : "";
+}
+
+type SignedInAccount = NonNullable<ReturnType<ProfileStore["authenticate"]>>;
+
+/**
+ * Opens a voice request: marks the answer uncacheable and cross-origin, then returns the signed-in,
+ * non-temporary account behind the bearer token, or answers 401 and returns undefined.
+ */
+export function voiceAccount(
+  store: ProfileStore,
+  req: IncomingMessage,
+  res: ServerResponse,
+): { account: SignedInAccount; token: string } | undefined {
+  res.setHeader("cache-control", "no-store");
+  res.setHeader("access-control-allow-origin", "*");
+  const token = bearerToken(req);
+  const account = store.authenticate(token);
+  if (account === undefined || account.temporary !== 0) {
+    res.writeHead(401).end();
+    return undefined;
+  }
+  return { account, token };
 }
 
 export async function readJson(req: IncomingMessage, maxBytes = 4096): Promise<unknown> {

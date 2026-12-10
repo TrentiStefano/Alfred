@@ -306,6 +306,13 @@ void main() {
         );
         expect(find.text('First sentence here.'), findsOneWidget);
         expect(shown(tester, 'voice-caption-current'), 'Second');
+        final double slideStart = tester.getTopLeft(previous).dy;
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(
+          tester.getTopLeft(previous).dy,
+          lessThan(slideStart),
+          reason: 'the finished sentence slides up out of the current line',
+        );
         expect(
           tester.getBottomLeft(previous).dy,
           lessThanOrEqualTo(tester.getTopLeft(current).dy),

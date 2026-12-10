@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { detect } from "tinyld";
 import type { ThreadSnapshot } from "@alfred/protocol";
 import type { ProfileAccess } from "./profiles.ts";
-import { bearerToken, readJson } from "./profile-http.ts";
+import { readJson, voiceAccount } from "./profile-http.ts";
 import { localServiceUrl } from "./local-service-url.ts";
 import { speakableSentences, type Speakable } from "./speakable-text.ts";
 
@@ -82,15 +82,10 @@ export function createVoiceReply(synthesisUrl: string, profiles: ProfileAccess) 
   const synthesizing = new Set<string>();
 
   return async (req: IncomingMessage, res: ServerResponse) => {
-    res.setHeader("cache-control", "no-store");
-    res.setHeader("access-control-allow-origin", "*");
+    const signedIn = voiceAccount(profiles.store, req, res);
+    if (signedIn === undefined) return;
+    const { account, token } = signedIn;
     const status = (code: number) => res.writeHead(code).end();
-    const token = bearerToken(req);
-    const account = profiles.store.authenticate(token);
-    if (account === undefined || account.temporary !== 0) {
-      status(401);
-      return;
-    }
 
     if (synthesizing.has(account.id)) {
       status(429);
@@ -219,8 +214,8 @@ export function createVoiceReply(synthesisUrl: string, profiles: ProfileAccess) 
     };
 
     try {
-      const first = await (await profiles.runtimeFor(account.id)).getSnapshot();
       const runtime = await profiles.runtimeFor(account.id);
+      const first = await runtime.getSnapshot();
       const subscription = await runtime.subscribeThread(first.id, poke);
       unsubscribe = () => {
         subscription.unsubscribe();

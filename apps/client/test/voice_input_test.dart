@@ -202,6 +202,25 @@ void main() {
     },
   );
 
+  test(
+    'interrupting while the next sentence is synthesized still stops the reply',
+    () async {
+      await speakTurn();
+      body.add(utf8.encode(_frame(0, 'First.', audio: <int>[1])));
+      await pumpEventQueue();
+      audio.finishClip();
+      await pumpEventQueue();
+      expect(voice.speaking, isFalse, reason: 'waiting for sentence 1');
+
+      voice.interrupt();
+      await pumpEventQueue();
+      expect(aborted, isTrue);
+      expect(interruptions, <Map<String, Object?>>[
+        <String, Object?>{'requestId': 'turn-1', 'afterSentence': 0},
+      ]);
+    },
+  );
+
   test('interrupting when nothing is being spoken reports nothing', () async {
     await speakTurn();
     voice.interrupt();

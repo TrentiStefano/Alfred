@@ -444,9 +444,14 @@ class VoiceInput extends ChangeNotifier {
 
   /// Stops Alfred speaking and, unless Muted, opens the microphone again. The
   /// Thread keeps the whole reply and shows an Interrupted marker after the
-  /// last sentence that played to the end. Does nothing unless Speaking.
+  /// last sentence that played to the end. Does nothing unless a reply is
+  /// being spoken, including the gap while its next sentence is synthesized.
   void interrupt() {
-    if (!speaking) return;
+    final bool betweenSentences =
+        _stage == _Stage.waiting &&
+        _replyAbort != null &&
+        lastFinishedIndex >= 0;
+    if (!speaking && !betweenSentences) return;
     final String? requestId = _replyRequestId;
     if (requestId != null) {
       unawaited(_reportInterruption(requestId, lastFinishedIndex));

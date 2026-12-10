@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { VoiceInterruptRequestSchema } from "@alfred/protocol";
 import type { ProfileAccess } from "./profiles.ts";
-import { bearerToken, readJson } from "./profile-http.ts";
+import { readJson, voiceAccount } from "./profile-http.ts";
 import { sentenceEnds, speakableSentences } from "./speakable-text.ts";
 import { replyText } from "./voice-reply.ts";
 
@@ -13,14 +13,10 @@ import { replyText } from "./voice-reply.ts";
  */
 export function createVoiceInterrupt(profiles: ProfileAccess) {
   return async (req: IncomingMessage, res: ServerResponse) => {
-    res.setHeader("cache-control", "no-store");
-    res.setHeader("access-control-allow-origin", "*");
+    const signedIn = voiceAccount(profiles.store, req, res);
+    if (signedIn === undefined) return;
+    const { account } = signedIn;
     const status = (code: number) => res.writeHead(code).end();
-    const account = profiles.store.authenticate(bearerToken(req));
-    if (account === undefined || account.temporary !== 0) {
-      status(401);
-      return;
-    }
     const request = VoiceInterruptRequestSchema.safeParse(await readJson(req, 2048));
     if (!request.success) {
       status(400);

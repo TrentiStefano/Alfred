@@ -37,7 +37,6 @@ class VoiceModeScreen extends StatelessWidget {
     required this.agent,
     required this.onEnd,
     this.activity,
-    this.outputLevel,
     this.approvals,
   });
 
@@ -51,10 +50,6 @@ class VoiceModeScreen extends StatelessWidget {
 
   /// The current-action line of a running Tool, shown while Thinking.
   final Widget? activity;
-
-  /// The level from 0 to 1 of the reply audio being played. Without it the
-  /// shape pulses on a steady curve while Speaking.
-  final ValueListenable<double>? outputLevel;
 
   /// The Approval cards waiting in the Thread, answered by tap only. While
   /// any show, Voice mode is paused and the microphone is closed.
@@ -98,7 +93,6 @@ class VoiceModeScreen extends StatelessWidget {
                                 phase: phase,
                                 color: ink,
                                 inputLevel: voice.level,
-                                outputLevel: outputLevel,
                               ),
                             ),
                             const SizedBox(height: 32),
@@ -184,13 +178,11 @@ class VoiceShape extends StatefulWidget {
     required this.phase,
     required this.color,
     required this.inputLevel,
-    this.outputLevel,
   });
 
   final VoicePhase phase;
   final Color color;
   final ValueListenable<double> inputLevel;
-  final ValueListenable<double>? outputLevel;
 
   /// Whether this shape is moving: not when Paused, nor with reduce motion.
   bool animatedIn(BuildContext context) =>
@@ -239,7 +231,8 @@ class _VoiceShapeState extends State<VoiceShape>
     final double wave = 0.5 - 0.5 * math.cos(_controller.value * 2 * math.pi);
     return switch (widget.phase) {
       VoicePhase.listening => widget.inputLevel.value,
-      VoicePhase.speaking => widget.outputLevel?.value ?? 0.3 + 0.7 * wave,
+      // No output level is available, so Speaking pulses on a steady curve.
+      VoicePhase.speaking => 0.3 + 0.7 * wave,
       VoicePhase.thinking => wave,
       VoicePhase.paused => 0,
     };
@@ -259,7 +252,6 @@ class _VoiceShapeState extends State<VoiceShape>
           animation: Listenable.merge(<Listenable>[
             _controller,
             widget.inputLevel,
-            ?widget.outputLevel,
           ]),
           builder: (BuildContext context, Widget? _) => CustomPaint(
             key: const ValueKey<String>('voice-shape'),

@@ -145,9 +145,23 @@ class _VoiceCaptionsState extends State<VoiceCaptions>
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           if (previous != null)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: _sentence(context, previous, current: false),
+            // The finished sentence slides up out of the current line's place.
+            TweenAnimationBuilder<double>(
+              key: ValueKey<int>(previous.index),
+              tween: Tween<double>(begin: 1, end: 0),
+              duration: MediaQuery.disableAnimationsOf(context)
+                  ? Duration.zero
+                  : const Duration(milliseconds: 240),
+              curve: Curves.easeOutCubic,
+              builder: (BuildContext context, double t, Widget? child) =>
+                  FractionalTranslation(
+                    translation: Offset(0, t),
+                    child: child,
+                  ),
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: _sentence(context, previous, current: false),
+              ),
             ),
           _sentence(context, current, current: true),
         ],
