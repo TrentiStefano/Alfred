@@ -1122,7 +1122,16 @@ void main() {
       (WidgetTester tester) async {
         final _FakeRules rules = _FakeRules(owner: false)..regrantNotice = true;
         await _pumpSignedIn(tester, rules, viewport.value);
-        await tester.tap(find.byTooltip('Shopping List'));
+        if (viewport.value.width < 720) {
+          await tester.dragFrom(
+            Offset(viewport.value.width - 1, 400),
+            const Offset(-250, 0),
+          );
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Shopping List').last);
+        } else {
+          await tester.tap(find.byTooltip('Shopping List'));
+        }
         await tester.pumpAndSettle();
 
         expect(_regrantNotice, findsOneWidget);
