@@ -19,6 +19,7 @@ import {
   type Interruption,
   type QueuedMessage,
 } from "@alfred/protocol";
+import { ATTACHMENT_CREATE_TOOL_NAME, createdAttachmentsOf } from "./attachment-tools.ts";
 import { HANDOFF_TOOL_NAME, handoffOf } from "./handoff-tool.ts";
 import { sanitizeErrorMessage } from "./sanitize-error.ts";
 
@@ -166,6 +167,20 @@ export function attachmentsOf(data: EntryRecord["data"]): AttachmentRef[] | unde
   if (typeof data !== "object" || data === null || Array.isArray(data)) return undefined;
   const parsed = AttachmentRefSchema.array().min(1).safeParse(data.attachments);
   return parsed.success ? parsed.data : undefined;
+}
+
+/** The Attachments an `attachment_create` result made, which the Agent's next reply shows. */
+export function createdAttachmentsOfEntry(entry: EntryRecord): AttachmentRef[] | undefined {
+  if (!ToolResultEntry.is(entry)) return undefined;
+  const result = entry.model?.[0];
+  if (
+    result?.role !== "toolResult" ||
+    result.toolName !== ATTACHMENT_CREATE_TOOL_NAME ||
+    result.isError
+  ) {
+    return undefined;
+  }
+  return createdAttachmentsOf(result.details);
 }
 
 /** Classify one transcript entry, or `undefined` when it is not part of the visible Thread. */

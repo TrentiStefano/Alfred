@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
+import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { WebSocket } from "ws";
 import {
   createModels,
@@ -14,12 +15,14 @@ import {
 } from "@earendil-works/pi-ai";
 import {
   AgentListSchema,
+  AttachmentListSchema,
   AttachmentSchema,
   ProfileSessionSchema,
   createHelloMessage,
   createSubmitMessage,
   parseDaemonMessage,
   type Attachment,
+  type AttachmentRef,
   type DaemonMessage,
 } from "@alfred/protocol";
 import {
@@ -80,25 +83,35 @@ async function connect(port: number, token: string, threadId?: string): Promise<
 }
 
 const isSnapshot = (m: DaemonMessage) => m.type === "snapshot";
-/** The text of the Agent's next message in the Thread, once it is finished. */
-async function agentReply(client: Client): Promise<string> {
+/** The text and Attachments of the Agent's next message in the Thread, once it is finished. */
+async function agentReply(client: Client): Promise<{ text: string; attachments: AttachmentRef[] }> {
   const started = await client.next(
     (m) => m.type === "delta" && m.event.kind === "turn_start" && m.event.role === "agent",
   );
   const messageId =
     started.type === "delta" && started.event.kind === "turn_start" ? started.event.messageId : "";
   let text = "";
+  let attachments: AttachmentRef[] =
+    started.type === "delta" && started.event.kind === "turn_start"
+      ? (started.event.attachments ?? [])
+      : [];
   for (;;) {
     const message = await client.next(
       (m) =>
         m.type === "delta" &&
         "messageId" in m.event &&
         m.event.messageId === messageId &&
-        (m.event.kind === "text_delta" || m.event.kind === "turn_finish"),
+        (m.event.kind === "text_delta" ||
+          m.event.kind === "turn_start" ||
+          m.event.kind === "turn_finish"),
     );
     if (message.type !== "delta") continue;
+    if (message.event.kind === "turn_start") {
+      text = message.event.text ?? "";
+      attachments = message.event.attachments ?? attachments;
+    }
     if (message.event.kind === "text_delta") text += message.event.delta;
-    if (message.event.kind === "turn_finish") return text;
+    if (message.event.kind === "turn_finish") return { text, attachments };
   }
 }
 
@@ -130,8 +143,21 @@ const agentFile = (name: string, model: string, body: string, connectors = false
   `---\nname: ${name}\ndescription: ${name}.\nmodel: ${model}\n${connectors ? "connectors: [SearXNG]\n" : ""}---\n\n${body}\n`;
 
 /** A fake Environment host that only remembers each Agent's Attachments folder. */
-function fakeEnvironments() {
+function fakeEnvironments(files: Record<string, Buffer> = {}) {
   const folders = new Map<string, string>();
+  /** The part of an execution environment that Attachment creation reads files through. */
+  const executionEnv = {
+    id: "fake-env",
+    cwd: "/work",
+    readBinaryFile: (path: string) => {
+      const bytes = files[path];
+      return Promise.resolve(
+        bytes === undefined
+          ? { ok: false as const, error: new Error(`${path} not found`) }
+          : { ok: true as const, value: new Uint8Array(bytes) },
+      );
+    },
+  } as unknown as ExecutionEnv;
   const host: EnvironmentHost = {
     open(spec): AgentEnvironment {
       if (spec.attachmentsDir !== undefined) folders.set(spec.agentId, spec.attachmentsDir);
@@ -140,6 +166,7 @@ function fakeEnvironments() {
         name: `fake-${spec.agentId}`,
         connectors: spec.connectors,
         callTool: () => Promise.resolve({ isError: false, text: "" }),
+        executionEnv: () => Promise.resolve(executionEnv),
         close: () => Promise.resolve(),
       };
     },
@@ -275,9 +302,27 @@ async function startDaemon(script: {
           ...(attachments === undefined ? {} : { attachments }),
         }),
       );
-      while ((await agentReply(client)) !== reply) {
-        // A step before the Agent's final words, such as a Tool call.
+      for (;;) {
+        const answer = await agentReply(client);
+        // Anything else is a step before the Agent's final words, such as a Tool call.
+        if (answer.text === reply) return answer.attachments;
       }
+    },
+    /** What a second device sees of `threadId`: its Agent's messages, as a fresh snapshot shows them. */
+    async agentMessages(threadId = "main") {
+      const client = await connect(port, token, threadId);
+      clients.push(client);
+      const snapshot = await client.next(isSnapshot);
+      return snapshot.type === "snapshot"
+        ? snapshot.thread.messages.filter((message) => message.role === "agent")
+        : [];
+    },
+    /** The Profile's Attachments, as `/auth/attachments` lists them. */
+    async list(): Promise<Attachment[]> {
+      const response = await fetch(`${origin}/auth/attachments`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      return AttachmentListSchema.parse(await response.json()).attachments;
     },
   };
 }
@@ -413,4 +458,129 @@ it("puts the Attachments an Agent may read in its Environment, read-only, and ta
   await daemon.remove(photo.id);
   expect(environments.filesOf("main")).toEqual([]);
   expect(environments.filesOf("diary")).toEqual([]);
+});
+
+it("lets an Agent create an Attachment from text, and shows it in its reply on every device", async () => {
+  let result = "";
+  const daemon = await startDaemon({
+    main: [
+      call("attachment_create", { name: "plan.md", text: "# Plan\nbuy tea\n" }, "c1"),
+      (context) => {
+        result = textOf(lastToolResult(context));
+        return fauxAssistantMessage("Here is the plan.");
+      },
+    ],
+  });
+
+  const live = await daemon.send("Write me a plan", "req-1", "Here is the plan.");
+
+  const stored = await daemon.list();
+  expect(stored).toHaveLength(1);
+  expect(stored[0]).toMatchObject({
+    name: "plan.md",
+    kind: "file",
+    source: "agent",
+    agentId: "main",
+    threadId: "main",
+  });
+  expect(result).toContain(stored[0]?.id);
+  expect(live.map((ref) => ref.name)).toEqual(["plan.md"]);
+  const replies = await daemon.agentMessages();
+  const reply = replies.find((message) => message.text === "Here is the plan.");
+  expect(reply?.attachments?.map((ref) => ref.id)).toEqual([stored[0]?.id]);
+});
+
+it("lets an Agent create an Attachment from a file in its Environment", async () => {
+  const environments = fakeEnvironments({ "/work/report.csv": Buffer.from("a,b\n1,2\n") });
+  const daemon = await startDaemon({
+    environments: environments.host,
+    main: [
+      call("attachment_create", { path: "/work/report.csv" }, "c1"),
+      fauxAssistantMessage("Report attached."),
+    ],
+  });
+
+  await daemon.send("Send the report", "req-1", "Report attached.");
+
+  const stored = await daemon.list();
+  expect(stored.map((a) => [a.name, a.mediaType, a.source])).toEqual([
+    ["report.csv", "text/csv", "agent"],
+  ]);
+  const reply = (await daemon.agentMessages()).find((m) => m.text === "Report attached.");
+  expect(reply?.attachments?.map((ref) => ref.name)).toEqual(["report.csv"]);
+});
+
+it("refuses to create an Attachment from a bad name, or from a path without an Environment", async () => {
+  const seen: ToolResultMessage[] = [];
+  const daemon = await startDaemon({
+    main: [
+      call("attachment_create", { name: "run.exe", text: "hi" }, "c1"),
+      (context) => {
+        seen.push(lastToolResult(context));
+        return call("attachment_create", { path: "/work/a.txt" }, "c2");
+      },
+      (context) => {
+        seen.push(lastToolResult(context));
+        return fauxAssistantMessage("Could not.");
+      },
+    ],
+  });
+
+  await daemon.send("Make files", "req-1", "Could not.");
+
+  expect(seen.map((result) => result.isError)).toEqual([true, true]);
+  expect(textOf(seen[0] as ToolResultMessage)).toContain(".txt");
+  expect(textOf(seen[1] as ToolResultMessage)).toContain("Environment");
+  expect(await daemon.list()).toEqual([]);
+});
+
+it("refuses to create an Attachment from an Environment file over 10 MB, with the store's words", async () => {
+  let refused: ToolResultMessage | undefined;
+  const environments = fakeEnvironments({
+    "/work/big.txt": Buffer.alloc(10 * 1024 * 1024 + 1, "x"),
+  });
+  const daemon = await startDaemon({
+    environments: environments.host,
+    main: [
+      call("attachment_create", { path: "/work/big.txt" }, "c1"),
+      (context) => {
+        refused = lastToolResult(context);
+        return fauxAssistantMessage("Too big.");
+      },
+    ],
+  });
+
+  await daemon.send("Send the big file", "req-1", "Too big.");
+
+  expect(refused?.isError).toBe(true);
+  expect(textOf(refused as ToolResultMessage)).toBe("Attachments can be at most 10 MB.");
+  expect(await daemon.list()).toEqual([]);
+});
+
+it("lets the Main Agent list an Attachment a Subagent created", async () => {
+  let listed = "";
+  const daemon = await startDaemon({
+    main: [
+      call("attachments_list", {}, "l1"),
+      (context) => {
+        listed = textOf(lastToolResult(context));
+        return fauxAssistantMessage("Listed.");
+      },
+    ],
+    diary: [
+      call("attachment_create", { name: "entry.txt", text: "dear diary" }, "c1"),
+      fauxAssistantMessage("Written."),
+    ],
+  });
+
+  await daemon.send("Write an entry", "req-1", "Written.", daemon.diaryThread);
+  await daemon.send("What is there?", "req-2", "Listed.");
+
+  const stored = await daemon.list();
+  expect(stored[0]).toMatchObject({
+    source: "agent",
+    agentId: "diary",
+    threadId: daemon.diaryThread,
+  });
+  expect(listed).toContain(`${stored[0]?.id ?? ""}: entry.txt`);
 });

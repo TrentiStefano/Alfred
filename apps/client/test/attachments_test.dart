@@ -524,6 +524,43 @@ void main() {
       expect(opened.single.$1.mediaType, 'application/pdf');
       expect(opened.single.$2, _png);
     });
+
+    testWidgets(
+      'on $where, an Attachment the Agent created shows in its reply',
+      (WidgetTester tester) async {
+        final List<(AttachmentRef, Uint8List)> opened =
+            <(AttachmentRef, Uint8List)>[];
+        await _pump(
+          tester,
+          phone: phone,
+          opener: (AttachmentRef ref, Uint8List bytes) async =>
+              opened.add((ref, bytes)),
+          messages: const <ThreadMessage>[
+            ThreadMessage(
+              id: 'entry-2',
+              role: ThreadMessageRole.agent,
+              text: 'Here is the plan.',
+              status: ThreadMessageStatus.complete,
+              createdAt: '2026-12-10T09:00:00.000Z',
+              attachments: <AttachmentRef>[
+                AttachmentRef(
+                  id: 'att_file0002',
+                  name: 'plan.md',
+                  kind: AttachmentKind.file,
+                  mediaType: 'text/markdown',
+                  size: 512,
+                ),
+              ],
+            ),
+          ],
+        );
+        expect(find.text('Here is the plan.'), findsOneWidget);
+        expect(find.text('plan.md · 512 B'), findsOneWidget);
+        await tester.tap(find.text('plan.md · 512 B'));
+        await tester.pumpAndSettle();
+        expect(opened.single.$1.id, 'att_file0002');
+      },
+    );
   }
 
   testWidgets("a file that can't be opened says so", (

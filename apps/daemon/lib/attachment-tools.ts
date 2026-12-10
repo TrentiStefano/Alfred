@@ -1,9 +1,18 @@
-import { defineExtension, type ToolRegistration } from "@earendil-works/pi-durable";
+import { posix } from "node:path";
+import type { Context } from "@earendil-works/chord/context";
+import {
+  defineExtension,
+  type ToolExecutionApi,
+  type ToolRegistration,
+} from "@earendil-works/pi-durable";
 import { obj, opt, str, type Schema } from "@earendil-works/pi-schema";
 import type { RiskLevel } from "@alfred/plugin-sdk";
+import { AttachmentRefSchema, type AttachmentRef } from "@alfred/protocol";
 import { environmentPathOf } from "./attachment-mount.ts";
 import {
+  AttachmentRefusalError,
   MODEL_CANNOT_SEE_IMAGES,
+  toRef,
   type AttachmentFilter,
   type AttachmentReader,
   type AttachmentStore,
@@ -12,6 +21,16 @@ import {
 
 export const ATTACHMENTS_LIST_TOOL_NAME = "attachments_list";
 export const ATTACHMENT_READ_TOOL_NAME = "attachment_read";
+export const ATTACHMENT_CREATE_TOOL_NAME = "attachment_create";
+
+/** The names an Agent may give text it writes: the types the store reads as text. */
+const TEXT_NAME = /\.(txt|md|markdown|csv|json)$/i;
+
+interface CreateArgs {
+  path?: string;
+  name?: string;
+  text?: string;
+}
 
 const NOT_AVAILABLE = "That attachment isn't available to you.";
 
@@ -43,6 +62,8 @@ export function createAttachmentTools(
   seesImages: () => boolean,
   /** Whether the Agent has an Environment, where its Attachments are files too. */
   inEnvironment = false,
+  /** The Thread the conversation of a call serves, for the Attachments it creates. */
+  threadOf?: (conversationId: string) => string | undefined,
 ) {
   const list = {
     name: ATTACHMENTS_LIST_TOOL_NAME,
@@ -103,5 +124,69 @@ export function createAttachmentTools(
     },
   } satisfies ToolRegistration<Schema<{ id: string }>> & { risk: RiskLevel };
 
-  return defineExtension({ name: "alfred_attachments", tools: [list, read] });
+  const create = {
+    name: ATTACHMENT_CREATE_TOOL_NAME,
+    description:
+      "Create an attachment the Profile sees in your reply: either a file from your Environment (give its path), or text you write (give a name ending in .txt, .md, .markdown, .csv or .json, and the text). At most 10 MB. Risk level: read.",
+    parameters: obj({
+      path: opt(str({ minLength: 1, maxLength: 4096 })),
+      name: opt(str({ minLength: 1, maxLength: 255 })),
+      text: opt(str()),
+    }),
+    risk: "read" as const,
+    execute: async (args: CreateArgs, api: ToolExecutionApi, context: Context) => {
+      const failure = (message: string) => ({ output: text(message), isError: true });
+      let name: string;
+      let bytes: Buffer;
+      if (args.path !== undefined) {
+        if (api.env === undefined) {
+          return failure("You have no Environment to read a file from; give a name and text.");
+        }
+        const file = await api.env.readBinaryFile(args.path, context);
+        if (!file.ok) return failure(`Could not read ${args.path}: ${file.error.message}`);
+        name = posix.basename(args.path);
+        bytes = Buffer.from(file.value);
+      } else if (args.name !== undefined && args.text !== undefined) {
+        if (!TEXT_NAME.test(args.name)) {
+          return failure(
+            "An attachment from text needs a name ending in .txt, .md, .markdown, .csv or .json.",
+          );
+        }
+        name = args.name;
+        bytes = Buffer.from(args.text, "utf8");
+      } else {
+        return failure("Give either a path, or a name and text.");
+      }
+      try {
+        const threadId = threadOf?.(String(api.conversationId));
+        const stored = await attachments.add(profileId, {
+          name,
+          mediaType: "application/octet-stream",
+          bytes,
+          source: "agent",
+          agentId: reader.agentId,
+          ...(threadId !== undefined ? { threadId } : {}),
+        });
+        const ref = toRef(stored);
+        return {
+          output: text(`Created attachment ${stored.id}: ${stored.name}. It shows in your reply.`),
+          details: { attachments: [ref] },
+        };
+      } catch (error) {
+        if (error instanceof AttachmentRefusalError) return failure(error.message);
+        throw error;
+      }
+    },
+  } satisfies ToolRegistration<Schema<CreateArgs>> & { risk: RiskLevel };
+
+  return defineExtension({ name: "alfred_attachments", tools: [list, read, create] });
+}
+
+/** The Attachments an `attachment_create` result's details say it made. */
+export function createdAttachmentsOf(details: unknown): AttachmentRef[] | undefined {
+  if (typeof details !== "object" || details === null || !("attachments" in details)) {
+    return undefined;
+  }
+  const parsed = AttachmentRefSchema.array().min(1).safeParse(details.attachments);
+  return parsed.success ? parsed.data : undefined;
 }

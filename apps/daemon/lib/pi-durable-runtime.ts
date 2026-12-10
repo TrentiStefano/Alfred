@@ -30,6 +30,7 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import {
   DEFAULT_MAIN_THREAD_ID,
   type AgentActivity,
+  type AttachmentRef,
   type DeltaEvent,
   type Interruption,
   type QueuedMessage,
@@ -61,6 +62,7 @@ import {
   interruptionNote,
   interruptionOf,
   type InterruptionRecord,
+  createdAttachmentsOfEntry,
   projectEntry,
   projectLiveGeneration,
   projectQueued,
@@ -207,8 +209,11 @@ function mapEntriesToMessages(
   const messages: ThreadMessage[] = [];
   let lastTerminalAssistantEntryId: number | undefined;
   let lastCreatedAt: string | undefined;
+  /** Attachments the Agent created since its last reply, which its next reply shows. */
+  let created: AttachmentRef[] = [];
 
   for (const entry of entries) {
+    created.push(...(createdAttachmentsOfEntry(entry) ?? []));
     const projected = projectEntry(entry);
     if (projected === undefined || projected.kind === "interruption") {
       continue;
@@ -240,8 +245,10 @@ function mapEntriesToMessages(
         role: "agent",
         text: projected.text,
         status: projected.status,
+        ...(projected.status === "complete" && created.length > 0 ? { attachments: created } : {}),
         createdAt: projected.createdAt,
       });
+      if (projected.status === "complete") created = [];
     }
   }
 
@@ -436,6 +443,7 @@ export async function createPiDurableAgentRuntime(
         { agentId, isMain: agentId === MAIN_AGENT_ID },
         () => modelSeesImages(),
         environment !== undefined,
+        (conversationId) => threadOf(conversationId) ?? mainThreadId,
       ),
     );
   }
@@ -555,10 +563,13 @@ export async function createPiDurableAgentRuntime(
     let activeGeneration: ActiveGenerationState | undefined;
     let lastEmittedFailureTaskId: string | undefined;
     let cachedActivity = activityOf(cachedLive);
+    /** Attachments the Agent created since its last reply, which its next reply shows. */
+    let createdAttachments: AttachmentRef[] = [];
 
     // Seed state from persisted transcript before starting the live watcher.
     for (const entry of cachedEntries) {
       lastProcessedEntryId = Math.max(lastProcessedEntryId, entry.id);
+      createdAttachments.push(...(createdAttachmentsOfEntry(entry) ?? []));
       const projected = projectEntry(entry);
       if (projected === undefined || projected.kind === "interruption") {
         continue;
@@ -566,6 +577,7 @@ export async function createPiDurableAgentRuntime(
       lastCreatedAt = projected.createdAt;
       if (projected.kind === "agent") {
         lastTerminalAssistantEntryId = projected.entryId;
+        if (projected.status === "complete") createdAttachments = [];
       }
     }
     const seededGeneration = projectLiveGeneration(cachedLive);
@@ -618,6 +630,7 @@ export async function createPiDurableAgentRuntime(
         }
         lastProcessedEntryId = entry.id;
 
+        createdAttachments.push(...(createdAttachmentsOfEntry(entry) ?? []));
         const projected = projectEntry(entry);
         if (projected === undefined) {
           continue;
@@ -683,7 +696,19 @@ export async function createPiDurableAgentRuntime(
           const remaining = projected.text.startsWith(alreadyEmitted)
             ? projected.text.slice(alreadyEmitted.length)
             : projected.text;
-          if (remaining.length > 0) {
+          if (createdAttachments.length > 0) {
+            // A turn_start carries the Attachments, and a repeated one restarts the message with
+            // its whole text, so this one is the message as it will stay.
+            emitDelta({
+              kind: "turn_start",
+              messageId,
+              role: "agent",
+              text: projected.text,
+              attachments: createdAttachments,
+              createdAt: projected.createdAt,
+            });
+            createdAttachments = [];
+          } else if (remaining.length > 0) {
             emitDelta({
               kind: "text_delta",
               messageId,
