@@ -63,7 +63,90 @@
     return { name: file.name, type: file.type, data: new Uint8Array(await file.arrayBuffer()) };
   }
 
+  const EXTENSION_TYPES = {
+    txt: "text/plain",
+    md: "text/markdown",
+    markdown: "text/markdown",
+    csv: "text/csv",
+    json: "application/json",
+    pdf: "application/pdf",
+  };
+
+  /** The file with a media type, taken from its extension when the browser gave none. */
+  function typed(file) {
+    if (file.type) return file;
+    const dot = file.name.lastIndexOf(".");
+    const type = dot > 0 ? EXTENSION_TYPES[file.name.slice(dot + 1).toLowerCase()] : undefined;
+    return type ? new File([file], file.name, { type }) : file;
+  }
+
+  async function prepare(files, maxPhotoSide) {
+    const out = [];
+    for (const original of files) {
+      const file = typed(original);
+      out.push(await picked(file.type.startsWith("image/") ? await downscale(file, maxPhotoSide) : file));
+    }
+    return out;
+  }
+
+  function carriesFiles(event) {
+    return Array.from((event.dataTransfer && event.dataTransfer.types) || []).includes("Files");
+  }
+
   window.alfredAttach = {
+    /**
+     * Delivers files dropped on the window and images or files pasted into it, until the returned
+     * function is called. `onFiles` gets `[{name, type, data}]`; `onHover` gets whether a drag is over the window.
+     */
+    listen(onFiles, onHover, maxPhotoSide) {
+      let depth = 0;
+      const deliver = async (files) => {
+        if (files.length > 0) onFiles(await prepare(files, maxPhotoSide));
+      };
+      const onDragEnter = (event) => {
+        if (!carriesFiles(event)) return;
+        event.preventDefault();
+        depth += 1;
+        onHover(true);
+      };
+      const onDragOver = (event) => {
+        if (!carriesFiles(event)) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+      };
+      const onDragLeave = (event) => {
+        if (!carriesFiles(event)) return;
+        depth = Math.max(0, depth - 1);
+        if (depth === 0) onHover(false);
+      };
+      const onDrop = (event) => {
+        if (!carriesFiles(event)) return;
+        event.preventDefault();
+        depth = 0;
+        onHover(false);
+        void deliver(Array.from(event.dataTransfer.files || []));
+      };
+      const onPaste = (event) => {
+        const files = Array.from((event.clipboardData && event.clipboardData.files) || []);
+        if (files.length === 0) return;
+        event.preventDefault();
+        void deliver(files);
+      };
+      document.addEventListener("dragenter", onDragEnter);
+      document.addEventListener("dragover", onDragOver);
+      document.addEventListener("dragleave", onDragLeave);
+      document.addEventListener("drop", onDrop);
+      document.addEventListener("paste", onPaste);
+      return () => {
+        document.removeEventListener("dragenter", onDragEnter);
+        document.removeEventListener("dragover", onDragOver);
+        document.removeEventListener("dragleave", onDragLeave);
+        document.removeEventListener("drop", onDrop);
+        document.removeEventListener("paste", onPaste);
+        onHover(false);
+      };
+    },
+
     /** Resolves with `[{name, type, data}]`: empty when the person cancels. */
     async pick(source, maxPhotoSide) {
       const files = await choose(source);
