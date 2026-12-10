@@ -6855,10 +6855,13 @@ void main() {
         rules: () => const <Map<String, Object?>>[],
       );
 
-      // Right-edge swipe on the Thread neither opens Navigation nor navigates.
+      // Right-edge swipe on the Thread opens the Modules panel, not Navigation.
       await tester.dragFrom(const Offset(389, 400), const Offset(-250, 0));
       await tester.pumpAndSettle();
       expect(find.text('Settings'), findsNothing);
+      expect(find.text('Modules'), findsOneWidget);
+      await tester.tapAt(const Offset(40, 400));
+      await tester.pumpAndSettle();
       expect(find.byTooltip('Navigation'), findsOneWidget);
 
       // Right-edge swipe on a secondary page (Settings) does not pop it.
@@ -7057,4 +7060,164 @@ void main() {
       });
     },
   );
+
+  group('iPhone Modules panel', () {
+    Future<_FakeWebSocketChannel> pumpModulesThread(
+      WidgetTester tester, {
+      required Size size,
+      bool shoppingListAvailable = true,
+      int shoppingListStatus = 200,
+    }) async {
+      _setViewport(tester, size);
+      final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ThreadScreen(
+            daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+            sessionToken: 'test-token',
+            httpClient: MockClient((http.Request request) async {
+              if (request.url.path == '/auth/shopping-list') {
+                return shoppingListAvailable && shoppingListStatus == 200
+                    ? http.Response(
+                        jsonEncode(<String, Object?>{
+                          'enabled': true,
+                          'access': 'edit',
+                          'pinned': false,
+                          'items': <Object?>[],
+                        }),
+                        200,
+                      )
+                    : http.Response(
+                        '{"error":"unavailable"}',
+                        shoppingListStatus == 200 ? 404 : shoppingListStatus,
+                      );
+              }
+              return switch (request.url.path) {
+                '/health' => http.Response(
+                  '{"ok":true,"service":"alfred-daemon","protocolVersion":1}',
+                  200,
+                ),
+                _ => http.Response('{}', 404),
+              };
+            }),
+            webSocketChannelFactory: (Uri _) => channel,
+          ),
+        ),
+      );
+      await tester.pump();
+      channel.sendFromServer(
+        const DaemonSnapshotMessage(
+          protocolVersion: 1,
+          seq: 0,
+          thread: ThreadSnapshot(
+            id: kDefaultMainThreadId,
+            agentName: kDefaultMainAgentName,
+            status: ThreadStatus.idle,
+            messages: <ThreadMessage>[],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      return channel;
+    }
+
+    testWidgets(
+      'right-edge swipe opens Modules panel, Shopping List card opens stacked page, and closing gestures work at 390x844',
+      (WidgetTester tester) async {
+        await pumpModulesThread(tester, size: const Size(390, 844));
+
+        // Swipe in from right edge to open Modules panel.
+        await tester.dragFrom(const Offset(389, 400), const Offset(-250, 0));
+        await tester.pumpAndSettle();
+        expect(find.text('Modules'), findsOneWidget);
+        final Finder shoppingCard = find.text('Shopping List').last;
+        expect(shoppingCard, findsOneWidget);
+        expect(find.bySemanticsLabel('Shopping List'), findsAtLeastNWidgets(1));
+
+        // Tap outside closes the panel.
+        await tester.tapAt(const Offset(30, 400));
+        await tester.pumpAndSettle();
+        expect(find.text('Modules'), findsNothing);
+
+        // Swipe right closes the panel.
+        await tester.dragFrom(const Offset(389, 400), const Offset(-250, 0));
+        await tester.pumpAndSettle();
+        expect(find.text('Modules'), findsOneWidget);
+        await tester.dragFrom(const Offset(250, 400), const Offset(200, 0));
+        await tester.pumpAndSettle();
+        expect(find.text('Modules'), findsNothing);
+
+        // System back closes the panel.
+        await tester.dragFrom(const Offset(389, 400), const Offset(-250, 0));
+        await tester.pumpAndSettle();
+        expect(find.text('Modules'), findsOneWidget);
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(find.text('Modules'), findsNothing);
+
+        // Tapping the Shopping List card closes the panel and opens ShoppingListScreen.
+        await tester.dragFrom(const Offset(389, 400), const Offset(-250, 0));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Shopping List').last);
+        await tester.pumpAndSettle();
+        expect(find.byType(ShoppingListScreen), findsOneWidget);
+
+        // Left-edge back swipe returns to the Thread.
+        await tester.dragFrom(const Offset(1, 300), const Offset(300, 0));
+        await tester.pumpAndSettle();
+        expect(find.byType(ShoppingListScreen), findsNothing);
+        expect(find.byTooltip('Navigation'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Navigation drawer Modules entry opens the same panel, and reduced motion shows it cleanly',
+      (WidgetTester tester) async {
+        tester.platformDispatcher.accessibilityFeaturesTestValue =
+            const FakeAccessibilityFeatures(disableAnimations: true);
+        addTearDown(
+          tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+        );
+        await pumpModulesThread(tester, size: const Size(390, 844));
+
+        await tester.tap(find.byTooltip('Navigation'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Modules'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(tester.getTopRight(find.byType(Drawer).last).dx, 390);
+        await tester.pumpAndSettle();
+        expect(find.text('Modules'), findsOneWidget);
+        expect(find.text('Shopping List'), findsAtLeastNWidgets(1));
+      },
+    );
+
+    testWidgets(
+      'Modules panel shows empty state when Profile has no Module access at 390x844',
+      (WidgetTester tester) async {
+        await pumpModulesThread(
+          tester,
+          size: const Size(390, 844),
+          shoppingListAvailable: false,
+          shoppingListStatus: 403,
+        );
+
+        await tester.dragFrom(const Offset(389, 400), const Offset(-250, 0));
+        await tester.pumpAndSettle();
+        expect(find.text('Modules'), findsOneWidget);
+        expect(find.text('No Modules available'), findsOneWidget);
+      },
+    );
+
+    testWidgets('Desktop layout at 1280x800 shows no Modules panel', (
+      WidgetTester tester,
+    ) async {
+      await pumpModulesThread(tester, size: const Size(1280, 800));
+
+      await tester.dragFrom(const Offset(1279, 400), const Offset(-250, 0));
+      await tester.pumpAndSettle();
+      expect(find.text('No Modules available'), findsNothing);
+      expect(find.byType(Drawer), findsNothing);
+    });
+  });
 }
