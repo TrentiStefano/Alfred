@@ -17,14 +17,17 @@ import 'floating_surface.dart';
 import 'handoff_card.dart';
 import 'health_screen.dart';
 import 'host_update_settings.dart';
+import 'interruption_markers.dart';
 import 'notifications.dart';
 import 'permissions_screen.dart';
+import 'phone_route.dart';
 import 'push_bridge.dart';
 import 'profile_client.dart';
 import 'shopping_list_screen.dart';
 import 'ws_client.dart';
 import 'web_install.dart';
 import 'voice_input.dart';
+import 'voice_mode_screen.dart';
 import 'voice_audio.dart';
 import 'ws_protocol.dart';
 
@@ -109,8 +112,10 @@ class _ThreadScreenState extends State<ThreadScreen>
   /// Permissions from a link.
   int _settingsRequest = 0;
   // A notification's deep link opens the Approvals inbox on that Approval.
-  late bool _showApprovals = widget.initialApprovalId != null;
-  late String? _approvalsFocus = widget.initialApprovalId;
+  // On the phone it opens as a page instead; see [didChangeDependencies].
+  bool _showApprovals = false;
+  String? _approvalsFocus;
+  bool _deepLinkHandled = false;
   AgentAppearance? _savedAppearance;
   bool _appearanceLoaded = false;
   int _appearanceRequest = 0;
@@ -433,7 +438,23 @@ class _ThreadScreenState extends State<ThreadScreen>
   /// Opens the Permissions page from a link elsewhere, such as the Shopping
   /// List's settings: in Settings on the desktop, as a page on a phone.
   void _openPermissions() {
-    if (_profiles == null) return;
+    final ProfileClient? profiles = _profiles;
+    final String? token = widget.sessionToken;
+    if (profiles == null) return;
+    if (isPhoneLayout(context)) {
+      if (token == null) return;
+      unawaited(
+        pushPhonePage<void>(
+          context,
+          (BuildContext page) => _permissionsPage(
+            profiles,
+            token,
+            onBack: () => unawaited(Navigator.of(page).maybePop()),
+          ),
+        ),
+      );
+      return;
+    }
     setState(() {
       _showShoppingList = false;
       _showPermissions = true;
@@ -441,29 +462,104 @@ class _ThreadScreenState extends State<ThreadScreen>
     });
   }
 
+  Widget _permissionsPage(
+    ProfileClient profiles,
+    String token, {
+    required VoidCallback onBack,
+  }) => PermissionsScreen(
+    key: ValueKey<String>('permissions-$token'),
+    client: _client,
+    profiles: profiles,
+    token: token,
+    owner: widget.owner,
+    onBack: onBack,
+  );
+
+  Widget _shoppingListPage(String token, {required VoidCallback onBack}) =>
+      ShoppingListScreen(
+        key: ValueKey<String>('shopping-list-$token'),
+        baseUri: widget.daemonBaseUri,
+        token: token,
+        httpClient: widget.httpClient,
+        onBack: onBack,
+        onPinnedChanged: (bool pinned) =>
+            setState(() => _shoppingListPinned = pinned),
+        onOpenPermissions: _profiles == null ? null : _openPermissions,
+      );
+
+  Widget _approvalsPage({
+    required String? focusId,
+    required VoidCallback onBack,
+    required VoidCallback onShowAll,
+  }) => ApprovalsScreen(
+    client: _client,
+    focusId: focusId,
+    onBack: onBack,
+    onShowAll: onShowAll,
+    canAllowFromNowOn: _canAllowFromNowOn,
+    agentOf: _agentOf,
+  );
+
+  /// Opens the Shopping List: a page on the phone, in place on the Desktop.
+  void _openShoppingList() {
+    final String? token = widget.sessionToken;
+    if (!isPhoneLayout(context)) {
+      setState(() => _showShoppingList = true);
+      return;
+    }
+    if (token == null) return;
+    unawaited(
+      pushPhonePage<void>(
+        context,
+        (BuildContext page) => _shoppingListPage(
+          token,
+          onBack: () => unawaited(Navigator.of(page).maybePop()),
+        ),
+      ),
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_deepLinkHandled) return;
+    _deepLinkHandled = true;
+    final String? approvalId = widget.initialApprovalId;
+    if (approvalId == null) return;
+    // A notification's deep link opens the Approvals inbox on that Approval,
+    // with the Thread beneath on the phone.
+    if (isPhoneLayout(context)) {
+      WidgetsBinding.instance.addPostFrameCallback((Duration _) {
+        if (mounted) _openApprovals(focus: approvalId);
+      });
+    } else {
+      _showApprovals = true;
+      _approvalsFocus = approvalId;
+    }
+  }
+
   void _onPermissionsRequested() => _openPermissions();
 
   void _openHealthScreen() {
     unawaited(
-      Navigator.of(context).push<void>(
-        MaterialPageRoute<void>(
-          builder: (BuildContext _) => HealthCheckScreen(
-            daemonBaseUri: widget.daemonBaseUri,
-            httpClient: widget.httpClient,
-            toggleTheme: widget.toggleTheme,
-            notifications: _notifications,
-            desktopUpdates: widget.desktopUpdateSettings,
-            hostSettings: _hostSettings(),
-            dictationSettings: _voice == null
-                ? null
-                : DictationSettingsTile(settings: _dictation),
-            onPermissions: _profiles == null
-                ? null
-                : () {
-                    Navigator.of(context).pop();
-                    setState(() => _showPermissions = true);
-                  },
-          ),
+      pushPhonePage<void>(
+        context,
+        (BuildContext _) => HealthCheckScreen(
+          daemonBaseUri: widget.daemonBaseUri,
+          httpClient: widget.httpClient,
+          toggleTheme: widget.toggleTheme,
+          notifications: _notifications,
+          desktopUpdates: widget.desktopUpdateSettings,
+          hostSettings: _hostSettings(),
+          dictationSettings: _voice == null
+              ? null
+              : DictationSettingsTile(settings: _dictation),
+          onPermissions: _profiles == null
+              ? null
+              : () {
+                  Navigator.of(context).pop();
+                  _openPermissions();
+                },
         ),
       ),
     );
@@ -608,11 +704,27 @@ class _ThreadScreenState extends State<ThreadScreen>
     return saved;
   }
 
-  Future<void> _editAgent(AgentAppearance appearance) async {
-    final AgentAppearance? saved = await showDialog<AgentAppearance>(
+  /// Shows the Agent editor: a page on the phone, a dialog elsewhere.
+  Future<AgentAppearance?> _showAgentEditor(
+    AgentEditor Function(bool page) editor,
+  ) {
+    if (isPhoneLayout(context)) {
+      return pushPhonePage<AgentAppearance>(
+        context,
+        (BuildContext _) => editor(true),
+      );
+    }
+    return showDialog<AgentAppearance>(
       context: context,
-      builder: (BuildContext context) => AgentEditor(
+      builder: (BuildContext _) => editor(false),
+    );
+  }
+
+  Future<void> _editAgent(AgentAppearance appearance) async {
+    final AgentAppearance? saved = await _showAgentEditor(
+      (bool page) => AgentEditor(
         appearance: appearance,
+        asPage: page,
         onSave:
             widget.saveAgentAppearance ??
             (_appearanceLoaded ? _saveAgentAppearance : null),
@@ -626,10 +738,10 @@ class _ThreadScreenState extends State<ThreadScreen>
   Future<void> _editSubagent(AgentSummary subagent) async {
     final ProfileClient? profiles = _profiles;
     final String? token = widget.sessionToken;
-    final AgentAppearance? saved = await showDialog<AgentAppearance>(
-      context: context,
-      builder: (BuildContext context) => AgentEditor(
+    final AgentAppearance? saved = await _showAgentEditor(
+      (bool page) => AgentEditor(
         appearance: subagent.appearance,
+        asPage: page,
         onSave: profiles == null || token == null
             ? null
             : (AgentAppearance appearance) => profiles.saveAgentAppearance(
@@ -678,7 +790,7 @@ class _ThreadScreenState extends State<ThreadScreen>
             status == ThreadConnectionStatus.disconnected ||
             status == ThreadConnectionStatus.error;
 
-        final bool wide = MediaQuery.sizeOf(context).width >= 720;
+        final bool wide = MediaQuery.sizeOf(context).width >= kWideLayoutWidth;
         final TargetPlatform? menuPlatform = desktopMenuPlatform;
         final bool delegated = thread?.kind == ThreadKind.delegated;
         final List<Widget> banners = <Widget>[
@@ -708,18 +820,49 @@ class _ThreadScreenState extends State<ThreadScreen>
             ),
           _buildWaiting(),
         ];
-        final Widget threadView = Scaffold(
+        final Widget threadScaffold = Scaffold(
           // The transcript scrolls beneath the floating header.
           extendBodyBehindAppBar: true,
+          // The phone's Navigation menu: a left drawer pulled out by a drag
+          // from the left edge strip (20 pt plus the left safe-area inset),
+          // which follows the finger, or opened by the header button. Only
+          // the Thread has it; pushed pages own that edge for their back swipe.
+          drawer: wide
+              ? null
+              : _MobileNavigationDrawer(
+                  mainAgent: mainAgent,
+                  subagents: subagents,
+                  openSubagentId: _subagent?.id,
+                  delegated: _delegated,
+                  onOpenAgent: _openAgent,
+                  onEditAgent: (AgentSummary? subagent) => unawaited(
+                    subagent == null
+                        ? _editAgent(mainAgent)
+                        : _editSubagent(subagent),
+                  ),
+                  // Pages appear here only once pinned, as in the Desktop
+                  // sidebar.
+                  onShoppingList:
+                      widget.sessionToken != null && _shoppingListPinned
+                      ? _openShoppingList
+                      : null,
+                  onProfile: widget.onProfile,
+                  onSettings: _openHealthScreen,
+                ),
+          drawerEnableOpenDragGesture: !wide && isPhoneLayout(context),
           appBar: AppBar(
             backgroundColor: Colors.transparent,
             centerTitle: !wide,
             shape: const Border(),
-            flexibleSpace: FloatingSurface(
-              border: Border(
-                bottom: BorderSide(color: FloatingSurface.hairline(context)),
-              ),
-            ),
+            flexibleSpace: wide
+                ? FloatingSurface(
+                    border: Border(
+                      bottom: BorderSide(
+                        color: FloatingSurface.hairline(context),
+                      ),
+                    ),
+                  )
+                : const _PhoneHeaderScrim(),
             title: wide
                 ? Text(agentName, overflow: TextOverflow.ellipsis)
                 : _MobileAgentPill(
@@ -733,13 +876,12 @@ class _ThreadScreenState extends State<ThreadScreen>
                   ),
             leading: wide
                 ? null
-                : IconButton(
-                    style: IconButton.styleFrom(shape: const CircleBorder()),
-                    icon: const Icon(PhosphorIconsLight.list),
-                    tooltip: 'Navigation',
-                    onPressed: () => _openMobileNavigationSheet(
-                      mainAgent: mainAgent,
-                      subagents: subagents,
+                : Builder(
+                    builder: (BuildContext header) => IconButton(
+                      style: IconButton.styleFrom(shape: const CircleBorder()),
+                      icon: const Icon(PhosphorIconsLight.list),
+                      tooltip: 'Navigation',
+                      onPressed: Scaffold.of(header).openDrawer,
                     ),
                   ),
             actions: wide
@@ -748,8 +890,7 @@ class _ThreadScreenState extends State<ThreadScreen>
                       IconButton(
                         tooltip: 'Shopping List',
                         icon: const Icon(Icons.shopping_basket_outlined),
-                        onPressed: () =>
-                            setState(() => _showShoppingList = true),
+                        onPressed: _openShoppingList,
                       ),
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -793,8 +934,7 @@ class _ThreadScreenState extends State<ThreadScreen>
                         ),
                         tooltip: 'Shopping List',
                         icon: const Icon(Icons.shopping_basket_outlined),
-                        onPressed: () =>
-                            setState(() => _showShoppingList = true),
+                        onPressed: _openShoppingList,
                       ),
                   ],
           ),
@@ -882,49 +1022,64 @@ class _ThreadScreenState extends State<ThreadScreen>
             ],
           ),
         );
+        final VoiceInput? voice = _voice;
+        // Voice mode covers the Thread, which keeps its state beneath.
+        final Widget threadView =
+            voice != null && voice.handsFree && voice.active
+            ? Stack(
+                children: <Widget>[
+                  threadScaffold,
+                  Positioned.fill(
+                    child: VoiceModeScreen(
+                      voice: voice,
+                      agent: agent,
+                      onEnd: voice.cancel,
+                      approvals: _waitingApprovals().isEmpty
+                          ? null
+                          : _approvalCards(_waitingApprovals()),
+                      activity: thread?.activity == null
+                          ? null
+                          : _buildActivity(
+                              thread!.activity!,
+                              thread,
+                              agent,
+                              mainAgent,
+                            ),
+                    ),
+                  ),
+                ],
+              )
+            : threadScaffold;
         final String? token = widget.sessionToken;
+        // On the phone these open as pages (see [pushPhonePage]); the flags
+        // below are the Desktop's in-place screens.
         final Widget? shoppingListPage = _showShoppingList && token != null
-            ? ShoppingListScreen(
-                key: ValueKey<String>('shopping-list-$token'),
-                baseUri: widget.daemonBaseUri,
-                token: token,
-                httpClient: widget.httpClient,
+            ? _shoppingListPage(
+                token,
                 onBack: () => setState(() => _showShoppingList = false),
-                onPinnedChanged: (bool pinned) =>
-                    setState(() => _shoppingListPinned = pinned),
-                onOpenPermissions: _profiles == null ? null : _openPermissions,
               )
             : null;
         final Widget? approvalsPage = _showApprovals
-            ? ApprovalsScreen(
-                client: _client,
+            ? _approvalsPage(
                 focusId: _approvalsFocus,
                 onBack: () => setState(() {
                   _showApprovals = false;
                   _approvalsFocus = null;
                 }),
                 onShowAll: () => setState(() => _approvalsFocus = null),
-                canAllowFromNowOn: _canAllowFromNowOn,
-                agentOf: _agentOf,
               )
             : null;
         final ProfileClient? profiles = _profiles;
         final Widget? permissionsPage =
             _showPermissions && token != null && profiles != null
-            ? PermissionsScreen(
-                key: ValueKey<String>('permissions-$token'),
-                client: _client,
-                profiles: profiles,
-                token: token,
-                owner: widget.owner,
+            ? _permissionsPage(
+                profiles,
+                token,
                 onBack: () => setState(() => _showPermissions = false),
               )
             : null;
         if (!wide && menuPlatform == null) {
-          return approvalsPage ??
-              permissionsPage ??
-              shoppingListPage ??
-              threadView;
+          return threadView;
         }
         final Widget mainView = approvalsPage ?? shoppingListPage ?? threadView;
         return DesktopShell(
@@ -944,7 +1099,7 @@ class _ThreadScreenState extends State<ThreadScreen>
           toggleThreadDetails: _toggleDetails,
           toggleTheme: widget.toggleTheme,
           onProfile: widget.onProfile,
-          onShoppingList: () => setState(() => _showShoppingList = true),
+          onShoppingList: _openShoppingList,
           onApprovals: _openApprovals,
           approvalsCount: _client.pendingApprovals.length,
           shoppingListPinned:
@@ -1026,6 +1181,9 @@ class _ThreadScreenState extends State<ThreadScreen>
       );
     }
 
+    final Map<String, int> interruptedAt = thread == null
+        ? const <String, int>{}
+        : interruptionOffsets(thread);
     return ListView.separated(
       padding: const EdgeInsets.all(16).add(padding),
       itemCount: messages.length + _shoppingDrafts.length,
@@ -1043,53 +1201,38 @@ class _ThreadScreenState extends State<ThreadScreen>
         final ThreadMessage message = messages[index];
         final HandoffSuggestion? handoff = message.handoff;
         if (handoff != null) return _buildHandoff(handoff);
-        return _MessageBubble(message: message, agent: agent);
+        return _MessageBubble(
+          message: message,
+          agent: agent,
+          interruptedAt: interruptedAt[message.id],
+        );
       },
     );
   }
 
-  void _openApprovals() {
+  void _openApprovals({String? focus}) {
+    if (isPhoneLayout(context)) {
+      final ValueNotifier<String?> focused = ValueNotifier<String?>(focus);
+      unawaited(
+        pushPhonePage<void>(
+          context,
+          (BuildContext page) => ValueListenableBuilder<String?>(
+            valueListenable: focused,
+            builder: (BuildContext _, String? focusId, Widget? _) =>
+                _approvalsPage(
+                  focusId: focusId,
+                  onBack: () => unawaited(Navigator.of(page).maybePop()),
+                  onShowAll: () => focused.value = null,
+                ),
+          ),
+        ).whenComplete(focused.dispose),
+      );
+      return;
+    }
     setState(() {
       _showApprovals = true;
-      _approvalsFocus = null;
+      _approvalsFocus = focus;
     });
-  }
-
-  /// Opens the rounded Navigation modal bottom sheet on narrow screens.
-  void _openMobileNavigationSheet({
-    required AgentAppearance mainAgent,
-    required List<AgentSummary> subagents,
-  }) {
-    unawaited(
-      showModalBottomSheet<void>(
-        context: context,
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        isScrollControlled: true,
-        useSafeArea: true,
-        shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(
-            top: Radius.circular(AlfredRadii.sheet),
-          ),
-        ),
-        builder: (BuildContext _) => _MobileNavigationSheet(
-          mainAgent: mainAgent,
-          subagents: subagents,
-          openSubagentId: _subagent?.id,
-          delegated: _delegated,
-          onOpenAgent: _openAgent,
-          onEditAgent: (AgentSummary? subagent) => unawaited(
-            subagent == null ? _editAgent(mainAgent) : _editSubagent(subagent),
-          ),
-          // Pages appear here only once pinned, as in the Desktop sidebar.
-          onShoppingList: widget.sessionToken != null && _shoppingListPinned
-              ? () => setState(() => _showShoppingList = true)
-              : null,
-          onProfile: widget.onProfile,
-          onSettings: _openHealthScreen,
-        ),
-      ),
-    );
   }
 
   /// The phone's way into the Approvals inbox while any wait, badged with how
@@ -1107,6 +1250,39 @@ class _ThreadScreenState extends State<ThreadScreen>
     );
   }
 
+  List<Approval> _waitingApprovals() =>
+      _client.pendingApprovals.where(_waitsHere).toList();
+
+  /// The Approval cards for [approvals], as the Thread and Voice mode show
+  /// them.
+  Widget _approvalCards(List<Approval> approvals) => Column(
+    children: <Widget>[
+      for (final Approval approval in approvals)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: ApprovalCard(
+            approval: approval,
+            answering: _client.isAnswering(approval.id),
+            canAllowFromNowOn: _canAllowFromNowOn(approval),
+            agent: _agentOf(approval),
+            onAnswer:
+                (
+                  ApprovalDecision decision, {
+                  String? note,
+                  String? password,
+                  bool allowFromNowOn = false,
+                }) => _client.answerApproval(
+                  approval,
+                  decision,
+                  note: note,
+                  password: password,
+                  allowFromNowOn: allowFromNowOn,
+                ),
+          ),
+        ),
+    ],
+  );
+
   /// Waiting Approvals sit above the composer, so the Thread shows what it is
   /// blocked on. Owner messages sent meanwhile queue under them until the
   /// Agent picks them up. The area scrolls when several wait on a small
@@ -1114,9 +1290,7 @@ class _ThreadScreenState extends State<ThreadScreen>
   /// routed here from another Profile's Agent, or made in another Thread,
   /// waits in the inbox only.
   Widget _buildWaiting() {
-    final List<Approval> approvals = _client.pendingApprovals
-        .where(_waitsHere)
-        .toList();
+    final List<Approval> approvals = _waitingApprovals();
     final List<QueuedMessage> queued = _client.queuedMessages;
     if (approvals.isEmpty && queued.isEmpty) return const SizedBox.shrink();
     return ConstrainedBox(
@@ -1127,29 +1301,7 @@ class _ThreadScreenState extends State<ThreadScreen>
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
         child: Column(
           children: <Widget>[
-            for (final Approval approval in approvals)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: ApprovalCard(
-                  approval: approval,
-                  answering: _client.isAnswering(approval.id),
-                  canAllowFromNowOn: _canAllowFromNowOn(approval),
-                  agent: _agentOf(approval),
-                  onAnswer:
-                      (
-                        ApprovalDecision decision, {
-                        String? note,
-                        String? password,
-                        bool allowFromNowOn = false,
-                      }) => _client.answerApproval(
-                        approval,
-                        decision,
-                        note: note,
-                        password: password,
-                        allowFromNowOn: allowFromNowOn,
-                      ),
-                ),
-              ),
+            _approvalCards(approvals),
             for (final QueuedMessage message in queued)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
@@ -1183,17 +1335,47 @@ class _ThreadScreenState extends State<ThreadScreen>
     if (voice == null || !voice.active) return;
     if (_client.status == ThreadConnectionStatus.disconnected ||
         _client.status == ThreadConnectionStatus.reconnecting ||
-        _client.status == ThreadConnectionStatus.connecting ||
-        (_client.pendingApprovals.isNotEmpty && voice.microphoneOpen)) {
+        _client.status == ThreadConnectionStatus.connecting) {
       voice.cancel();
+      return;
+    }
+    _syncVoiceApprovals(voice);
+  }
+
+  /// Voice mode pauses its microphone while an Approval waits here, and the
+  /// Profile answers by tap. Dictation is left alone.
+  void _syncVoiceApprovals(VoiceInput voice) {
+    if (!voice.handsFree) return;
+    final bool waiting = _waitingApprovals().isNotEmpty;
+    if (waiting) {
+      voice.holdForApproval();
+    } else {
+      voice.releaseApproval();
     }
   }
 
   void _voiceChanged() {
+    final VoiceInput? voice = _voice;
+    if (voice != null && voice.active) _syncVoiceApprovals(voice);
     if (mounted) setState(() {});
   }
 
-  List<Widget> _voiceControls(VoiceInput voice, bool canStartVoice) => <Widget>[
+  List<Widget> _voiceControls(
+    VoiceInput voice,
+    bool canStartVoice, {
+    bool dictateLast = false,
+  }) {
+    final List<Widget> controls = _voiceControlsInOrder(voice, canStartVoice);
+    // Language, Dictate, Voice mode -> Language, Voice mode, Dictate.
+    return dictateLast && controls.length == 3
+        ? <Widget>[controls[0], controls[2], controls[1]]
+        : controls;
+  }
+
+  List<Widget> _voiceControlsInOrder(
+    VoiceInput voice,
+    bool canStartVoice,
+  ) => <Widget>[
     if (voice.active)
       IconButton(
         tooltip: voice.handsFree ? 'Stop voice mode' : 'Cancel dictation',
@@ -1259,22 +1441,39 @@ class _ThreadScreenState extends State<ThreadScreen>
     final int end = draft.selection.isValid
         ? draft.selection.end
         : draft.text.length;
+    final String before = draft.text.substring(0, start);
+    final String after = draft.text.substring(end);
+    final String lead = _needsSpaceBetween(before, transcript) ? ' ' : '';
+    final String trail = _needsSpaceBetween(transcript, after) ? ' ' : '';
+    final String inserted = '$lead$transcript';
     _composerController.value = TextEditingValue(
-      text: draft.text.replaceRange(start, end, transcript),
-      selection: TextSelection.collapsed(offset: start + transcript.length),
+      text: '$before$inserted$trail$after',
+      selection: TextSelection.collapsed(offset: start + inserted.length),
     );
+  }
+
+  /// Whether dictated text joined as `left` then `right` needs one space.
+  static bool _needsSpaceBetween(String left, String right) {
+    if (left.isEmpty || right.isEmpty) return false;
+    final RegExp whitespace = RegExp(r'\s');
+    if (whitespace.hasMatch(left[left.length - 1]) ||
+        whitespace.hasMatch(right[0])) {
+      return false;
+    }
+    return !RegExp(r'[.,;:!?%)\]}…]').hasMatch(right[0]);
   }
 
   Widget _buildPrimaryComposerAction({
     required bool morphToStop,
     required bool canSubmit,
     required bool voiceActive,
+    double size = 40,
   }) {
     final ButtonStyle circleStyle = IconButton.styleFrom(
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AlfredRadii.capsule),
       ),
-      minimumSize: const Size(40, 40),
+      minimumSize: Size(size, size),
       padding: EdgeInsets.zero,
     );
     if (morphToStop) {
@@ -1290,6 +1489,133 @@ class _ThreadScreenState extends State<ThreadScreen>
       style: circleStyle,
       onPressed: canSubmit && _hasDraft && !voiceActive ? _handleSubmit : null,
       icon: const Icon(Icons.arrow_upward_rounded),
+    );
+  }
+
+  Widget _stopPill() => OutlinedButton(
+    onPressed: _client.stopTurn,
+    style: OutlinedButton.styleFrom(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AlfredRadii.capsule),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      minimumSize: const Size(0, 36),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    ),
+    child: const Text('Stop'),
+  );
+
+  /// Phone composer: one rounded pill. Dictate sits on the right; Send (or
+  /// Stop) slides in at the far right only when there is something to send.
+  Widget _buildPhoneComposerPill({
+    required String agentName,
+    required bool canSubmit,
+    required bool canStartVoice,
+    required VoiceInput? voice,
+    required bool morphToStop,
+    required bool showStopPill,
+  }) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    final bool showVoice = voice != null && voice.enabled;
+    final bool showPrimary = morphToStop || _hasDraft;
+    return FloatingSurface(
+      borderRadius: BorderRadius.circular(26),
+      color: colors.surfaceContainerHighest,
+      child: Theme(
+        data: Theme.of(context).copyWith(
+          iconButtonTheme: IconButtonThemeData(
+            style: IconButton.styleFrom(minimumSize: const Size(44, 44)),
+          ),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 6, 4),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: <Widget>[
+                  Expanded(
+                    child: TextField(
+                      controller: _composerController,
+                      enabled: canSubmit,
+                      minLines: 1,
+                      maxLines: 6,
+                      textInputAction: TextInputAction.send,
+                      onSubmitted: (String _) => _handleSubmit(),
+                      decoration: InputDecoration(
+                        hintText: 'Message $agentName...',
+                        hintMaxLines: 1,
+                        filled: false,
+                        border: InputBorder.none,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: InputBorder.none,
+                        disabledBorder: InputBorder.none,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 12,
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (showVoice)
+                    _SlideOnToggle(
+                      toggled: showPrimary,
+                      distance: 44,
+                      animate: !MediaQuery.disableAnimationsOf(context),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: _voiceControls(
+                          voice,
+                          canStartVoice,
+                          dictateLast: true,
+                        ),
+                      ),
+                    ),
+                  if (showStopPill) ...<Widget>[
+                    _stopPill(),
+                    const SizedBox(width: 8),
+                  ],
+                  if (showPrimary)
+                    TweenAnimationBuilder<double>(
+                      tween: Tween<double>(begin: 0, end: 1),
+                      duration: MediaQuery.disableAnimationsOf(context)
+                          ? Duration.zero
+                          : const Duration(milliseconds: 180),
+                      builder:
+                          (
+                            BuildContext context,
+                            double opacity,
+                            Widget? child,
+                          ) => Opacity(
+                            opacity: opacity,
+                            alwaysIncludeSemantics: true,
+                            child: child,
+                          ),
+                      child: _buildPrimaryComposerAction(
+                        morphToStop: morphToStop,
+                        canSubmit: canSubmit,
+                        voiceActive: voice?.active ?? false,
+                        size: 44,
+                      ),
+                    ),
+                ],
+              ),
+              if (voice?.statusText case final String status)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Padding(
+                    padding: const EdgeInsets.only(left: 4, bottom: 8),
+                    child: Text(
+                      voice!.preview.isEmpty ? status : voice.preview,
+                      style: TextStyle(color: colors.onSurfaceVariant),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -1313,84 +1639,143 @@ class _ThreadScreenState extends State<ThreadScreen>
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            if (voice?.statusText case final String status)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Text(voice!.preview.isEmpty ? status : voice.preview),
-              ),
             if (voice?.error case final String error)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: _ErrorBanner(message: error),
               ),
-            FloatingSurface(
-              borderRadius: BorderRadius.circular(AlfredRadii.sheet),
-              color: colors.surfaceContainerHighest,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(14, 6, 8, 8),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    TextField(
-                      controller: _composerController,
-                      enabled: canSubmit,
-                      minLines: 1,
-                      maxLines: 6,
-                      textInputAction: TextInputAction.send,
-                      onSubmitted: (String _) => _handleSubmit(),
-                      decoration: InputDecoration(
-                        hintText: 'Message $agentName...',
-                        filled: false,
-                        border: InputBorder.none,
-                        enabledBorder: InputBorder.none,
-                        focusedBorder: InputBorder.none,
-                        disabledBorder: InputBorder.none,
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 4,
-                          vertical: 8,
+            if (isPhoneLayout(context))
+              _buildPhoneComposerPill(
+                agentName: agentName,
+                canSubmit: canSubmit,
+                canStartVoice: canStartVoice,
+                voice: voice,
+                morphToStop: morphToStop,
+                showStopPill: showStopPill,
+              )
+            else
+              FloatingSurface(
+                borderRadius: BorderRadius.circular(AlfredRadii.sheet),
+                color: colors.surfaceContainerHighest,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 6, 8, 8),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      TextField(
+                        controller: _composerController,
+                        enabled: canSubmit,
+                        minLines: 1,
+                        maxLines: 6,
+                        textInputAction: TextInputAction.send,
+                        onSubmitted: (String _) => _handleSubmit(),
+                        decoration: InputDecoration(
+                          hintText: 'Message $agentName...',
+                          filled: false,
+                          border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                          disabledBorder: InputBorder.none,
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 8,
+                          ),
                         ),
                       ),
-                    ),
-                    const SizedBox(height: 4),
-                    Row(
-                      children: <Widget>[
-                        if (showVoice) ..._voiceControls(voice, canStartVoice),
-                        const Spacer(),
-                        if (showStopPill) ...<Widget>[
-                          OutlinedButton(
-                            onPressed: _client.stopTurn,
-                            style: OutlinedButton.styleFrom(
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(
-                                  AlfredRadii.capsule,
-                                ),
-                              ),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                              ),
-                              minimumSize: const Size(0, 36),
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      if (voice?.statusText case final String status)
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            child: Text(
+                              voice!.preview.isEmpty ? status : voice.preview,
+                              style: TextStyle(color: colors.onSurfaceVariant),
                             ),
-                            child: const Text('Stop'),
                           ),
-                          const SizedBox(width: 8),
-                        ],
-                        _buildPrimaryComposerAction(
-                          morphToStop: morphToStop,
-                          canSubmit: canSubmit,
-                          voiceActive: voice?.active ?? false,
                         ),
-                      ],
-                    ),
-                  ],
+                      const SizedBox(height: 4),
+                      Row(
+                        children: <Widget>[
+                          if (showVoice)
+                            ..._voiceControls(voice, canStartVoice),
+                          const Spacer(),
+                          if (showStopPill) ...<Widget>[
+                            _stopPill(),
+                            const SizedBox(width: 8),
+                          ],
+                          _buildPrimaryComposerAction(
+                            morphToStop: morphToStop,
+                            canSubmit: canSubmit,
+                            voiceActive: voice?.active ?? false,
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
           ],
         ),
       ),
     );
   }
+}
+
+/// Slides [child] in from the side of the slot that was just taken or freed
+/// when [toggled] changes, so neighbours animate instead of jumping.
+class _SlideOnToggle extends StatefulWidget {
+  const _SlideOnToggle({
+    required this.toggled,
+    required this.distance,
+    required this.animate,
+    required this.child,
+  });
+
+  final bool toggled;
+  final double distance;
+  final bool animate;
+  final Widget child;
+
+  @override
+  State<_SlideOnToggle> createState() => _SlideOnToggleState();
+}
+
+class _SlideOnToggleState extends State<_SlideOnToggle>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 180),
+    value: 1,
+  );
+  double _from = 0;
+
+  @override
+  void didUpdateWidget(covariant _SlideOnToggle oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.toggled != widget.toggled && widget.animate) {
+      _from = widget.toggled ? widget.distance : -widget.distance;
+      unawaited(_controller.forward(from: 0));
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: _controller,
+    child: widget.child,
+    builder: (BuildContext context, Widget? child) => Transform.translate(
+      offset: Offset(
+        _from * (1 - Curves.easeOutCubic.transform(_controller.value)),
+        0,
+      ),
+      child: child,
+    ),
+  );
 }
 
 typedef _ShoppingListAction = Future<void> Function({
@@ -1717,10 +2102,10 @@ class _MobileAgentPill extends StatelessWidget {
   }
 }
 
-/// The phone's Navigation sheet: Agents, their delegated Threads, pinned
-/// Pages, Profile and Settings. Each choice closes the sheet first.
-class _MobileNavigationSheet extends StatelessWidget {
-  const _MobileNavigationSheet({
+/// The phone's Navigation drawer: Agents, their delegated Threads, pinned
+/// Pages, Profile and Settings. Each choice closes the drawer first.
+class _MobileNavigationDrawer extends StatelessWidget {
+  const _MobileNavigationDrawer({
     required this.mainAgent,
     required this.subagents,
     required this.openSubagentId,
@@ -1856,43 +2241,25 @@ class _MobileNavigationSheet extends StatelessWidget {
       );
     }
 
-    return FloatingSurface(
-      borderRadius: const BorderRadius.vertical(
-        top: Radius.circular(AlfredRadii.sheet),
-      ),
-      border: Border(
-        top: BorderSide(color: colors.outlineVariant),
-        left: BorderSide(color: colors.outlineVariant),
-        right: BorderSide(color: colors.outlineVariant),
-      ),
-      child: SafeArea(
-        top: false,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.sizeOf(context).height * 0.85,
-          ),
+    return Drawer(
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      shape: const RoundedRectangleBorder(),
+      child: FloatingSurface(
+        borderRadius: const BorderRadius.horizontal(
+          right: Radius.circular(AlfredRadii.sheet),
+        ),
+        border: Border(
+          top: BorderSide(color: colors.outlineVariant),
+          bottom: BorderSide(color: colors.outlineVariant),
+          right: BorderSide(color: colors.outlineVariant),
+        ),
+        child: SafeArea(
           child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(12, 10, 12, 16),
             child: Column(
-              mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
-                Center(
-                  child: Semantics(
-                    label: 'Drag handle',
-                    child: Container(
-                      width: 36,
-                      height: 4,
-                      margin: const EdgeInsets.only(bottom: 12),
-                      decoration: BoxDecoration(
-                        color: colors.outlineVariant,
-                        borderRadius: BorderRadius.circular(
-                          AlfredRadii.capsule,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
                 sectionHeader('Agents'),
                 agentRow(
                   appearance: mainAgent,
@@ -2152,10 +2519,34 @@ class _ErrorBanner extends StatelessWidget {
 }
 
 class _MessageBubble extends StatelessWidget {
-  const _MessageBubble({required this.message, required this.agent});
+  const _MessageBubble({
+    required this.message,
+    required this.agent,
+    this.interruptedAt,
+  });
 
   final ThreadMessage message;
   final AgentAppearance agent;
+
+  /// Where in an Agent message the Profile stopped listening, if they did.
+  final int? interruptedAt;
+
+  /// The Agent's text, with the Interrupted marker where the Profile stopped.
+  Widget _agentText(BuildContext context, ColorScheme colors) {
+    final TextStyle style = TextStyle(color: colors.onSurface);
+    final int? cut = interruptedAt;
+    if (cut == null) return Text(message.text, style: style);
+    final String before = message.text.substring(0, cut).trimRight();
+    final String after = message.text.substring(cut).trimLeft();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        if (before.isNotEmpty) Text(before, style: style),
+        const _InterruptedMarker(),
+        if (after.isNotEmpty) Text(after, style: style),
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -2179,9 +2570,12 @@ class _MessageBubble extends StatelessWidget {
             ),
           );
 
+    final int? cut = interruptedAt;
     return Semantics(
       container: true,
-      label: '$speaker (${message.status.wireValue}): ${message.text}',
+      label:
+          '$speaker (${message.status.wireValue}): ${message.text}'
+          '${cut == null ? '' : ' (interrupted)'}',
       excludeSemantics: true,
       child: isOwner
           ? Align(
@@ -2240,11 +2634,40 @@ class _MessageBubble extends StatelessWidget {
                     ],
                   ),
                   const SizedBox(height: 6),
-                  Text(message.text, style: TextStyle(color: colors.onSurface)),
+                  _agentText(context, colors),
                   ?statusLine,
                 ],
               ),
             ),
+    );
+  }
+}
+
+/// The small marker after the last sentence the Profile heard.
+class _InterruptedMarker extends StatelessWidget {
+  const _InterruptedMarker();
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        key: const ValueKey<String>('interrupted-marker'),
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(Icons.pause_circle_outline, size: 14, color: colors.outline),
+          const SizedBox(width: 4),
+          Text(
+            'Interrupted',
+            style: TextStyle(
+              color: colors.outline,
+              fontSize: 11,
+              fontStyle: FontStyle.italic,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -2358,6 +2781,47 @@ class _DelegatedNote extends StatelessWidget {
           textAlign: TextAlign.center,
         ),
       ),
+    );
+  }
+}
+
+/// The phone header's backdrop: the scaffold background at the very top,
+/// behind the status bar, fading to transparent below the header so the
+/// transcript stays faintly visible. Under high contrast it is an opaque
+/// surface with a hairline instead.
+class _PhoneHeaderScrim extends StatelessWidget {
+  const _PhoneHeaderScrim();
+
+  @override
+  Widget build(BuildContext context) {
+    final Color background = Theme.of(context).scaffoldBackgroundColor;
+    if (MediaQuery.highContrastOf(context)) {
+      return DecoratedBox(
+        key: const ValueKey<String>('phone-header-scrim'),
+        decoration: BoxDecoration(
+          color: background,
+          border: Border(
+            bottom: BorderSide(color: FloatingSurface.hairline(context)),
+          ),
+        ),
+        child: const SizedBox.expand(),
+      );
+    }
+    return DecoratedBox(
+      key: const ValueKey<String>('phone-header-scrim'),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: <Color>[
+            background,
+            background.withValues(alpha: 0.9),
+            background.withValues(alpha: 0),
+          ],
+          stops: const <double>[0, 0.55, 1],
+        ),
+      ),
+      child: const SizedBox.expand(),
     );
   }
 }

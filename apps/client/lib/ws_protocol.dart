@@ -643,6 +643,48 @@ class ThreadMessage {
   }
 }
 
+/// Where the Profile stopped listening to a spoken reply: they interrupted
+/// Alfred after sentence [afterSentence] (-1 when none finished) of the reply
+/// to [requestId]. The Thread shows an Interrupted marker at [offset], a
+/// character offset into the reply: the texts of the Agent messages answering
+/// that turn, each trimmed, joined with a blank line.
+class Interruption {
+  const Interruption({
+    required this.requestId,
+    required this.afterSentence,
+    required this.offset,
+  });
+
+  final String requestId;
+  final int afterSentence;
+  final int offset;
+
+  static Interruption fromJsonObject(Object? decoded, String context) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{'requestId', 'afterSentence', 'offset'},
+      context: context,
+    );
+    final Object? after = map['afterSentence'];
+    if (after is! int || after < -1) {
+      throw FormatException('$context.afterSentence must be an integer >= -1.');
+    }
+    return Interruption(
+      requestId: _expectNonEmptyString(map['requestId'], '$context.requestId'),
+      afterSentence: after,
+      offset: _expectNonNegativeInt(map['offset'], '$context.offset'),
+    );
+  }
+
+  Map<String, Object?> toJson() {
+    return <String, Object?>{
+      'requestId': requestId,
+      'afterSentence': afterSentence,
+      'offset': offset,
+    };
+  }
+}
+
 /// An Owner message the daemon admitted but the Agent has not picked up yet,
 /// for example while its turn waits for an Approval. It becomes a normal
 /// Owner message with the same [requestId] once the Agent picks it up.
@@ -780,10 +822,15 @@ class ThreadSnapshot {
     this.kind,
     this.delegatedFrom,
     this.activity,
+    this.interruptions,
   });
 
   final String id;
   final String agentName;
+
+  /// Where the Profile stopped listening to spoken replies, oldest first;
+  /// null when never.
+  final List<Interruption>? interruptions;
 
   /// What the Agent is doing right now; null while it is not working.
   final AgentActivity? activity;
@@ -819,6 +866,7 @@ class ThreadSnapshot {
         'approvals',
         'queued',
         'activity',
+        'interruptions',
       },
       context: 'ThreadSnapshot',
     );
@@ -831,7 +879,21 @@ class ThreadSnapshot {
       throw const FormatException('ThreadSnapshot.approvals must be a list.');
     }
     final Object? rawQueued = map['queued'];
+    final Object? rawInterruptions = map['interruptions'];
+    if (rawInterruptions != null && rawInterruptions is! List<Object?>) {
+      throw const FormatException(
+        'ThreadSnapshot.interruptions must be a list.',
+      );
+    }
     return ThreadSnapshot(
+      interruptions: (rawInterruptions as List<Object?>?)
+          ?.map(
+            (Object? item) => Interruption.fromJsonObject(
+              item,
+              'ThreadSnapshot.interruptions',
+            ),
+          )
+          .toList(growable: false),
       queued: rawQueued == null
           ? null
           : _expectQueuedMessages(rawQueued, 'ThreadSnapshot.queued'),
@@ -884,6 +946,10 @@ class ThreadSnapshot {
             .map((QueuedMessage message) => message.toJson())
             .toList(growable: false),
       if (activity != null) 'activity': activity!.toJson(),
+      if (interruptions != null)
+        'interruptions': interruptions!
+            .map((Interruption interruption) => interruption.toJson())
+            .toList(growable: false),
     };
   }
 }
@@ -905,6 +971,7 @@ sealed class DeltaEvent {
       'queued' => DeltaQueuedEvent.fromJsonObject(map),
       'handoff' => DeltaHandoffEvent.fromJsonObject(map),
       'activity' => DeltaActivityEvent.fromJsonObject(map),
+      'interrupted' => DeltaInterruptedEvent.fromJsonObject(map),
       _ => throw FormatException('Unknown delta event kind: $kind'),
     };
   }
@@ -1227,6 +1294,37 @@ final class DeltaActivityEvent extends DeltaEvent {
     return <String, Object?>{
       'kind': 'activity',
       if (activity != null) 'activity': activity!.toJson(),
+    };
+  }
+}
+
+/// The Profile interrupted a spoken reply: the Thread shows an Interrupted
+/// marker there.
+final class DeltaInterruptedEvent extends DeltaEvent {
+  const DeltaInterruptedEvent({required this.interruption});
+
+  final Interruption interruption;
+
+  static DeltaInterruptedEvent fromJsonObject(Object? decoded) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{'kind', 'interruption'},
+      context: 'delta.interrupted',
+    );
+    _expectLiteral(map['kind'], 'interrupted', 'delta.interrupted.kind');
+    return DeltaInterruptedEvent(
+      interruption: Interruption.fromJsonObject(
+        map['interruption'],
+        'delta.interrupted.interruption',
+      ),
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() {
+    return <String, Object?>{
+      'kind': 'interrupted',
+      'interruption': interruption.toJson(),
     };
   }
 }

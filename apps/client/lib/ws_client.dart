@@ -345,6 +345,7 @@ class AlfredWsClient extends ChangeNotifier {
     List<Approval>? approvals = currentThread?.approvals;
     List<QueuedMessage>? queued = currentThread?.queued;
     AgentActivity? activity = currentThread?.activity;
+    List<Interruption>? interruptions = currentThread?.interruptions;
     ThreadConnectionStatus nextStatus = _status;
     bool turnFailed = false;
 
@@ -358,6 +359,13 @@ class AlfredWsClient extends ChangeNotifier {
         queued = messages;
       case DeltaActivityEvent(activity: final AgentActivity? next):
         activity = next;
+      case DeltaInterruptedEvent(:final Interruption interruption):
+        interruptions = <Interruption>[
+          ...?interruptions?.where(
+            (Interruption known) => known.requestId != interruption.requestId,
+          ),
+          interruption,
+        ];
       case DeltaHandoffEvent(
         :final String messageId,
         :final HandoffSuggestion handoff,
@@ -513,6 +521,7 @@ class AlfredWsClient extends ChangeNotifier {
       approvals: approvals,
       queued: queued,
       activity: activity,
+      interruptions: interruptions,
     );
     notifyListeners();
   }

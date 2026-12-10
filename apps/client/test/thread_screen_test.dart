@@ -4,16 +4,21 @@ import 'dart:io';
 
 import 'package:alfred_client/activity_status_line.dart';
 import 'package:alfred_client/agent_appearance.dart';
+import 'package:alfred_client/agent_editor.dart';
 import 'package:alfred_client/alfred_theme.dart';
 import 'package:alfred_client/app.dart';
 import 'package:alfred_client/approval_card.dart';
+import 'package:alfred_client/approvals_screen.dart';
 import 'package:alfred_client/desktop_title_bar.dart';
 import 'package:alfred_client/floating_surface.dart';
 import 'package:alfred_client/handoff_card.dart';
+import 'package:alfred_client/permissions_screen.dart';
 import 'package:alfred_client/profile_client.dart';
 import 'package:alfred_client/push_bridge.dart';
+import 'package:alfred_client/shopping_list_screen.dart';
 import 'package:alfred_client/thread_screen.dart';
 import 'package:alfred_client/voice_audio.dart';
+import 'package:alfred_client/voice_mode_screen.dart';
 import 'package:alfred_client/ws_client.dart';
 import 'package:alfred_client/ws_protocol.dart';
 import 'package:flutter/gestures.dart';
@@ -467,6 +472,56 @@ Finder _inInbox(Finder finder) => find.descendant(
 );
 
 void main() {
+  group('phone header scrim', () {
+    final Finder scrim = find.byKey(
+      const ValueKey<String>('phone-header-scrim'),
+    );
+
+    testWidgets('fades from the top of the screen, behind the status bar', (
+      WidgetTester tester,
+    ) async {
+      _setViewport(tester, const Size(390, 844));
+      tester.view.padding = const FakeViewPadding(top: 47);
+      await _pumpWaitingThread(tester);
+
+      final Rect box = tester.getRect(scrim);
+      expect(box.top, 0);
+      expect(box.height, greaterThan(47 + 40));
+      expect(
+        tester.getTopLeft(find.byTooltip('Navigation')).dy,
+        greaterThanOrEqualTo(47),
+      );
+      final BoxDecoration decoration =
+          tester.widget<DecoratedBox>(scrim).decoration as BoxDecoration;
+      expect(decoration.gradient, isNotNull);
+      expect(decoration.color, isNull);
+    });
+
+    testWidgets('is an opaque surface under high contrast', (
+      WidgetTester tester,
+    ) async {
+      _setViewport(tester, const Size(390, 844));
+      tester.view.padding = const FakeViewPadding(top: 47);
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(highContrast: true);
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      await _pumpWaitingThread(tester);
+
+      final BoxDecoration decoration =
+          tester.widget<DecoratedBox>(scrim).decoration as BoxDecoration;
+      expect(decoration.gradient, isNull);
+      expect(decoration.color!.a, 1);
+    });
+
+    testWidgets('is absent on desktop', (WidgetTester tester) async {
+      _setViewport(tester, const Size(1280, 800));
+      await _pumpWaitingThread(tester);
+      expect(scrim, findsNothing);
+    });
+  });
+
   for (final (String layout, Size size) in <(String, Size)>[
     ('desktop', const Size(1280, 800)),
     ('iPhone', const Size(390, 844)),
@@ -3545,6 +3600,119 @@ void main() {
       expect(channels.last.submissions, isEmpty);
     });
 
+    group('Interrupted marker', () {
+      const ThreadSnapshot spoken = ThreadSnapshot(
+        id: kDefaultMainThreadId,
+        agentName: kDefaultMainAgentName,
+        agentId: 'main',
+        kind: ThreadKind.main,
+        status: ThreadStatus.idle,
+        messages: <ThreadMessage>[
+          ThreadMessage(
+            id: 'entry-1',
+            role: ThreadMessageRole.owner,
+            text: 'What is on the list?',
+            status: ThreadMessageStatus.complete,
+            requestId: 'req-1',
+            createdAt: '2026-12-06T12:00:00.000Z',
+          ),
+          ThreadMessage(
+            id: 'entry-2',
+            role: ThreadMessageRole.agent,
+            text: 'The bread is on the list. The milk is too.',
+            status: ThreadMessageStatus.complete,
+            createdAt: '2026-12-06T12:00:01.000Z',
+          ),
+        ],
+      );
+
+      testWidgets('appears after the last heard sentence from a delta', (
+        WidgetTester tester,
+      ) async {
+        final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
+          tester,
+        );
+        channels.last.sendFromServer(
+          const DaemonSnapshotMessage(
+            protocolVersion: 1,
+            seq: 3,
+            thread: spoken,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('interrupted-marker')),
+          findsNothing,
+        );
+
+        channels.last.sendFromServer(
+          const DaemonDeltaMessage(
+            protocolVersion: 1,
+            threadId: kDefaultMainThreadId,
+            seq: 4,
+            event: DeltaInterruptedEvent(
+              interruption: Interruption(
+                requestId: 'req-1',
+                afterSentence: 0,
+                offset: 25,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final Finder marker = find.byKey(
+          const ValueKey<String>('interrupted-marker'),
+        );
+        expect(marker, findsOneWidget);
+        expect(find.text('Interrupted'), findsOneWidget);
+        // The full reply stays, split around the marker.
+        expect(find.text('The bread is on the list.'), findsOneWidget);
+        expect(find.text('The milk is too.'), findsOneWidget);
+        expect(
+          tester.getTopLeft(marker).dy,
+          greaterThan(
+            tester.getTopLeft(find.text('The bread is on the list.')).dy,
+          ),
+        );
+        expect(
+          tester.getTopLeft(marker).dy,
+          lessThan(tester.getTopLeft(find.text('The milk is too.')).dy),
+        );
+      });
+
+      testWidgets('is part of a reloaded snapshot, on a phone', (
+        WidgetTester tester,
+      ) async {
+        _setViewport(tester, const Size(390, 844));
+        final List<_FakeWebSocketChannel> channels = await pumpWithSubagent(
+          tester,
+        );
+        channels.last.sendFromServer(
+          DaemonSnapshotMessage(
+            protocolVersion: 1,
+            seq: 5,
+            thread: ThreadSnapshot(
+              id: spoken.id,
+              agentName: spoken.agentName,
+              agentId: 'main',
+              kind: ThreadKind.main,
+              status: ThreadStatus.idle,
+              messages: spoken.messages,
+              interruptions: const <Interruption>[
+                Interruption(requestId: 'req-1', afterSentence: -1, offset: 0),
+              ],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Interrupted'), findsOneWidget);
+        expect(
+          find.text('The bread is on the list. The milk is too.'),
+          findsOneWidget,
+        );
+      });
+    });
+
     /// The daemon's answer to opening the Shopping Subagent's delegated Thread.
     Future<void> openDelegatedThread(
       WidgetTester tester,
@@ -4122,7 +4290,7 @@ void main() {
     });
   });
 
-  group('iPhone header and Navigation sheet', () {
+  group('iPhone header and Navigation drawer', () {
     testWidgets(
       'displays 3-zone header at 390x844 with contextual right slot and no overflow',
       (WidgetTester tester) async {
@@ -4381,7 +4549,7 @@ void main() {
     );
 
     testWidgets(
-      'Navigation opens a 24px FloatingSurface sheet with drag handle, Agents, Edit Agent, and delegated Threads at 390x844',
+      'Navigation opens a left drawer with Agents, Edit Agent, and delegated Threads at 390x844',
       (WidgetTester tester) async {
         _setViewport(tester, const Size(390, 844));
         const String token = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -4472,7 +4640,7 @@ void main() {
         await tester.tap(find.byTooltip('Navigation'));
         await tester.pumpAndSettle();
 
-        // 24px top-rounded FloatingSurface modal sheet with drag handle.
+        // A left drawer: a FloatingSurface rounded on its right edge.
         final Finder sheetSurfaceFinder = find
             .ancestor(
               of: find.text('Agents'),
@@ -4484,15 +4652,11 @@ void main() {
         );
         expect(
           sheetSurface.borderRadius,
-          const BorderRadius.vertical(top: Radius.circular(AlfredRadii.sheet)),
-        );
-        expect(
-          find.descendant(
-            of: sheetSurfaceFinder,
-            matching: find.bySemanticsLabel('Drag handle'),
+          const BorderRadius.horizontal(
+            right: Radius.circular(AlfredRadii.sheet),
           ),
-          findsOneWidget,
         );
+        expect(tester.getTopLeft(sheetSurfaceFinder).dx, 0);
 
         // Main Agent, Subagent with Edit action, and delegated Thread listed.
         expect(
@@ -4604,8 +4768,141 @@ void main() {
       },
     );
 
+    Future<void> pumpPhoneThread(WidgetTester tester) async {
+      _setViewport(tester, const Size(390, 844));
+      final _MemorySessionStorage storage = _MemorySessionStorage()
+        ..token = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      final List<_FakeWebSocketChannel> channels = <_FakeWebSocketChannel>[];
+      await tester.pumpWidget(
+        AlfredApp(
+          daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+          profileStorage: storage,
+          maxReconnectAttempts: 0,
+          httpClient: MockClient((http.Request request) async {
+            return switch (request.url.path) {
+              '/auth/session' => http.Response(
+                '{"username":"test-owner","owner":true,"passwordChangeRequired":false}',
+                200,
+              ),
+              '/auth/agents/main/appearance' => http.Response('{}', 404),
+              '/auth/agents' => http.Response('{"agents":[]}', 200),
+              _ => http.Response('{}', 200),
+            };
+          }),
+          webSocketChannelFactory: (Uri _) {
+            final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+            channels.add(channel);
+            return channel;
+          },
+        ),
+      );
+      await tester.pump();
+      channels.last.sendFromServer(
+        const DaemonSnapshotMessage(
+          protocolVersion: 1,
+          seq: 0,
+          thread: ThreadSnapshot(
+            id: kDefaultMainThreadId,
+            agentName: kDefaultMainAgentName,
+            status: ThreadStatus.idle,
+            messages: <ThreadMessage>[],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('a left-edge drag pulls the drawer out with the finger, and a '
+        'short drag snaps back', (WidgetTester tester) async {
+      await pumpPhoneThread(tester);
+      expect(find.text('Agents'), findsNothing);
+
+      final TestGesture drag = await tester.startGesture(const Offset(5, 400));
+      await drag.moveBy(const Offset(60, 0));
+      await tester.pump();
+      final double partial = tester.getTopRight(find.byType(Drawer)).dx;
+      await drag.moveBy(const Offset(60, 0));
+      await tester.pump();
+      final double further = tester.getTopRight(find.byType(Drawer)).dx;
+      // Progressive: the drawer is part-way out and keeps following.
+      expect(partial, greaterThan(0));
+      expect(further, greaterThan(partial));
+      expect(find.text('Agents'), findsOneWidget);
+
+      // Letting go well short of halfway snaps it back shut.
+      await drag.moveBy(const Offset(-110, 0));
+      await tester.pump();
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(find.text('Agents'), findsNothing);
+
+      // A long drag opens it for good.
+      final TestGesture open = await tester.startGesture(const Offset(5, 400));
+      await open.moveBy(const Offset(250, 0));
+      await open.up();
+      await tester.pumpAndSettle();
+      expect(find.text('Agents'), findsOneWidget);
+    });
+
+    testWidgets('a drag that starts outside the edge strip does not open it', (
+      WidgetTester tester,
+    ) async {
+      await pumpPhoneThread(tester);
+      final TestGesture drag = await tester.startGesture(const Offset(80, 400));
+      await drag.moveBy(const Offset(250, 0));
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(find.text('Agents'), findsNothing);
+    });
+
+    testWidgets('the drawer closes on a leftward drag, a scrim tap, the back '
+        'gesture and an item tap', (WidgetTester tester) async {
+      await pumpPhoneThread(tester);
+
+      await tester.tap(find.byTooltip('Navigation'));
+      await tester.pumpAndSettle();
+      expect(find.text('Agents'), findsOneWidget);
+      await tester.dragFrom(const Offset(250, 400), const Offset(-200, 0));
+      await tester.pumpAndSettle();
+      expect(find.text('Agents'), findsNothing);
+
+      await tester.tap(find.byTooltip('Navigation'));
+      await tester.pumpAndSettle();
+      await tester.tapAt(const Offset(380, 400));
+      await tester.pumpAndSettle();
+      expect(find.text('Agents'), findsNothing);
+
+      await tester.tap(find.byTooltip('Navigation'));
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Agents'), findsNothing);
+
+      await tester.tap(find.byTooltip('Navigation'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Settings'));
+      await tester.pumpAndSettle();
+      expect(find.text('Agents'), findsNothing);
+      expect(find.text('Permissions'), findsOneWidget);
+    });
+
+    testWidgets('with reduced motion the drawer is out within a short beat', (
+      WidgetTester tester,
+    ) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      await pumpPhoneThread(tester);
+      await tester.tap(find.byTooltip('Navigation'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(tester.getTopLeft(find.byType(Drawer)).dx, 0);
+    });
+
     testWidgets(
-      'Navigation sheet lists the Shopping List once pinned, Profile and Settings, and Reconnect stays in the header at 390x844',
+      'Navigation drawer lists the Shopping List once pinned, Profile and Settings, and Reconnect stays in the header at 390x844',
       (WidgetTester tester) async {
         _setViewport(tester, const Size(390, 844));
         const String token = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -4688,7 +4985,7 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Unpinned, the Navigation sheet lists no Pages.
+        // Unpinned, the Navigation drawer lists no Pages.
         await tester.tap(find.byTooltip('Navigation'));
         await tester.pumpAndSettle();
         expect(find.text('Profile'), findsOneWidget);
@@ -4708,7 +5005,7 @@ void main() {
         await tester.tap(find.byTooltip('Back to Thread'));
         await tester.pumpAndSettle();
 
-        // Pinned, it appears in the Navigation sheet, with no extra badge.
+        // Pinned, it appears in the Navigation drawer, with no extra badge.
         await tester.tap(find.byTooltip('Navigation'));
         await tester.pumpAndSettle();
         expect(find.text('Shopping List'), findsOneWidget);
@@ -4787,7 +5084,7 @@ void main() {
         final FloatingSurface island = tester.widget<FloatingSurface>(
           islandFinder,
         );
-        expect(island.borderRadius, BorderRadius.circular(24));
+        expect(island.borderRadius, BorderRadius.circular(26));
 
         final ThemeData theme = Theme.of(tester.element(islandFinder));
         expect(island.color, theme.colorScheme.surfaceContainerHighest);
@@ -4815,9 +5112,183 @@ void main() {
         expect(844 - islandRect.bottom, greaterThanOrEqualTo(34 + 16));
       },
     );
+    for (final Size size in const <Size>[Size(390, 844), Size(1280, 800)]) {
+      testWidgets(
+        'Start voice mode opens the Voice mode screen at ${size.width.toInt()}x${size.height.toInt()} and End returns to the Thread',
+        (WidgetTester tester) async {
+          _setViewport(tester, size);
+          final _FakeWebSocketChannel thread = _FakeWebSocketChannel();
+          await tester.pumpWidget(
+            MaterialApp(
+              home: ThreadScreen(
+                daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+                sessionToken: 'test-token',
+                voiceAudio: _FakeVoiceAudio(),
+                httpClient: MockClient(
+                  (http.Request request) async => switch (request.url.path) {
+                    '/voice/status' => http.Response(
+                      '{"dictation":true,"conversation":true}',
+                      200,
+                    ),
+                    '/health' => http.Response(
+                      '{"ok":true,"service":"alfred-daemon","protocolVersion":1}',
+                      200,
+                    ),
+                    _ => http.Response('{}', 404),
+                  },
+                ),
+                webSocketChannelFactory: (Uri uri) => uri.path == '/voice'
+                    ? _FakeWebSocketChannel(receiveRaw: (Object? _) {})
+                    : thread,
+              ),
+            ),
+          );
+          await tester.pump();
+          thread.sendFromServer(
+            const DaemonSnapshotMessage(
+              protocolVersion: 1,
+              seq: 0,
+              thread: ThreadSnapshot(
+                id: kDefaultMainThreadId,
+                agentName: kDefaultMainAgentName,
+                status: ThreadStatus.idle,
+                messages: <ThreadMessage>[],
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(find.byType(VoiceModeScreen), findsNothing);
+
+          await tester.tap(find.byTooltip('Start voice mode'));
+          await tester.pump();
+          expect(find.byType(VoiceModeScreen), findsOneWidget);
+          final Rect screen = tester.getRect(find.byType(VoiceModeScreen));
+          if (size.width < 720) {
+            expect(screen, Offset.zero & size);
+          } else {
+            expect(screen.width, lessThan(size.width));
+            expect(screen.width, greaterThan(size.width / 2));
+          }
+
+          await tester.tap(find.byTooltip('End voice mode'));
+          await tester.pumpAndSettle();
+          expect(find.byType(VoiceModeScreen), findsNothing);
+          expect(find.byType(TextField), findsOneWidget);
+        },
+      );
+    }
+
+    for (final Size size in const <Size>[Size(390, 844), Size(1280, 800)]) {
+      testWidgets(
+        'an Approval during Voice mode pauses the microphone, shows its card in the screen, answers by tap and resumes at ${size.width.toInt()}x${size.height.toInt()}',
+        (WidgetTester tester) async {
+          _setViewport(tester, size);
+          final _FakeWebSocketChannel thread = _FakeWebSocketChannel();
+          final List<_FakeWebSocketChannel> voices = <_FakeWebSocketChannel>[];
+          await tester.pumpWidget(
+            MaterialApp(
+              home: ThreadScreen(
+                daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+                sessionToken: 'test-token',
+                voiceAudio: _FakeVoiceAudio(),
+                httpClient: MockClient(
+                  (http.Request request) async => switch (request.url.path) {
+                    '/voice/status' => http.Response(
+                      '{"dictation":true,"conversation":true}',
+                      200,
+                    ),
+                    '/health' => http.Response(
+                      '{"ok":true,"service":"alfred-daemon","protocolVersion":1}',
+                      200,
+                    ),
+                    _ => http.Response('{}', 404),
+                  },
+                ),
+                webSocketChannelFactory: (Uri uri) {
+                  if (uri.path != '/voice') return thread;
+                  final _FakeWebSocketChannel voice = _FakeWebSocketChannel(
+                    receiveRaw: (Object? _) {},
+                  );
+                  voices.add(voice);
+                  return voice;
+                },
+              ),
+            ),
+          );
+          await tester.pump();
+          thread.sendFromServer(
+            const DaemonSnapshotMessage(
+              protocolVersion: 1,
+              seq: 0,
+              thread: ThreadSnapshot(
+                id: kDefaultMainThreadId,
+                agentName: kDefaultMainAgentName,
+                status: ThreadStatus.idle,
+                messages: <ThreadMessage>[],
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          await tester.tap(find.byTooltip('Start voice mode'));
+          await tester.pump();
+          voices.last.sendRaw(<String, Object?>{'type': 'ready'});
+          await tester.pump();
+          expect(find.text('Listening'), findsOneWidget);
+
+          thread.sendFromServer(
+            const DaemonDeltaMessage(
+              protocolVersion: 1,
+              threadId: kDefaultMainThreadId,
+              seq: 1,
+              event: DeltaApprovalEvent(approval: _pendingNote),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(find.byType(VoiceModeScreen), findsOneWidget);
+          expect(find.text('Paused'), findsOneWidget);
+          final Finder card = find.descendant(
+            of: find.byType(VoiceModeScreen),
+            matching: find.byType(ApprovalCard),
+          );
+          expect(card, findsOneWidget);
+          final Rect screen = tester.getRect(find.byType(VoiceModeScreen));
+          expect(screen.contains(tester.getRect(card).bottomRight), isTrue);
+          expect(voices, hasLength(1), reason: 'the microphone stays closed');
+
+          await tester.tap(
+            find.descendant(
+              of: card,
+              matching: find.widgetWithText(FilledButton, 'Approve'),
+            ),
+          );
+          await tester.pump();
+          expect(await thread.nextClientMessage(), isA<ClientHelloMessage>());
+          expect(
+            await thread.nextClientMessage(),
+            isA<ClientApprovalDecisionMessage>(),
+          );
+          thread.sendFromServer(
+            DaemonDeltaMessage(
+              protocolVersion: 1,
+              threadId: kDefaultMainThreadId,
+              seq: 2,
+              event: DeltaApprovalEvent(
+                approval: _answered(ApprovalStatus.approved),
+              ),
+            ),
+          );
+          await tester.pump();
+          expect(find.byType(ApprovalCard), findsNothing);
+          expect(voices, hasLength(2), reason: 'listening resumes');
+          voices.last.sendRaw(<String, Object?>{'type': 'ready'});
+          await tester.pump();
+          expect(find.text('Listening'), findsOneWidget);
+        },
+      );
+    }
 
     testWidgets(
-      'places speech language, Dictation, and Voice mode triggers in the island bottom-left row when voice is enabled',
+      'keeps speech language, Voice mode and Dictate in the phone pill with Dictate on the right when voice is enabled',
       (WidgetTester tester) async {
         _setViewport(tester, const Size(390, 844));
         final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
@@ -4885,14 +5356,211 @@ void main() {
         final Rect voiceRect = tester.getRect(voiceModeFinder);
         final Rect islandRect = tester.getRect(islandFinder);
 
-        expect(langRect.top, greaterThanOrEqualTo(textFieldRect.bottom));
-        expect(dictateRect.top, greaterThanOrEqualTo(textFieldRect.bottom));
-        expect(voiceRect.top, greaterThanOrEqualTo(textFieldRect.bottom));
-        expect(langRect.left, lessThan(dictateRect.left));
-        expect(dictateRect.left, lessThan(voiceRect.left));
-        expect(voiceRect.right, lessThan(islandRect.center.dx + 40));
+        // One pill row: the field first, then language, Voice mode and
+        // Dictate with Dictate in the far-right slot.
+        expect(textFieldRect.right, lessThanOrEqualTo(langRect.left));
+        expect(langRect.left, lessThan(voiceRect.left));
+        expect(voiceRect.left, lessThan(dictateRect.left));
+        expect(dictateRect.right, lessThanOrEqualTo(islandRect.right));
+        expect(dictateRect.right, greaterThan(islandRect.right - 16));
+        expect(islandRect.height, lessThan(64));
+        expect(find.byTooltip('Send'), findsNothing);
+        expect(dictateRect.shortestSide, greaterThanOrEqualTo(44));
+
+        // Typing slides Dictate left and puts Send in the far-right slot.
+        await tester.enterText(find.byType(TextField), 'Hello');
+        await tester.pumpAndSettle();
+        final Rect sendRect = tester.getRect(find.byTooltip('Send'));
+        final Rect movedDictate = tester.getRect(dictateFinder);
+        expect(sendRect.right, greaterThan(islandRect.right - 16));
+        expect(sendRect.shortestSide, greaterThanOrEqualTo(44));
+        expect(movedDictate.right, lessThanOrEqualTo(sendRect.left));
+        expect(movedDictate.left, lessThan(dictateRect.left));
+
+        // Clearing the draft reverses it.
+        await tester.enterText(find.byType(TextField), '');
+        await tester.pumpAndSettle();
+        expect(find.byTooltip('Send'), findsNothing);
+        expect(tester.getRect(dictateFinder), dictateRect);
       },
     );
+
+    Future<(_FakeWebSocketChannel, List<_FakeWebSocketChannel>)>
+    pumpDictationThread(
+      WidgetTester tester, {
+      List<ThreadMessage> messages = const <ThreadMessage>[],
+    }) async {
+      _setViewport(tester, const Size(390, 844));
+      final _FakeWebSocketChannel thread = _FakeWebSocketChannel();
+      final List<_FakeWebSocketChannel> voices = <_FakeWebSocketChannel>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ThreadScreen(
+            daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+            sessionToken: 'test-token',
+            voiceAudio: _FakeVoiceAudio(),
+            httpClient: MockClient(
+              (http.Request request) async => switch (request.url.path) {
+                '/voice/status' => http.Response('{"dictation":true}', 200),
+                '/health' => http.Response(
+                  '{"ok":true,"service":"alfred-daemon","protocolVersion":1}',
+                  200,
+                ),
+                _ => http.Response('{}', 404),
+              },
+            ),
+            webSocketChannelFactory: (Uri uri) => uri.path == '/voice'
+                ? (voices..add(
+                        _FakeWebSocketChannel(receiveRaw: (Object? _) {}),
+                      ))
+                      .last
+                : thread,
+          ),
+        ),
+      );
+      await tester.pump();
+      thread.sendFromServer(
+        DaemonSnapshotMessage(
+          protocolVersion: 1,
+          seq: 0,
+          thread: ThreadSnapshot(
+            id: kDefaultMainThreadId,
+            agentName: kDefaultMainAgentName,
+            status: ThreadStatus.idle,
+            messages: messages,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      return (thread, voices);
+    }
+
+    Future<void> dictatePhrase(
+      WidgetTester tester,
+      List<_FakeWebSocketChannel> voices,
+      String phrase,
+    ) async {
+      await tester.tap(find.byTooltip('Dictate'));
+      await tester.pump();
+      voices.last.sendRaw(<String, Object?>{'type': 'ready'});
+      await tester.pump();
+      await tester.tap(find.byTooltip('Finish dictation'));
+      await tester.pump();
+      voices.last.sendRaw(<String, Object?>{'type': 'final', 'text': phrase});
+      await tester.pumpAndSettle();
+    }
+
+    TextEditingController composerController(WidgetTester tester) =>
+        tester.widget<TextField>(find.byType(TextField)).controller!;
+
+    testWidgets(
+      'shows the live dictation preview inside the composer island, not over the transcript',
+      (WidgetTester tester) async {
+        final (
+          _,
+          List<_FakeWebSocketChannel> voices,
+        ) = await pumpDictationThread(
+          tester,
+          messages: <ThreadMessage>[
+            for (int i = 0; i < 30; i++)
+              ThreadMessage(
+                id: 'msg-$i',
+                role: ThreadMessageRole.agent,
+                text: 'Transcript line $i',
+                status: ThreadMessageStatus.complete,
+                createdAt: '2026-11-27T12:00:00.000Z',
+              ),
+          ],
+        );
+        await tester.tap(find.byTooltip('Dictate'));
+        await tester.pump();
+        voices.last.sendRaw(<String, Object?>{'type': 'ready'});
+        await tester.pump();
+        final Finder island = find.ancestor(
+          of: find.byType(TextField),
+          matching: find.byType(FloatingSurface),
+        );
+        expect(
+          find.descendant(of: island, matching: find.text('Listening…')),
+          findsOneWidget,
+        );
+        voices.last.sendRaw(<String, Object?>{
+          'type': 'partial',
+          'text': 'Live words',
+        });
+        await tester.pump();
+        final Finder preview = find.text('Live words');
+        expect(find.descendant(of: island, matching: preview), findsOneWidget);
+        expect(find.text('Listening…'), findsNothing);
+
+        await tester.drag(find.byType(Scrollable).first, const Offset(0, -200));
+        await tester.pump();
+        final Rect islandRect = tester.getRect(island);
+        final Rect previewRect = tester.getRect(preview);
+        expect(previewRect.top, greaterThanOrEqualTo(islandRect.top));
+        expect(previewRect.bottom, lessThanOrEqualTo(islandRect.bottom));
+        expect(previewRect.left, greaterThanOrEqualTo(islandRect.left));
+        expect(previewRect.right, lessThanOrEqualTo(islandRect.right));
+      },
+    );
+
+    testWidgets('moves Dictate without animating when reduced motion is on', (
+      WidgetTester tester,
+    ) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      await pumpDictationThread(tester);
+      final Rect emptyDictate = tester.getRect(find.byTooltip('Dictate'));
+      await tester.enterText(find.byType(TextField), 'Hello');
+      await tester.pump();
+      final Rect sendRect = tester.getRect(find.byTooltip('Send'));
+      final Rect dictateRect = tester.getRect(find.byTooltip('Dictate'));
+      expect(dictateRect.right, lessThanOrEqualTo(sendRect.left));
+      expect(dictateRect.left, lessThan(emptyDictate.left));
+      await tester.enterText(find.byType(TextField), '');
+      await tester.pump();
+      expect(tester.getRect(find.byTooltip('Dictate')), emptyDictate);
+    });
+
+    testWidgets('spaces consecutive final dictated phrases', (
+      WidgetTester tester,
+    ) async {
+      final (_, List<_FakeWebSocketChannel> voices) = await pumpDictationThread(
+        tester,
+      );
+      await dictatePhrase(tester, voices, 'comprare la tv');
+      expect(composerController(tester).text, 'comprare la tv');
+      await dictatePhrase(tester, voices, 'Perché');
+      expect(composerController(tester).text, 'comprare la tv Perché');
+      await dictatePhrase(tester, voices, '?');
+      expect(composerController(tester).text, 'comprare la tv Perché?');
+    });
+
+    testWidgets('spaces a phrase dictated in the middle of the draft', (
+      WidgetTester tester,
+    ) async {
+      final (_, List<_FakeWebSocketChannel> voices) = await pumpDictationThread(
+        tester,
+      );
+      final TextEditingController controller = composerController(tester);
+      controller.value = const TextEditingValue(
+        text: 'il testo di Prova',
+        selection: TextSelection.collapsed(offset: 11),
+      );
+      await tester.pumpAndSettle();
+      await dictatePhrase(tester, voices, 'mio');
+      expect(controller.text, 'il testo di mio Prova');
+      controller.value = const TextEditingValue(
+        text: 'ab',
+        selection: TextSelection.collapsed(offset: 1),
+      );
+      await tester.pumpAndSettle();
+      await dictatePhrase(tester, voices, 'x');
+      expect(controller.text, 'a x b');
+    });
 
     testWidgets(
       'morphs primary 999px circular button between Send and Stop when turn is active and draft is empty',
@@ -4922,14 +5590,22 @@ void main() {
         await tester.pumpAndSettle();
 
         final Finder sendFinder = find.byTooltip('Send');
-        expect(sendFinder, findsOneWidget);
+        // An empty draft has no Send button at all.
+        expect(sendFinder, findsNothing);
         expect(find.byTooltip('Stop'), findsNothing);
         expect(find.widgetWithText(OutlinedButton, 'Stop'), findsNothing);
 
+        await tester.enterText(find.byType(TextField), 'Hello');
+        await tester.pumpAndSettle();
+        expect(sendFinder, findsOneWidget);
         final IconButton sendButton = tester.widget<IconButton>(
           find.ancestor(of: sendFinder, matching: find.byType(IconButton)),
         );
-        expect(sendButton.onPressed, isNull);
+        expect(sendButton.onPressed, isNotNull);
+        expect(
+          tester.getSize(sendFinder).shortestSide,
+          greaterThanOrEqualTo(44),
+        );
         final OutlinedBorder? sendShape = sendButton.style?.shape?.resolve(
           <WidgetState>{},
         );
@@ -4944,6 +5620,10 @@ void main() {
         final SemanticsNode sendSemantics = tester.getSemantics(sendFinder);
         expect(sendSemantics.flagsCollection.isButton, isTrue);
         expect(sendSemantics.tooltip, 'Send');
+
+        await tester.enterText(find.byType(TextField), '');
+        await tester.pumpAndSettle();
+        expect(sendFinder, findsNothing);
 
         // Active turn with empty draft morphs circular Send -> Stop.
         channel.sendFromServer(
@@ -6007,5 +6687,156 @@ void main() {
         expect(actions.single['name'], 'submit');
       },
     );
+  });
+  group('iPhone secondary pages with an edge back swipe', () {
+    Future<void> pumpPhone(
+      WidgetTester tester, {
+      String? initialApprovalId,
+    }) async {
+      _setViewport(tester, const Size(390, 844));
+      await _pumpSignedInWaitingThread(
+        tester,
+        approvals: const <Approval>[_pendingNote],
+        rules: () => const <Map<String, Object?>>[],
+        username: 'owner',
+      );
+    }
+
+    final Finder thread = find.byTooltip('Navigation');
+
+    Future<void> openFromSheet(WidgetTester tester, String item) async {
+      await tester.tap(thread);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(item));
+      await tester.pumpAndSettle();
+    }
+
+    // Each secondary page, how to open it, and how to recognise it.
+    final List<(String, Future<void> Function(WidgetTester), Finder)> pages =
+        <(String, Future<void> Function(WidgetTester), Finder)>[
+          (
+            'Approvals inbox',
+            (WidgetTester tester) async {
+              await tester.tap(find.byTooltip('Approvals: 1 waiting'));
+              await tester.pumpAndSettle();
+            },
+            find.byType(ApprovalsScreen),
+          ),
+          (
+            'Settings',
+            (WidgetTester tester) => openFromSheet(tester, 'Settings'),
+            find.byType(HealthCheckScreen),
+          ),
+          (
+            'Permissions',
+            (WidgetTester tester) async {
+              await openFromSheet(tester, 'Settings');
+              await tester.tap(find.text('Permissions'));
+              await tester.pumpAndSettle();
+            },
+            find.byType(PermissionsScreen),
+          ),
+          (
+            'Profile',
+            (WidgetTester tester) => openFromSheet(tester, 'Profile'),
+            find.text('Back to Alfred'),
+          ),
+          (
+            'Agent editor',
+            (WidgetTester tester) async {
+              await tester.tap(find.byType(AppBar).hitTestable().first);
+              await tester.pumpAndSettle();
+            },
+            find.byType(AgentEditor),
+          ),
+        ];
+    Future<void> dragFromEdge(
+      WidgetTester tester,
+      double dx, {
+      double from = 5,
+    }) async {
+      final TestGesture gesture = await tester.startGesture(Offset(from, 400));
+      for (int step = 0; step < 10; step++) {
+        await gesture.moveBy(Offset(dx / 10, 0));
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      await tester.pump(const Duration(milliseconds: 300));
+      await gesture.up();
+      await tester.pumpAndSettle();
+    }
+
+    for (final (
+          String name,
+          Future<void> Function(WidgetTester) open,
+          Finder page,
+        )
+        in pages) {
+      testWidgets('$name goes back on a long edge drag, a fling, and Back', (
+        WidgetTester tester,
+      ) async {
+        await pumpPhone(tester);
+        await open(tester);
+        expect(page, findsOneWidget);
+        expect(thread, findsNothing, reason: 'the Thread is beneath the page');
+
+        await dragFromEdge(tester, 60);
+        expect(page, findsOneWidget, reason: 'a short drag snaps back');
+
+        await dragFromEdge(tester, 30, from: 100);
+        expect(page, findsOneWidget, reason: 'outside the edge strip');
+
+        await dragFromEdge(tester, 300);
+        expect(page, findsNothing);
+        expect(thread, findsOneWidget);
+
+        await open(tester);
+        await tester.flingFrom(const Offset(5, 400), const Offset(80, 0), 2000);
+        await tester.pumpAndSettle();
+        expect(page, findsNothing);
+        expect(thread, findsOneWidget);
+
+        await open(tester);
+        final Finder backButton = find.byWidgetPredicate(
+          (Widget w) =>
+              w is IconButton &&
+              (w.tooltip == 'Back' || w.tooltip == 'Back to the Thread'),
+        );
+        await tester.tap(
+          backButton.evaluate().isNotEmpty
+              ? backButton
+              : find.text('Back to Alfred'),
+        );
+        await tester.pumpAndSettle();
+        expect(thread, findsOneWidget);
+      });
+    }
+
+    testWidgets('a deep link lands on the Approval with the Thread beneath', (
+      WidgetTester tester,
+    ) async {
+      _setViewport(tester, const Size(390, 844));
+      await _pumpWaitingThread(tester, initialApprovalId: 'apv-001');
+      expect(find.byType(ApprovalsScreen), findsOneWidget);
+      expect(find.byTooltip('Navigation'), findsNothing);
+      await dragFromEdge(tester, 300);
+      expect(find.byType(ApprovalsScreen), findsNothing);
+      expect(find.byTooltip('Navigation'), findsOneWidget);
+    });
+
+    testWidgets('the Shopping List is a page with an edge back swipe', (
+      WidgetTester tester,
+    ) async {
+      _setViewport(tester, const Size(390, 844));
+      await _pumpSignedInWaitingThread(
+        tester,
+        approvals: const <Approval>[],
+        rules: () => const <Map<String, Object?>>[],
+      );
+      await tester.tap(find.byTooltip('Shopping List'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ShoppingListScreen), findsOneWidget);
+      await dragFromEdge(tester, 300);
+      expect(find.byType(ShoppingListScreen), findsNothing);
+    });
   });
 }

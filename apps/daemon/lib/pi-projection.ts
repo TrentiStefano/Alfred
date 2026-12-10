@@ -11,7 +11,12 @@ import {
   type LiveState,
   type RunFailure,
 } from "@earendil-works/pi-durable";
-import type { HandoffSuggestion, QueuedMessage } from "@alfred/protocol";
+import {
+  InterruptionSchema,
+  type HandoffSuggestion,
+  type Interruption,
+  type QueuedMessage,
+} from "@alfred/protocol";
 import { HANDOFF_TOOL_NAME, handoffOf } from "./handoff-tool.ts";
 import { sanitizeErrorMessage } from "./sanitize-error.ts";
 
@@ -20,6 +25,41 @@ export const ALFRED_OWNER_ENTRY_KIND = "alfred.owner";
 
 /** Entry kind of a question the Main Agent delegated, in a Subagent's delegated Thread. */
 export const ALFRED_DELEGATION_ENTRY_KIND = "alfred.delegation";
+
+/**
+ * Entry kind of where the Profile stopped listening to a spoken reply. It carries data only, so it
+ * is written at once, even mid-run, and never reaches the model: the note the Agent gets with the
+ * Profile's next turn is added to that turn's text.
+ */
+export const ALFRED_INTERRUPTION_ENTRY_KIND = "alfred.interruption";
+
+/** The data of an interruption entry: the marker's position and the sentence it follows. */
+export interface InterruptionRecord extends Interruption {
+  /** The caption of the last sentence that finished playing; absent when none did. */
+  sentence?: string;
+}
+
+/** The interruption an `alfred.interruption` entry's data holds, or `undefined` when it is none. */
+export function interruptionOf(data: EntryRecord["data"]): InterruptionRecord | undefined {
+  if (typeof data !== "object" || data === null || Array.isArray(data)) return undefined;
+  const parsed = InterruptionSchema.safeParse({
+    requestId: data.requestId,
+    afterSentence: data.afterSentence,
+    offset: data.offset,
+  });
+  if (!parsed.success) return undefined;
+  const sentence = data.sentence;
+  return { ...parsed.data, ...(typeof sentence === "string" ? { sentence } : {}) };
+}
+
+/** What the Agent is told with the Profile's next turn after an interruption. */
+export function interruptionNote(interruption: InterruptionRecord): string {
+  const where =
+    interruption.sentence === undefined
+      ? "before the first sentence finished"
+      : `after the sentence "${interruption.sentence}"`;
+  return `[Note: the Profile interrupted your last spoken reply and stopped listening ${where}. They did not hear the rest of it.]`;
+}
 
 export type TerminalStatus = "complete" | "error" | "interrupted";
 
@@ -48,6 +88,12 @@ export type ProjectedEntry =
       messageId: string;
       handoff: HandoffSuggestion;
       createdAt: string;
+    }
+  | {
+      /** The Profile interrupted a spoken reply: a marker in the Thread, not a turn. */
+      kind: "interruption";
+      entryId: number;
+      interruption: InterruptionRecord;
     }
   | {
       /** An intermediate tool-use step with no visible text: not a terminal turn. */
@@ -106,8 +152,20 @@ function entryMessageId(entry: EntryRecord): string {
   return `entry-${String(entry.id)}`;
 }
 
+/** The text the Owner wrote, when the Agent was sent more than that with it. */
+function shownOwnerText(data: EntryRecord["data"]): string | undefined {
+  if (typeof data !== "object" || data === null || Array.isArray(data)) return undefined;
+  return typeof data.text === "string" ? data.text : undefined;
+}
+
 /** Classify one transcript entry, or `undefined` when it is not part of the visible Thread. */
 export function projectEntry(entry: EntryRecord): ProjectedEntry | undefined {
+  if (entry.kind === ALFRED_INTERRUPTION_ENTRY_KIND) {
+    const interruption = interruptionOf(entry.data);
+    return interruption === undefined
+      ? undefined
+      : { kind: "interruption", entryId: entry.id, interruption };
+  }
   if (
     entry.kind === ALFRED_OWNER_ENTRY_KIND ||
     entry.kind === ALFRED_DELEGATION_ENTRY_KIND ||
@@ -122,7 +180,7 @@ export function projectEntry(entry: EntryRecord): ProjectedEntry | undefined {
       kind: "owner",
       entryId: entry.id,
       messageId: entryMessageId(entry),
-      text: extractOwnerText(ownerMsg.content),
+      text: shownOwnerText(entry.data) ?? extractOwnerText(ownerMsg.content),
       ...(requestId !== undefined ? { requestId } : {}),
       createdAt: new Date(ownerMsg.timestamp).toISOString(),
     };
@@ -266,7 +324,7 @@ export function projectQueued(inbox: InboxState | undefined): QueuedMessage[] {
     queued.push({
       id: `queued-${String(item.id)}`,
       requestId,
-      text: extractOwnerText(item.content),
+      text: shownOwnerText(item.entry.data) ?? extractOwnerText(item.content),
     });
   }
   return queued;

@@ -7,6 +7,7 @@ import {
   DeltaApprovalEventSchema,
 } from "./approval.ts";
 import { RuleChangeSchema, type RuleChange } from "./permissions.ts";
+import { InterruptionSchema } from "./voice.ts";
 
 export const DEFAULT_MAIN_THREAD_ID = "main";
 export const DEFAULT_MAIN_AGENT_NAME = "Alfred";
@@ -163,6 +164,8 @@ export const ThreadSnapshotSchema = z.strictObject({
   queued: z.array(QueuedMessageSchema).exactOptional(),
   /** What the Agent is doing right now; absent while it is not working. */
   activity: AgentActivitySchema.exactOptional(),
+  /** Where the Profile stopped listening to spoken replies, oldest first. */
+  interruptions: z.array(InterruptionSchema).exactOptional(),
 });
 export type ThreadSnapshot = z.infer<typeof ThreadSnapshotSchema>;
 
@@ -238,6 +241,13 @@ export const DeltaActivityEventSchema = z.strictObject({
 });
 export type DeltaActivityEvent = z.infer<typeof DeltaActivityEventSchema>;
 
+/** The Profile interrupted a spoken reply: the Thread shows an Interrupted marker there. */
+export const DeltaInterruptedEventSchema = z.strictObject({
+  kind: z.literal("interrupted"),
+  interruption: InterruptionSchema,
+});
+export type DeltaInterruptedEvent = z.infer<typeof DeltaInterruptedEventSchema>;
+
 export const DeltaEventSchema = z.discriminatedUnion("kind", [
   DeltaTurnStartEventSchema,
   DeltaTextDeltaEventSchema,
@@ -247,6 +257,7 @@ export const DeltaEventSchema = z.discriminatedUnion("kind", [
   DeltaQueuedEventSchema,
   DeltaHandoffEventSchema,
   DeltaActivityEventSchema,
+  DeltaInterruptedEventSchema,
 ]);
 export type DeltaEvent = z.infer<typeof DeltaEventSchema>;
 

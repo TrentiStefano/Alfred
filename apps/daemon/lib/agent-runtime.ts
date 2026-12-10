@@ -3,6 +3,7 @@ import {
   DEFAULT_MAIN_THREAD_ID,
   type ApprovalDecisionMessage,
   type DeltaEvent,
+  type Interruption,
   type ProtocolErrorCode,
   type ThreadMessage,
   type ThreadSnapshot,
@@ -45,6 +46,14 @@ export interface DelegatedQuestion {
 /** A Profile's answer to one of its pending Approvals, as it was shown (`digest`). */
 export type ApprovalAnswer = Omit<ApprovalDecisionMessage, "type">;
 
+/** Where the Profile stopped listening to a spoken reply, for the Thread to keep. */
+export interface RecordInterruptionInput {
+  threadId: string;
+  interruption: Interruption;
+  /** The caption of the last sentence that finished playing, for the note the Agent gets. */
+  sentence?: string;
+}
+
 export interface AgentRuntime {
   getSnapshot(threadId?: string): Promise<ThreadSnapshot>;
   subscribeThread(
@@ -52,6 +61,11 @@ export interface AgentRuntime {
     listener: (delta: ThreadDeltaEvent) => void,
   ): Promise<ThreadSubscription>;
   submit(input: SubmitInput): Promise<SubmitResult>;
+  /**
+   * Keep an Interrupted marker in the Thread, once per reply: every device sees it, and the
+   * Profile's next turn carries a note telling the Agent where they stopped listening.
+   */
+  recordInterruption?(input: RecordInterruptionInput): Promise<{ deduplicated: boolean }>;
   /** Resolves after the Thread has no active or queued Agent work. */
   waitForIdle?(): Promise<void>;
   /** Wake a parked Tool call after its Approval was answered or expired; the gate reads the outcome. */

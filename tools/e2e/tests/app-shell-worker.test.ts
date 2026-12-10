@@ -22,9 +22,26 @@ interface FetchOutcome {
 function loadWorker() {
   const listeners = new Map<string, Listener>();
   const stored = new Map<string, Response>();
-  const network: { online: boolean; requests: string[]; reply: (url: string) => Response } = {
+  let gate: Promise<void> | undefined;
+  let open: (() => void) | undefined;
+  const pending: Promise<unknown>[] = [];
+  const network: {
+    online: boolean;
+    requests: string[];
+    reply: (url: string) => Response;
+    hold: () => void;
+    release: () => void;
+  } = {
     online: true,
     requests: [],
+    /** Network answers wait until release(), like a slow link. */
+    hold: () => {
+      gate = new Promise((resolve) => (open = resolve));
+    },
+    release: () => {
+      open?.();
+      gate = undefined;
+    },
     reply: (url) =>
       new Response(`network ${url}`, {
         status: 200,
@@ -60,7 +77,10 @@ function loadWorker() {
       const url = keyOf(input);
       network.requests.push(url);
       if (!network.online) return Promise.reject(new TypeError("Load failed"));
-      return Promise.resolve(network.reply(url));
+      const wait = gate;
+      return wait === undefined
+        ? Promise.resolve(network.reply(url))
+        : wait.then(() => network.reply(url));
     },
     URL,
     Response,
@@ -79,11 +99,15 @@ function loadWorker() {
       respondWith: (answer: Promise<Response>) => {
         response = answer;
       },
+      waitUntil: (work: Promise<unknown>) => pending.push(work),
     });
     return { response };
   }
 
-  return { listeners, stored, network, dispatchFetch };
+  /** Waits for the background refreshes the worker started. */
+  const settle = () => Promise.all(pending).then(() => undefined);
+
+  return { listeners, stored, network, dispatchFetch, settle };
 }
 
 describe("Alfred's app-shell service worker", () => {
@@ -113,11 +137,35 @@ describe("Alfred's app-shell service worker", () => {
     expect(worker.listeners.has("push")).toBe(false);
   });
 
-  it("fetches app files from the network first and keeps a copy", async () => {
+  it("fetches an app file it has no copy of from the network and keeps a copy", async () => {
     const response = await worker.dispatchFetch("/canvaskit/canvaskit.wasm").response;
 
     expect(await response?.text()).toBe(`network ${ORIGIN}/canvaskit/canvaskit.wasm`);
     expect(worker.stored.has(`${ORIGIN}/canvaskit/canvaskit.wasm`)).toBe(true);
+  });
+
+  it("opens a kept app file at once, without waiting for the network", async () => {
+    await worker.dispatchFetch("/canvaskit/canvaskit.wasm").response;
+    worker.network.hold();
+
+    const response = await worker.dispatchFetch("/canvaskit/canvaskit.wasm").response;
+
+    expect(await response?.text()).toBe(`network ${ORIGIN}/canvaskit/canvaskit.wasm`);
+  });
+
+  it("opens the kept app shell at once, and refreshes it for the next launch", async () => {
+    await worker.dispatchFetch("/", {}, "navigate").response;
+    worker.network.hold();
+
+    const response = await worker.dispatchFetch("/approvals/abc", {}, "navigate").response;
+    expect(await response?.text()).toBe(`network ${ORIGIN}/`);
+
+    worker.network.reply = () =>
+      new Response("new build", { status: 200, headers: { "content-type": "text/html" } });
+    worker.network.release();
+    await worker.settle();
+    const next = await worker.dispatchFetch("/", {}, "navigate").response;
+    expect(await next?.text()).toBe("new build");
   });
 
   it("serves the kept copy of an app file when the daemon is out of reach", async () => {

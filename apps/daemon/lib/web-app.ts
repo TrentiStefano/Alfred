@@ -1,4 +1,5 @@
 import { readFile, realpath, stat } from "node:fs/promises";
+import type { Stats } from "node:fs";
 import { extname, isAbsolute, relative, resolve, sep } from "node:path";
 import type { ServerResponse } from "node:http";
 
@@ -57,6 +58,15 @@ async function fileInside(root: string, requestPath: string): Promise<string | u
   }
 }
 
+/** A validator that changes whenever the file does, so a launch can revalidate without downloading. */
+function etagOf(info: Stats): string {
+  return `W/"${info.size.toString(16)}-${Math.trunc(info.mtimeMs).toString(16)}"`;
+}
+
+function matches(ifNoneMatch: string | undefined, etag: string): boolean {
+  return ifNoneMatch?.split(",").some((candidate) => candidate.trim() === etag) ?? false;
+}
+
 /**
  * Serves the built Flutter web client from `root`, so the iPhone Web PWA and the daemon API share
  * one origin. Paths without a file extension fall back to the app shell, so deep links open the app.
@@ -64,16 +74,28 @@ async function fileInside(root: string, requestPath: string): Promise<string | u
  */
 export function webAppHandler(
   root: string,
-): (method: string, path: string, res: ServerResponse) => Promise<boolean> {
+): (method: string, path: string, res: ServerResponse, ifNoneMatch?: string) => Promise<boolean> {
   const configuredRoot = resolve(root);
   let webRoot: Promise<string> | undefined;
 
-  async function sendShell(base: string, res: ServerResponse, head: boolean): Promise<boolean> {
+  async function sendShell(
+    base: string,
+    res: ServerResponse,
+    head: boolean,
+    ifNoneMatch: string | undefined,
+  ): Promise<boolean> {
     const indexPath = await fileInside(base, "/index.html");
     if (indexPath === undefined) return false;
+    const etag = etagOf(await stat(indexPath));
+    if (matches(ifNoneMatch, etag)) {
+      res.writeHead(304, { etag, "cache-control": "no-cache" });
+      res.end();
+      return true;
+    }
     res.writeHead(200, {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-cache",
+      etag,
     });
     if (head) {
       res.end();
@@ -84,18 +106,28 @@ export function webAppHandler(
     return true;
   }
 
-  return async (method, path, res) => {
+  return async (method, path, res, ifNoneMatch) => {
     if (method !== "GET" && method !== "HEAD") return false;
     webRoot ??= realpath(configuredRoot).catch(() => configuredRoot);
     const base = await webRoot;
     const head = method === "HEAD";
-    if (path === "/" || path === "/index.html") return sendShell(base, res, head);
+    if (path === "/" || path === "/index.html") return sendShell(base, res, head, ifNoneMatch);
     const file = await fileInside(base, path);
     if (file !== undefined) {
-      res.writeHead(200, { "content-type": contentType(file), "cache-control": "no-cache" });
+      const etag = etagOf(await stat(file));
+      if (matches(ifNoneMatch, etag)) {
+        res.writeHead(304, { etag, "cache-control": "no-cache" });
+        res.end();
+        return true;
+      }
+      res.writeHead(200, {
+        "content-type": contentType(file),
+        "cache-control": "no-cache",
+        etag,
+      });
       res.end(head ? undefined : await readFile(file));
       return true;
     }
-    return extname(path) === "" ? sendShell(base, res, head) : false;
+    return extname(path) === "" ? sendShell(base, res, head, ifNoneMatch) : false;
   };
 }

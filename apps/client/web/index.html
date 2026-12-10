@@ -22,7 +22,7 @@
 
   <!-- iOS meta tags & icons -->
   <meta name="mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Alfred">
   <link rel="apple-touch-icon" href="icons/Icon-192.png">
 
@@ -31,6 +31,20 @@
 
   <title>Alfred</title>
   <link rel="manifest" href="manifest.json">
+  <!--
+    Painted before any script runs, so opening Alfred never shows a black or white frame while the
+    Flutter engine loads: Alfred's light canvas (alfred_theme.dart) with a header and composer
+    skeleton. Removed on Flutter's first frame.
+  -->
+  <style>
+    html, body { margin: 0; height: 100%; background: #f1f3f7; }
+    #alfred-placeholder { position: fixed; inset: 0; z-index: 1; display: flex; flex-direction: column;
+      justify-content: space-between; background: #f1f3f7; pointer-events: none; }
+    #alfred-placeholder .bar { height: 49px; box-sizing: content-box; padding-top: env(safe-area-inset-top);
+      background: #e6e9f0; border-bottom: 1px solid #d3dae4; }
+    #alfred-placeholder .composer { margin: 12px 16px; margin-bottom: calc(12px + env(safe-area-inset-bottom));
+      height: 48px; border-radius: 12px; background: #fff; border: 1px solid #7d8aa0; box-sizing: border-box; }
+  </style>
   <script src="alfred_push.js"></script>
   <script src="alfred_voice.js"></script>
   <script>
@@ -61,6 +75,13 @@
   </script>
 </head>
 <body>
+  <div id="alfred-placeholder" aria-hidden="true"><div class="bar"></div><div class="composer"></div></div>
+  <script>
+    window.addEventListener("flutter-first-frame", function () {
+      var placeholder = document.getElementById("alfred-placeholder");
+      if (placeholder !== null) placeholder.remove();
+    });
+  </script>
   <!--
     You can customize the "flutter_bootstrap.js" script.
     This is useful to provide a custom configuration to the Flutter loader
