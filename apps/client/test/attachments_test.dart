@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:alfred_client/attachment_opener.dart';
+import 'package:alfred_client/attachment_drop.dart';
 import 'package:alfred_client/attachment_picker.dart';
 import 'package:alfred_client/attachments.dart';
 import 'package:alfred_client/thread_screen.dart';
@@ -35,6 +36,32 @@ class _FakePicker implements AttachmentPicker {
     asked.add(source);
     return next;
   }
+}
+
+/// Stands in for the browser's (or a Desktop plugin's) drops and pastes.
+class _FakeDrop implements AttachmentDropSource {
+  void Function(List<PickedFile>)? _onFiles;
+  void Function(bool)? _onHover;
+  int listens = 0;
+
+  bool get listening => _onFiles != null;
+
+  @override
+  void Function() listen({
+    required void Function(List<PickedFile> files) onFiles,
+    required void Function(bool hovering) onHover,
+  }) {
+    listens++;
+    _onFiles = onFiles;
+    _onHover = onHover;
+    return () {
+      _onFiles = null;
+      _onHover = null;
+    };
+  }
+
+  void drop(List<PickedFile> files) => _onFiles!(files);
+  void hover(bool value) => _onHover!(value);
 }
 
 class _Sink implements WebSocketSink {
@@ -152,6 +179,7 @@ Future<(_Channel, _FakePicker, _Daemon)> _pump(
   required bool phone,
   List<ThreadMessage> messages = const <ThreadMessage>[],
   AttachmentOpener? opener,
+  AttachmentDropSource? dropSource,
 }) async {
   _viewport(tester, phone ? const Size(390, 844) : const Size(1280, 800));
   final _Channel channel = _Channel();
@@ -169,6 +197,7 @@ Future<(_Channel, _FakePicker, _Daemon)> _pump(
         requestIdGenerator: () => 'req-${++requests}',
         attachmentPicker: picker,
         attachmentOpener: opener,
+        attachmentDropSource: dropSource,
         webOverrideForTest: false,
       ),
     ),
@@ -351,6 +380,63 @@ void main() {
     await tester.tap(find.byTooltip('Close'));
     await tester.pumpAndSettle();
     expect(find.byType(InteractiveViewer), findsNothing);
+  });
+
+  testWidgets('on Desktop, dropped and pasted photos join the message', (
+    WidgetTester tester,
+  ) async {
+    final _FakeDrop drop = _FakeDrop();
+    final (_Channel channel, _, _Daemon daemon) = await _pump(
+      tester,
+      phone: false,
+      dropSource: drop,
+    );
+    expect(drop.listening, isTrue);
+    expect(find.text('Drop to attach'), findsNothing);
+
+    drop.hover(true);
+    await tester.pump();
+    expect(find.text('Drop to attach'), findsOneWidget);
+
+    drop.drop(<PickedFile>[_photo('dropped.png')]);
+    drop.hover(false);
+    await tester.pumpAndSettle();
+    expect(find.text('Drop to attach'), findsNothing);
+    expect(find.byTooltip('Remove dropped.png'), findsOneWidget);
+
+    drop.drop(<PickedFile>[_photo('pasted.png')]);
+    await tester.pumpAndSettle();
+    expect(daemon.uploads, hasLength(2));
+    expect(daemon.uploads.last.url.queryParameters['threadId'], isNotNull);
+
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pumpAndSettle();
+    expect(channel.submissions.single.attachments, <String>[
+      'att_photo0001',
+      'att_photo0002',
+    ]);
+  });
+
+  testWidgets('the phone layout does not listen for drops', (
+    WidgetTester tester,
+  ) async {
+    final _FakeDrop drop = _FakeDrop();
+    await _pump(tester, phone: true, dropSource: drop);
+    expect(drop.listening, isFalse);
+  });
+
+  testWidgets('resizing between layouts starts and stops listening', (
+    WidgetTester tester,
+  ) async {
+    final _FakeDrop drop = _FakeDrop();
+    await _pump(tester, phone: false, dropSource: drop);
+    expect(drop.listening, isTrue);
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pumpAndSettle();
+    expect(drop.listening, isFalse);
+    tester.view.physicalSize = const Size(1280, 800);
+    await tester.pumpAndSettle();
+    expect(drop.listening, isTrue);
   });
 
   testWidgets('on Desktop, "+" offers photos and files but no camera', (
