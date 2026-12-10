@@ -30,7 +30,10 @@ final class _DesktopAttachmentPicker implements AttachmentPicker {
   bool get canUseCamera => false;
 
   @override
-  Future<List<PickedFile>> pick(AttachmentSource source) async {
+  Future<List<PickedFile>> pick(
+    AttachmentSource source, {
+    ui.Rect? anchor,
+  }) async {
     final List<fp.PlatformFile> files = await fp.FilePicker.pickFiles(
       type: source == AttachmentSource.files
           ? fp.FileType.custom

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/semantics.dart' show SemanticsRole;
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 
@@ -313,46 +314,201 @@ class AttachButton extends StatelessWidget {
   /// Whether "Take photo" is offered: on a phone, not on the Desktop layout.
   final bool offerCamera;
 
-  Future<void> _pick(AttachmentSource source) async {
-    final List<PickedFile> files = await picker.pick(source);
+  Future<void> _open(BuildContext context) async {
+    final RenderBox button = context.findRenderObject()! as RenderBox;
+    final Rect anchor = button.localToGlobal(Offset.zero) & button.size;
+    final AttachmentSource? source = await Navigator.of(context).push(
+      _AttachMenuRoute(
+        anchor: anchor,
+        offerCamera: offerCamera && picker.canUseCamera,
+        barrierLabel: MaterialLocalizations.of(context)
+            .modalBarrierDismissLabel,
+      ),
+    );
+    // Picked straight after the tap, so the browser still counts it as the person's own.
+    if (source == null) return;
+    final List<PickedFile> files = await picker.pick(source, anchor: anchor);
     if (files.isNotEmpty) onPicked(files);
   }
 
   @override
   Widget build(BuildContext context) {
-    return PopupMenuButton<AttachmentSource>(
+    return IconButton(
       tooltip: 'Attach',
-      enabled: enabled,
       icon: const Icon(Icons.add_rounded),
-      position: PopupMenuPosition.over,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AlfredRadii.card),
-      ),
-      onSelected: (AttachmentSource source) => unawaited(_pick(source)),
-      itemBuilder: (BuildContext context) => <PopupMenuEntry<AttachmentSource>>[
-        if (offerCamera && picker.canUseCamera)
-          const PopupMenuItem<AttachmentSource>(
-            value: AttachmentSource.camera,
-            child: ListTile(
-              leading: Icon(Icons.photo_camera_outlined),
-              title: Text('Take photo'),
+      onPressed: enabled ? () => unawaited(_open(context)) : null,
+    );
+  }
+}
+
+/// The "+" menu: a card that springs up from the "+" button, just above the Chat composer.
+class _AttachMenuRoute extends PopupRoute<AttachmentSource> {
+  _AttachMenuRoute({
+    required this.anchor,
+    required this.offerCamera,
+    required this.barrierLabel,
+  });
+
+  final Rect anchor;
+  final bool offerCamera;
+
+  @override
+  final String barrierLabel;
+
+  @override
+  Color? get barrierColor => Colors.black.withValues(alpha: 0.12);
+
+  @override
+  bool get barrierDismissible => true;
+
+  @override
+  Duration get transitionDuration => const Duration(milliseconds: 320);
+
+  @override
+  Duration get reverseTransitionDuration => const Duration(milliseconds: 160);
+
+  @override
+  Widget buildPage(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+  ) {
+    return _AttachMenu(
+      anchor: anchor,
+      offerCamera: offerCamera,
+      animation: animation,
+    );
+  }
+}
+
+class _AttachMenu extends StatelessWidget {
+  const _AttachMenu({
+    required this.anchor,
+    required this.offerCamera,
+    required this.animation,
+  });
+
+  /// Space between the "+" button and the card above it.
+  static const double _gap = 20;
+  static const double _width = 248;
+
+  final Rect anchor;
+  final bool offerCamera;
+  final Animation<double> animation;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    final Size screen = MediaQuery.sizeOf(context);
+    final bool still = MediaQuery.disableAnimationsOf(context);
+    // Grows from the "+" corner with a little overshoot, and shrinks back without one.
+    final Animation<double> scale = still
+        ? kAlwaysCompleteAnimation
+        : CurvedAnimation(
+            parent: animation,
+            curve: Curves.easeOutBack,
+            reverseCurve: Curves.easeIn,
+          );
+    final Animation<double> fade = CurvedAnimation(
+      parent: animation,
+      curve: const Interval(0, 0.5, curve: Curves.easeOut),
+      reverseCurve: Curves.easeIn,
+    );
+    final double left = anchor.left
+        .clamp(8, screen.width - _width - 8)
+        .toDouble();
+    return Stack(
+      children: <Widget>[
+        Positioned(
+          left: left,
+          bottom: screen.height - anchor.top + _gap,
+          width: _width,
+          child: FadeTransition(
+            opacity: fade,
+            child: ScaleTransition(
+              scale: Tween<double>(begin: 0.6, end: 1).animate(scale),
+              alignment: Alignment.bottomLeft,
+              child: Material(
+                color: colors.surfaceContainerHigh,
+                elevation: 12,
+                shadowColor: Colors.black.withValues(alpha: 0.3),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(AlfredRadii.sheet),
+                  side: BorderSide(
+                    color: colors.outlineVariant.withValues(alpha: 0.4),
+                  ),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: Semantics(
+                  role: SemanticsRole.menu,
+                  scopesRoute: true,
+                  namesRoute: true,
+                  explicitChildNodes: true,
+                  label: 'Attach',
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        if (offerCamera)
+                          const _AttachMenuItem(
+                            source: AttachmentSource.camera,
+                            icon: Icons.photo_camera_outlined,
+                            label: 'Take photo',
+                          ),
+                        const _AttachMenuItem(
+                          source: AttachmentSource.photos,
+                          icon: Icons.photo_library_outlined,
+                          label: 'Choose photo',
+                        ),
+                        const _AttachMenuItem(
+                          source: AttachmentSource.files,
+                          icon: Icons.insert_drive_file_outlined,
+                          label: 'Choose file',
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             ),
-          ),
-        const PopupMenuItem<AttachmentSource>(
-          value: AttachmentSource.photos,
-          child: ListTile(
-            leading: Icon(Icons.photo_library_outlined),
-            title: Text('Choose photo'),
-          ),
-        ),
-        const PopupMenuItem<AttachmentSource>(
-          value: AttachmentSource.files,
-          child: ListTile(
-            leading: Icon(Icons.description_outlined),
-            title: Text('Choose file'),
           ),
         ),
       ],
+    );
+  }
+}
+
+class _AttachMenuItem extends StatelessWidget {
+  const _AttachMenuItem({
+    required this.source,
+    required this.icon,
+    required this.label,
+  });
+
+  final AttachmentSource source;
+  final IconData icon;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final TextTheme text = Theme.of(context).textTheme;
+    return Semantics(
+      role: SemanticsRole.menuItem,
+      button: true,
+      child: InkWell(
+        onTap: () => Navigator.of(context).pop(source),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+          child: Row(
+            children: <Widget>[
+              Icon(icon, size: 24),
+              const SizedBox(width: 16),
+              Expanded(child: Text(label, style: text.titleMedium)),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

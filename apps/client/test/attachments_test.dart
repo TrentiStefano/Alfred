@@ -29,11 +29,13 @@ class _FakePicker implements AttachmentPicker {
   @override
   final bool canUseCamera;
   final List<AttachmentSource> asked = <AttachmentSource>[];
+  final List<Rect?> anchors = <Rect?>[];
   List<PickedFile> next = const <PickedFile>[];
 
   @override
-  Future<List<PickedFile>> pick(AttachmentSource source) async {
+  Future<List<PickedFile>> pick(AttachmentSource source, {Rect? anchor}) async {
     asked.add(source);
+    anchors.add(anchor);
     return next;
   }
 }
@@ -229,6 +231,33 @@ Future<void> _choose(WidgetTester tester, String entry) async {
 
 void main() {
   testWidgets(
+    'on iPhone, the "+" menu opens above the Chat composer, and the picker grows from "+"',
+    (WidgetTester tester) async {
+      final (_, _FakePicker picker, _) = await _pump(tester, phone: true);
+      final Rect plus = tester.getRect(find.byTooltip('Attach'));
+
+      await tester.tap(find.byTooltip('Attach'));
+      await tester.pumpAndSettle();
+      final Rect menu = tester.getRect(
+        find
+            .ancestor(
+              of: find.text('Take photo'),
+              matching: find.byType(Material),
+            )
+            .first,
+      );
+      expect(menu.bottom, lessThan(plus.top));
+      expect(menu.left, closeTo(plus.left, 4));
+
+      await tester.tap(find.text('Choose photo'));
+      await tester.pumpAndSettle();
+      expect(find.text('Take photo'), findsNothing);
+      expect(picker.asked, <AttachmentSource>[AttachmentSource.photos]);
+      expect(picker.anchors.single?.contains(plus.center), isTrue);
+    },
+  );
+
+  testWidgets(
     'on iPhone, chosen photos upload, can be removed, and go out alone',
     (WidgetTester tester) async {
       final (_Channel channel, _FakePicker picker, _Daemon daemon) =
@@ -283,10 +312,10 @@ void main() {
       <String>[for (int i = 0; i < 10; i++) 'p$i.png'],
     );
     expect(find.text(tooManyAttachments), findsOneWidget);
-    final PopupMenuButton<AttachmentSource> attach = tester.widget(
-      find.byType(PopupMenuButton<AttachmentSource>),
+    final IconButton attach = tester.widget(
+      find.widgetWithIcon(IconButton, Icons.add_rounded),
     );
-    expect(attach.enabled, isFalse);
+    expect(attach.onPressed, isNull);
   });
 
   testWidgets('a file the daemon refuses shows why and is not kept', (
