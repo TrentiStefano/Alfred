@@ -372,3 +372,138 @@ it("allows DELETE in cross-origin preflights", async () => {
   const response = await daemon.preflight();
   expect(response.headers.get("access-control-allow-methods")).toContain("DELETE");
 });
+
+/** A one-page PDF whose text layer holds `lines`; with none, the page is blank like a scan. */
+function pdfWith(lines: readonly string[]): Buffer {
+  const text = lines.map((line, i) => `BT /F1 12 Tf 72 ${String(720 - i * 20)} Td (${line}) Tj ET`);
+  const stream = text.join("\n");
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+    `<< /Length ${String(stream.length)} >>\nstream\n${stream}\nendstream`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ];
+  let out = "%PDF-1.4\n";
+  const offsets: number[] = [];
+  objects.forEach((body, i) => {
+    offsets.push(out.length);
+    out += `${String(i + 1)} 0 obj\n${body}\nendobj\n`;
+  });
+  const xref = out.length;
+  out += `xref\n0 ${String(objects.length + 1)}\n0000000000 65535 f \n`;
+  for (const offset of offsets) out += `${String(offset).padStart(10, "0")} 00000 n \n`;
+  out += `trailer\n<< /Size ${String(objects.length + 1)} /Root 1 0 R >>\nstartxref\n${String(xref)}\n%%EOF\n`;
+  return Buffer.from(out, "latin1");
+}
+
+const FILE_TYPES: [name: string, mediaType: string, content: Buffer][] = [
+  ["notes.txt", "text/plain", Buffer.from("Buy oat milk and bread.")],
+  ["plan.md", "text/markdown", Buffer.from("# Plan\n\n- one\n- two\n")],
+  ["plan.markdown", "text/markdown", Buffer.from("# Plan\n")],
+  ["sheet.csv", "text/csv", Buffer.from("item,qty\nmilk,2\n")],
+  ["data.json", "application/json", Buffer.from('{"items":["milk"]}')],
+  ["paper.pdf", "application/pdf", pdfWith(["The quarterly summary reads well."])],
+];
+
+async function submitAndSee(
+  daemon: Awaited<ReturnType<typeof startDaemon>>,
+  ids: string[],
+  text = "Read this",
+) {
+  const device = await daemon.device();
+  device.send(
+    createSubmitMessage({ threadId: "main", requestId: "req-1", text, attachments: ids }),
+  );
+  await device.next(isFinish);
+  return daemon.seen[0]?.content;
+}
+
+function textOf(block: string | { type: string; text?: string } | undefined): string {
+  return typeof block === "object" && block.type === "text" ? (block.text ?? "") : "";
+}
+
+it.each(FILE_TYPES)(
+  "gives the Agent %s as a labelled text block and shows a chip in the Thread",
+  async (name, mediaType, content) => {
+    const daemon = await startDaemon();
+    const uploaded = await daemon.upload(content, name, undefined, "application/octet-stream");
+    expect(uploaded.status).toBe(201);
+    const file = AttachmentSchema.parse(await uploaded.json());
+    expect(file).toMatchObject({ name, kind: "file", mediaType, size: content.length });
+
+    const blocks = await submitAndSee(daemon, [file.id]);
+    expect(blocks).toHaveLength(2);
+    expect(blocks?.[0]).toEqual({ type: "text", text: "Read this" });
+    const text = textOf(blocks?.[1]);
+    expect(text.startsWith(`[Attachment ${file.id}: ${name}]\n`)).toBe(true);
+    expect(text).not.toContain("was cut at");
+    if (mediaType === "application/pdf") {
+      expect(text).toContain("The quarterly summary reads well.");
+    } else {
+      expect(text).toContain(content.toString("utf8"));
+    }
+
+    const bytes = await daemon.fetchBytes(file.id);
+    expect(bytes.headers.get("content-type")).toBe(mediaType);
+    expect(Buffer.from(await bytes.arrayBuffer())).toEqual(content);
+  },
+);
+
+it("tells the Agent when a long file's text was cut", async () => {
+  const daemon = await startDaemon();
+  const long = Buffer.from("a".repeat(100_000) + "TAIL-NEVER-SEEN");
+  const file = AttachmentSchema.parse(await (await daemon.upload(long, "long.txt")).json());
+  const blocks = await submitAndSee(daemon, [file.id]);
+  const text = textOf(blocks?.[1]);
+  expect(text).toContain("a".repeat(100_000));
+  expect(text).not.toContain("TAIL-NEVER-SEEN");
+  expect(text.trimEnd().endsWith("[The text was cut at 100,000 characters.]")).toBe(true);
+});
+
+it("refuses files it can't read, by content", async () => {
+  const daemon = await startDaemon();
+  const cannot = { error: "unsupported_type", message: "Alfred can't read this kind of file yet." };
+  for (const [name, bytes] of [
+    ["archive.zip", Buffer.from("PK\u0003\u0004 archive")],
+    ["notes.rtf", Buffer.from("{\\rtf1 hello}")],
+    ["fake.txt", Buffer.from([0xff, 0xfe, 0x00, 0x80, 0x81])],
+    ["broken.json", Buffer.from('{"a":')],
+    ["fake.pdf", Buffer.from("not really a pdf")],
+    ["noext", Buffer.from("plain words")],
+  ] as const) {
+    const refused = await daemon.upload(bytes, name, undefined, "text/plain");
+    expect(refused.status, name).toBe(415);
+    expect(await refused.json(), name).toEqual(cannot);
+  }
+  expect(await (await daemon.list()).json()).toEqual({ attachments: [] });
+});
+
+it("refuses a PDF with no text layer, and a file over 10 MB", async () => {
+  const daemon = await startDaemon();
+  const scanned = await daemon.upload(pdfWith([]), "scan.pdf", undefined, "application/pdf");
+  expect(scanned.status).toBe(415);
+  expect(await scanned.json()).toEqual({
+    error: "no_text",
+    message: "This PDF has no text Alfred can read. Scanned PDFs aren't supported yet.",
+  });
+
+  const big = await daemon.upload(Buffer.alloc(10 * 1024 * 1024 + 1, 97), "big.txt");
+  expect(big.status).toBe(413);
+  expect(await big.json()).toMatchObject({ error: "too_large" });
+  const ok = await daemon.upload(Buffer.alloc(10 * 1024 * 1024, 97), "exactly.txt");
+  expect(ok.status).toBe(201);
+});
+
+it("sends a photo and a file together", async () => {
+  const daemon = await startDaemon();
+  const photo = AttachmentSchema.parse(await (await daemon.upload(PHOTO, "a.jpg")).json());
+  const file = AttachmentSchema.parse(
+    await (await daemon.upload(Buffer.from("hello"), "hello.txt")).json(),
+  );
+  const blocks = await submitAndSee(daemon, [file.id, photo.id], "");
+  expect(blocks).toEqual([
+    { type: "text", text: `[Attachment ${file.id}: hello.txt]\nhello` },
+    { type: "image", data: PHOTO.toString("base64"), mimeType: "image/jpeg" },
+  ]);
+});

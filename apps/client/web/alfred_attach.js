@@ -63,6 +63,19 @@
     return { name: file.name, type: file.type, data: new Uint8Array(await file.arrayBuffer()) };
   }
 
+  /** Media types a new tab may show, and the type it is shown as. */
+  const SHOWN_TYPES = {
+    "application/pdf": "application/pdf",
+    "image/jpeg": "image/jpeg",
+    "image/png": "image/png",
+    "image/gif": "image/gif",
+    "image/webp": "image/webp",
+    "text/plain": "text/plain;charset=utf-8",
+    "text/markdown": "text/plain;charset=utf-8",
+    "text/csv": "text/plain;charset=utf-8",
+    "application/json": "text/plain;charset=utf-8",
+  };
+
   const EXTENSION_TYPES = {
     txt: "text/plain",
     md: "text/markdown",
@@ -94,6 +107,28 @@
   }
 
   window.alfredAttach = {
+    /** Opens a file's bytes in a new tab (the browser shows or downloads it by type). */
+    open(name, type, data) {
+      // A blob URL runs with Alfred's own origin, so only types that can't run script are shown;
+      // anything else is downloaded as raw bytes.
+      const shown = SHOWN_TYPES[type];
+      const url = URL.createObjectURL(
+        new Blob([data], { type: shown || "application/octet-stream" }),
+      );
+      const tab = shown ? window.open(url, "_blank") : null;
+      if (tab) tab.opener = null;
+      else {
+        // Pop-up blocked: fall back to a download.
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = name;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+      }
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    },
+
     /**
      * Delivers files dropped on the window and images or files pasted into it, until the returned
      * function is called. `onFiles` gets `[{name, type, data}]`; `onHover` gets whether a drag is over the window.

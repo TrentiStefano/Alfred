@@ -14,6 +14,7 @@ import 'alfred_theme.dart';
 import 'activity_status_line.dart';
 import 'approval_card.dart';
 import 'approvals_screen.dart';
+import 'attachment_opener.dart';
 import 'attachment_drop.dart';
 import 'attachment_picker.dart';
 import 'attachments.dart';
@@ -62,6 +63,7 @@ class ThreadScreen extends StatefulWidget {
     this.permissionsRequests,
     this.desktopUpdateSettings,
     this.attachmentPicker,
+    this.attachmentOpener,
     this.attachmentDropSource,
     this.webOverrideForTest = kIsWeb,
   });
@@ -96,6 +98,9 @@ class ThreadScreen extends StatefulWidget {
 
   /// The camera, photo library and file picker; the platform's by default.
   final AttachmentPicker? attachmentPicker;
+
+  /// Opens a tapped file Attachment; the platform's by default.
+  final AttachmentOpener? attachmentOpener;
 
   /// Drops and pastes on the wide layouts; the platform's by default.
   final AttachmentDropSource? attachmentDropSource;
@@ -1425,6 +1430,7 @@ class _ThreadScreenState extends State<ThreadScreen>
           agent: agent,
           interruptedAt: interruptedAt[message.id],
           attachmentClient: _attachments?.client,
+          attachmentOpener: widget.attachmentOpener ?? openAttachmentFile,
         );
       },
     );
@@ -2960,6 +2966,7 @@ class _MessageBubble extends StatelessWidget {
     required this.agent,
     this.interruptedAt,
     this.attachmentClient,
+    this.attachmentOpener = openAttachmentFile,
   });
 
   final ThreadMessage message;
@@ -2967,6 +2974,7 @@ class _MessageBubble extends StatelessWidget {
 
   /// Fetches the message's photos; without it they are not shown.
   final AttachmentClient? attachmentClient;
+  final AttachmentOpener attachmentOpener;
 
   Widget? _attachments() {
     final AttachmentClient? client = attachmentClient;
@@ -2976,6 +2984,7 @@ class _MessageBubble extends StatelessWidget {
       child: MessageAttachments(
         client: client,
         attachments: message.attachments,
+        opener: attachmentOpener,
       ),
     );
   }

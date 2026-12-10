@@ -13,6 +13,12 @@ import {
   type AttachmentSource,
 } from "@alfred/protocol";
 import { profileDir } from "./agent-config.ts";
+import {
+  CANNOT_READ_FILE,
+  MAX_ATTACHMENT_TEXT_CHARS,
+  PDF_WITHOUT_TEXT,
+  readFile,
+} from "./attachment-text.ts";
 
 /** Why an Attachment was refused, in words the Chat composer can show as they are. */
 export class AttachmentRefusalError extends Error {
@@ -62,6 +68,9 @@ interface Row {
   agent_id: string | null;
   thread_id: string | null;
   removed: number;
+  /** A file's readable text, capped; null for photos. */
+  text: string | null;
+  truncated: number;
 }
 
 /** Photo formats every model that takes images accepts, recognised by their first bytes. */
@@ -143,9 +152,17 @@ export function openAttachments(dataDir: string, options: AttachmentStoreOptions
       media_type TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL,
       created_at TEXT NOT NULL, source TEXT NOT NULL, agent_id TEXT, thread_id TEXT,
       removed INTEGER NOT NULL DEFAULT 0,
+      text TEXT, truncated INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (profile_id, id)
     );
   `);
+  const columns = (db.prepare("PRAGMA table_info(attachments)").all() as { name: string }[]).map(
+    (column) => column.name,
+  );
+  if (!columns.includes("text")) db.exec("ALTER TABLE attachments ADD COLUMN text TEXT");
+  if (!columns.includes("truncated")) {
+    db.exec("ALTER TABLE attachments ADD COLUMN truncated INTEGER NOT NULL DEFAULT 0");
+  }
 
   function bytesPath(profileId: string, id: string): string {
     return join(profileDir(dataDir, profileId), "attachments", id);
@@ -170,16 +187,26 @@ export function openAttachments(dataDir: string, options: AttachmentStoreOptions
 
   return {
     /** Store a new Attachment, or refuse it with words the person can act on. */
-    add(profileId: string, input: NewAttachment): StoredAttachment {
+    async add(profileId: string, input: NewAttachment): Promise<StoredAttachment> {
       if (input.bytes.length > MAX_ATTACHMENT_BYTES) {
         throw new AttachmentRefusalError("too_large", "Attachments can be at most 10 MB.");
       }
-      const mediaType = photoMediaType(input.bytes);
+      const photoType = photoMediaType(input.bytes);
+      let mediaType = photoType;
+      let text: string | null = null;
+      let truncated = false;
+      if (photoType === undefined) {
+        const file = await readFile(input.name, input.bytes);
+        if (file === "no_text") throw new AttachmentRefusalError("no_text", PDF_WITHOUT_TEXT);
+        if (file === "unsupported_type") {
+          throw new AttachmentRefusalError("unsupported_type", CANNOT_READ_FILE);
+        }
+        mediaType = file.mediaType;
+        text = file.text;
+        truncated = file.truncated;
+      }
       if (mediaType === undefined) {
-        throw new AttachmentRefusalError(
-          "unsupported_type",
-          "Alfred can't read this kind of file yet.",
-        );
+        throw new AttachmentRefusalError("unsupported_type", CANNOT_READ_FILE);
       }
       const id = newId();
       const file = bytesPath(profileId, id);
@@ -188,8 +215,8 @@ export function openAttachments(dataDir: string, options: AttachmentStoreOptions
       const row: Row = {
         profile_id: profileId,
         id,
-        name: cleanName(input.name, "photo"),
-        kind: "photo",
+        name: cleanName(input.name, photoType === undefined ? "file" : "photo"),
+        kind: photoType === undefined ? "file" : "photo",
         media_type: mediaType,
         size: input.bytes.length,
         sha256: createHash("sha256").update(input.bytes).digest("hex"),
@@ -198,11 +225,13 @@ export function openAttachments(dataDir: string, options: AttachmentStoreOptions
         agent_id: input.agentId ?? null,
         thread_id: input.threadId ?? null,
         removed: 0,
+        text,
+        truncated: truncated ? 1 : 0,
       };
       db.prepare(
         `INSERT INTO attachments
-         (profile_id, id, name, kind, media_type, size, sha256, created_at, source, agent_id, thread_id, removed)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (profile_id, id, name, kind, media_type, size, sha256, created_at, source, agent_id, thread_id, removed, text, truncated)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         row.profile_id,
         row.id,
@@ -216,6 +245,8 @@ export function openAttachments(dataDir: string, options: AttachmentStoreOptions
         row.agent_id,
         row.thread_id,
         row.removed,
+        row.text,
+        row.truncated,
       );
       return toAttachment(row);
     },
@@ -254,11 +285,25 @@ export function openAttachments(dataDir: string, options: AttachmentStoreOptions
           throw new AttachmentRefusalError("not_found", "An attachment is no longer available.");
         }
         refs.push(toRef(attachment));
-        content.push({
-          type: "image",
-          data: data.toString("base64"),
-          mimeType: attachment.mediaType,
-        });
+        if (attachment.kind === "file") {
+          const row = db
+            .prepare("SELECT text, truncated FROM attachments WHERE profile_id = ? AND id = ?")
+            .get(profileId, id) as Pick<Row, "text" | "truncated"> | undefined;
+          const note =
+            row?.truncated === 1
+              ? `\n[The text was cut at ${MAX_ATTACHMENT_TEXT_CHARS.toLocaleString("en-US")} characters.]`
+              : "";
+          content.push({
+            type: "text",
+            text: `[Attachment ${id}: ${attachment.name}]\n${row?.text ?? ""}${note}`,
+          });
+        } else {
+          content.push({
+            type: "image",
+            data: data.toString("base64"),
+            mimeType: attachment.mediaType,
+          });
+        }
       }
       return { refs, content, hasImages: content.some((block) => block.type === "image") };
     },

@@ -78,7 +78,7 @@ export function attachmentsHttp(store: ProfileStore, attachments: AttachmentStor
       }
       const threadId = url.searchParams.get("threadId");
       try {
-        const added = attachments.add(profileId, {
+        const added = await attachments.add(profileId, {
           name: url.searchParams.get("name") ?? "",
           mediaType: req.headers["content-type"] ?? "application/octet-stream",
           bytes: body,
