@@ -44,6 +44,8 @@ export interface DelegatedQuestion {
   requestId: string;
   /** Absent to rejoin a question already admitted with `requestId`, such as after a restart. */
   question?: string;
+  /** Attachments that go with the question into the Subagent's first message and Thread. */
+  attachments?: MessageAttachments;
 }
 
 /** A Profile's answer to one of its pending Approvals, as it was shown (`digest`). */
