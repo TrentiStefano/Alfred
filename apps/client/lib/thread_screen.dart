@@ -14,6 +14,7 @@ import 'alfred_theme.dart';
 import 'activity_status_line.dart';
 import 'approval_card.dart';
 import 'approvals_screen.dart';
+import 'attachment_drop.dart';
 import 'attachment_picker.dart';
 import 'attachments.dart';
 import 'desktop_menu_bar.dart';
@@ -60,6 +61,7 @@ class ThreadScreen extends StatefulWidget {
     this.permissionsRequests,
     this.desktopUpdateSettings,
     this.attachmentPicker,
+    this.attachmentDropSource,
     this.webOverrideForTest = kIsWeb,
   });
 
@@ -93,6 +95,9 @@ class ThreadScreen extends StatefulWidget {
 
   /// The camera, photo library and file picker; the platform's by default.
   final AttachmentPicker? attachmentPicker;
+
+  /// Drops and pastes on the wide layouts; the platform's by default.
+  final AttachmentDropSource? attachmentDropSource;
   final bool webOverrideForTest;
 
   @override
@@ -116,6 +121,12 @@ class _ThreadScreenState extends State<ThreadScreen>
 
   /// The photos and files the next message carries; null when signed out.
   ComposerAttachments? _attachments;
+
+  /// Where photos and files are dropped or pasted from, on the wide layouts.
+  late final AttachmentDropSource? _dropSource =
+      widget.attachmentDropSource ?? platformAttachmentDropSource();
+  void Function()? _stopDropListening;
+  bool _dropHover = false;
   VoiceInput? _voice;
   late final DictationSettings _dictation = DictationSettings(
     widget.dictationStorage,
@@ -251,8 +262,32 @@ class _ThreadScreenState extends State<ThreadScreen>
     }
   }
 
+  /// Listens for drops and pastes only while the wide layout shows.
+  void _syncDropListening() {
+    final AttachmentDropSource? source = _dropSource;
+    final bool wanted =
+        source != null && _attachments != null && !isPhoneLayout(context);
+    if (wanted && _stopDropListening == null) {
+      _stopDropListening = source.listen(
+        onFiles: (List<PickedFile> files) {
+          if (mounted) _addAttachments(files);
+        },
+        onHover: (bool hovering) {
+          if (mounted && hovering != _dropHover) {
+            setState(() => _dropHover = hovering);
+          }
+        },
+      );
+    } else if (!wanted && _stopDropListening != null) {
+      _stopDropListening!();
+      _stopDropListening = null;
+      _dropHover = false;
+    }
+  }
+
   @override
   void dispose() {
+    _stopDropListening?.call();
     WidgetsBinding.instance.removeObserver(this);
     _client.removeListener(_syncBadge);
     _client.removeListener(_checkVoiceConnection);
@@ -620,6 +655,7 @@ class _ThreadScreenState extends State<ThreadScreen>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _syncDropListening();
     if (_deepLinkHandled) return;
     _deepLinkHandled = true;
     final String? approvalId = widget.initialApprovalId;
@@ -1853,6 +1889,7 @@ class _ThreadScreenState extends State<ThreadScreen>
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
+                      if (_dropHover) const _DropTarget(),
                       _pendingAttachments(),
                       TextField(
                         controller: _composerController,
@@ -3033,6 +3070,30 @@ class _MessageBubble extends StatelessWidget {
 }
 
 /// The small marker after the last sentence the Profile heard.
+/// Shown in the Chat composer while a file is dragged over the window.
+class _DropTarget extends StatelessWidget {
+  const _DropTarget();
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.symmetric(vertical: 14),
+      decoration: BoxDecoration(
+        border: Border.all(color: colors.primary),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Text(
+        'Drop to attach',
+        textAlign: TextAlign.center,
+        style: TextStyle(color: colors.primary),
+      ),
+    );
+  }
+}
+
 class _InterruptedMarker extends StatelessWidget {
   const _InterruptedMarker();
 
