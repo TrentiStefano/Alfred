@@ -216,6 +216,23 @@ async function runViewportScenario(
       initialHistoryLength,
       `[${profile.name}] Flutter Web must not add browser history entries`,
     );
+    if (profile.name === "iphone") {
+      const statusMeta = await page.evaluate<{
+        viewport: string | null;
+        themeColor: string | null;
+        barStyle: string | null;
+        bodyBg: string;
+      }>(`(() => ({
+        viewport: document.querySelector('meta[name="viewport"]')?.getAttribute("content") ?? null,
+        themeColor: document.querySelector('meta[name="theme-color"]')?.getAttribute("content") ?? null,
+        barStyle: document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]')?.getAttribute("content") ?? null,
+        bodyBg: getComputedStyle(document.body).backgroundColor,
+      }))()`);
+      assert.match(statusMeta.viewport ?? "", /viewport-fit=cover/);
+      assert.equal(statusMeta.themeColor, "#f1f3f7");
+      assert.equal(statusMeta.barStyle, "default");
+      assert.equal(statusMeta.bodyBg, "rgb(241, 243, 247)");
+    }
     process.stdout.write(`  ✔ [${profile.name}] initial hello -> snapshot Connected\n`);
 
     // 2. Prompt 1: observe live incremental streaming (Streaming -> Connected).

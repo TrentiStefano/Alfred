@@ -902,6 +902,8 @@ class _ThreadScreenState extends State<ThreadScreen>
                   onSettings: _openHealthScreen,
                 ),
           drawerEnableOpenDragGesture: !wide && isPhoneLayout(context),
+          drawerScrimColor: Theme.of(context).colorScheme.scrim
+              .withValues(alpha: 0.24),
           endDrawer: wide ? null : _ModulesPanel(modules: _availableModules()),
           endDrawerEnableOpenDragGesture: !wide && isPhoneLayout(context),
           appBar: AppBar(
@@ -2309,11 +2311,12 @@ class _MobileNavigationDrawer extends StatelessWidget {
       elevation: 0,
       shape: const RoundedRectangleBorder(),
       child: FloatingSurface(
-        borderRadius: const BorderRadius.horizontal(
-          right: Radius.circular(AlfredRadii.sheet),
+        color: colors.surface,
+        webOpacity: 1.0,
+        borderRadius: const BorderRadius.only(
+          bottomRight: Radius.circular(AlfredRadii.sheet),
         ),
         border: Border(
-          top: BorderSide(color: colors.outlineVariant),
           bottom: BorderSide(color: colors.outlineVariant),
           right: BorderSide(color: colors.outlineVariant),
         ),
@@ -2456,11 +2459,12 @@ class _ModulesPanel extends StatelessWidget {
       elevation: 0,
       shape: const RoundedRectangleBorder(),
       child: FloatingSurface(
-        borderRadius: const BorderRadius.horizontal(
-          left: Radius.circular(AlfredRadii.sheet),
+        color: colors.surface,
+        webOpacity: 1.0,
+        borderRadius: const BorderRadius.only(
+          bottomLeft: Radius.circular(AlfredRadii.sheet),
         ),
         border: Border(
-          top: BorderSide(color: colors.outlineVariant),
           bottom: BorderSide(color: colors.outlineVariant),
           left: BorderSide(color: colors.outlineVariant),
         ),
