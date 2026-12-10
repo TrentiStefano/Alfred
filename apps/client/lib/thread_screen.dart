@@ -164,7 +164,10 @@ class _ThreadScreenState extends State<ThreadScreen>
             : null,
       );
       _voice?.addListener(_voiceChanged);
-      if (_voice != null) unawaited(_dictation.load());
+      if (_voice != null) {
+        _dictation.addListener(_syncVoiceLanguage);
+        unawaited(_dictation.load());
+      }
       if (detectWebInstallState() == WebInstallState.installed) {
         _notifications = NotificationsController(
           bridge: _pushBridge,
@@ -227,6 +230,7 @@ class _ThreadScreenState extends State<ThreadScreen>
     _client.removeListener(_onRulesChanged);
     _composerController.removeListener(_onDraftChanged);
     _voice?.dispose();
+    _dictation.removeListener(_syncVoiceLanguage);
     _dictation.dispose();
     _composerController.dispose();
     _draftRefreshTimer?.cancel();
@@ -1360,15 +1364,19 @@ class _ThreadScreenState extends State<ThreadScreen>
     if (mounted) setState(() {});
   }
 
+  void _syncVoiceLanguage() {
+    _voice?.language = _dictation.language;
+  }
+
   List<Widget> _voiceControls(
     VoiceInput voice,
     bool canStartVoice, {
     bool dictateLast = false,
   }) {
     final List<Widget> controls = _voiceControlsInOrder(voice, canStartVoice);
-    // Language, Dictate, Voice mode -> Language, Voice mode, Dictate.
-    return dictateLast && controls.length == 3
-        ? <Widget>[controls[0], controls[2], controls[1]]
+    // Dictate, Voice mode -> Voice mode, Dictate so Dictate stays in the far-right slot.
+    return dictateLast && !voice.active && controls.length == 2
+        ? <Widget>[controls[1], controls[0]]
         : controls;
   }
 
@@ -1381,21 +1389,6 @@ class _ThreadScreenState extends State<ThreadScreen>
         tooltip: voice.handsFree ? 'Stop voice mode' : 'Cancel dictation',
         onPressed: voice.cancel,
         icon: const Icon(Icons.close),
-      )
-    else
-      PopupMenuButton<VoiceLanguage>(
-        tooltip: 'Speech language',
-        icon: const Icon(Icons.language),
-        initialValue: voice.language,
-        onSelected: (VoiceLanguage language) => voice.language = language,
-        itemBuilder: (BuildContext context) => VoiceLanguage.values
-            .map(
-              (VoiceLanguage language) => PopupMenuItem<VoiceLanguage>(
-                value: language,
-                child: Text(language.label),
-              ),
-            )
-            .toList(),
       ),
     if (voice.handsFree)
       IconButton(
