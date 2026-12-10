@@ -18,6 +18,12 @@ enum VoiceLanguage {
   const VoiceLanguage(this.code, this.label);
   final String code;
   final String label;
+
+  static VoiceLanguage fromCode(String? code) =>
+      VoiceLanguage.values.firstWhere(
+        (VoiceLanguage value) => value.code == code,
+        orElse: () => VoiceLanguage.automatic,
+      );
 }
 
 /// One streamed sentence: its caption text and how long its audio plays.

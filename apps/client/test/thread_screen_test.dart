@@ -172,14 +172,22 @@ final class _CountingPushBridge implements PushBridge {
 }
 
 class _MemorySessionStorage implements ProfileSessionStorage {
+  final Map<String, String> values = <String, String>{};
   String? token;
 
   @override
-  Future<String?> read(String key) async => token;
+  Future<String?> read(String key) async => values[key] ?? token;
 
   @override
-  Future<void> write(String key, String? token) async {
-    this.token = token;
+  Future<void> write(String key, String? value) async {
+    if (value == null) {
+      values.remove(key);
+    } else {
+      values[key] = value;
+    }
+    if (!key.endsWith('-language')) {
+      token = value;
+    }
   }
 }
 
@@ -5288,7 +5296,7 @@ void main() {
     }
 
     testWidgets(
-      'keeps speech language, Voice mode and Dictate in the phone pill with Dictate on the right when voice is enabled',
+      'keeps Voice mode and Dictate in the phone pill without a language button, with Dictate on the right when voice is enabled',
       (WidgetTester tester) async {
         _setViewport(tester, const Size(390, 844));
         final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
@@ -5346,20 +5354,18 @@ void main() {
           of: islandFinder,
           matching: find.byTooltip('Start voice mode'),
         );
-        expect(languageFinder, findsOneWidget);
+        expect(languageFinder, findsNothing);
         expect(dictateFinder, findsOneWidget);
         expect(voiceModeFinder, findsOneWidget);
 
         final Rect textFieldRect = tester.getRect(find.byType(TextField));
-        final Rect langRect = tester.getRect(languageFinder);
         final Rect dictateRect = tester.getRect(dictateFinder);
         final Rect voiceRect = tester.getRect(voiceModeFinder);
         final Rect islandRect = tester.getRect(islandFinder);
 
-        // One pill row: the field first, then language, Voice mode and
-        // Dictate with Dictate in the far-right slot.
-        expect(textFieldRect.right, lessThanOrEqualTo(langRect.left));
-        expect(langRect.left, lessThan(voiceRect.left));
+        // One pill row: the field first, then Voice mode and Dictate with
+        // Dictate in the far-right slot.
+        expect(textFieldRect.right, lessThanOrEqualTo(voiceRect.left));
         expect(voiceRect.left, lessThan(dictateRect.left));
         expect(dictateRect.right, lessThanOrEqualTo(islandRect.right));
         expect(dictateRect.right, greaterThan(islandRect.right - 16));
@@ -6839,4 +6845,188 @@ void main() {
       expect(find.byType(ShoppingListScreen), findsNothing);
     });
   });
+
+  testWidgets(
+    'desktop Chat composer has no language button and Settings Dictation language reaches Dictation and Voice mode at 1280x800',
+    (WidgetTester tester) async {
+      _setViewport(tester, const Size(1280, 800));
+      final _MemorySessionStorage storage = _MemorySessionStorage();
+      final _FakeWebSocketChannel thread = _FakeWebSocketChannel();
+      final List<Object?> voiceCommands = <Object?>[];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ThreadScreen(
+            daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+            sessionToken: 'test-token',
+            dictationStorage: (storage: storage, key: 'dictation-test'),
+            voiceAudio: _FakeVoiceAudio(),
+            httpClient: MockClient(
+              (http.Request request) async => switch (request.url.path) {
+                '/voice/status' => http.Response(
+                  '{"dictation":true,"conversation":true}',
+                  200,
+                ),
+                '/health' => http.Response(
+                  '{"ok":true,"service":"alfred-daemon","protocolVersion":1}',
+                  200,
+                ),
+                _ => http.Response('{}', 404),
+              },
+            ),
+            webSocketChannelFactory: (Uri uri) => uri.path == '/voice'
+                ? _FakeWebSocketChannel(receiveRaw: voiceCommands.add)
+                : thread,
+          ),
+        ),
+      );
+      await tester.pump();
+      thread.sendFromServer(
+        const DaemonSnapshotMessage(
+          protocolVersion: 1,
+          seq: 0,
+          thread: ThreadSnapshot(
+            id: kDefaultMainThreadId,
+            agentName: kDefaultMainAgentName,
+            status: ThreadStatus.idle,
+            messages: <ThreadMessage>[],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byTooltip('Speech language'), findsNothing);
+
+      await tester.tap(find.bySemanticsLabel('Settings'));
+      await tester.pumpAndSettle();
+      expect(find.text('Dictation language'), findsOneWidget);
+      expect(find.text('Automatic'), findsOneWidget);
+
+      await tester.tap(find.text('Automatic'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Italiano').last);
+      await tester.pumpAndSettle();
+      expect(storage.values['dictation-test-language'], 'it');
+
+      await tester.tap(find.bySemanticsLabel(kDefaultMainAgentName));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Dictate'));
+      await tester.pump();
+      expect(jsonDecode(voiceCommands.last! as String), <String, Object?>{
+        'type': 'start',
+        'token': 'test-token',
+        'language': 'it',
+        'mode': 'dictation',
+      });
+      await tester.tap(find.byTooltip('Cancel dictation'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Start voice mode'));
+      await tester.pump();
+      expect(jsonDecode(voiceCommands.last! as String), <String, Object?>{
+        'type': 'start',
+        'token': 'test-token',
+        'language': 'it',
+        'mode': 'voice',
+      });
+    },
+  );
+
+  testWidgets(
+    'phone Settings Dictation language persists per Profile, reaches Dictation, and falls back to Automatic at 390x844',
+    (WidgetTester tester) async {
+      _setViewport(tester, const Size(390, 844));
+      final _MemorySessionStorage storage = _MemorySessionStorage()
+        ..values['dictation-test-language'] = 'unknown-code';
+      final List<Object?> voiceCommands = <Object?>[];
+
+      Future<void> pumpPhoneThread() async {
+        final _FakeWebSocketChannel thread = _FakeWebSocketChannel();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: ThreadScreen(
+              daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+              sessionToken: 'test-token',
+              dictationStorage: (storage: storage, key: 'dictation-test'),
+              voiceAudio: _FakeVoiceAudio(),
+              httpClient: MockClient(
+                (http.Request request) async => switch (request.url.path) {
+                  '/voice/status' => http.Response(
+                    '{"dictation":true,"conversation":true}',
+                    200,
+                  ),
+                  '/health' => http.Response(
+                    '{"ok":true,"service":"alfred-daemon","protocolVersion":1}',
+                    200,
+                  ),
+                  _ => http.Response('{}', 404),
+                },
+              ),
+              webSocketChannelFactory: (Uri uri) => uri.path == '/voice'
+                  ? _FakeWebSocketChannel(receiveRaw: voiceCommands.add)
+                  : thread,
+            ),
+          ),
+        );
+        await tester.pump();
+        thread.sendFromServer(
+          const DaemonSnapshotMessage(
+            protocolVersion: 1,
+            seq: 0,
+            thread: ThreadSnapshot(
+              id: kDefaultMainThreadId,
+              agentName: kDefaultMainAgentName,
+              status: ThreadStatus.idle,
+              messages: <ThreadMessage>[],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await pumpPhoneThread();
+      expect(find.byTooltip('Speech language'), findsNothing);
+
+      // Unknown stored value falls back to Automatic.
+      await tester.tap(find.byTooltip('Dictate'));
+      await tester.pump();
+      expect(jsonDecode(voiceCommands.last! as String), <String, Object?>{
+        'type': 'start',
+        'token': 'test-token',
+        'language': 'auto',
+        'mode': 'dictation',
+      });
+      await tester.tap(find.byTooltip('Cancel dictation'));
+      await tester.pumpAndSettle();
+
+      // Open Settings via the Navigation sheet and choose English.
+      await tester.tap(find.byTooltip('Navigation'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Settings'));
+      await tester.pumpAndSettle();
+      expect(find.text('Dictation language'), findsOneWidget);
+      expect(find.text('Automatic'), findsOneWidget);
+
+      await tester.tap(find.text('Automatic'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('English').last);
+      await tester.pumpAndSettle();
+      expect(storage.values['dictation-test-language'], 'en');
+
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+
+      // Re-mount ThreadScreen with the same storage: choice is kept.
+      await pumpPhoneThread();
+      await tester.tap(find.byTooltip('Dictate'));
+      await tester.pump();
+      expect(jsonDecode(voiceCommands.last! as String), <String, Object?>{
+        'type': 'start',
+        'token': 'test-token',
+        'language': 'en',
+        'mode': 'dictation',
+      });
+    },
+  );
 }
