@@ -450,7 +450,25 @@ export async function createPiDurableAgentRuntime(
   // Only a Main Agent suggests a Handoff, to any of its Profile's Subagents.
   const handoffTargets = agentId === MAIN_AGENT_ID ? (options.agent?.subagents ?? []) : [];
   if (handoffTargets.length > 0) {
-    registry.install(createHandoffTool(handoffTargets));
+    const attachmentOptions = options.attachments;
+    registry.install(
+      createHandoffTool(
+        handoffTargets,
+        attachmentOptions === undefined
+          ? undefined
+          : {
+              canRead: (id) =>
+                attachmentOptions.store.readFor(
+                  attachmentOptions.profileId,
+                  { agentId, isMain: true },
+                  id,
+                ) !== undefined,
+              grant: (subagentId, ids) => {
+                attachmentOptions.store.grant(attachmentOptions.profileId, subagentId, ids);
+              },
+            },
+      ),
+    );
   }
   if (options.approvals !== undefined) {
     const { store, notes, profileId } = options.approvals;
@@ -467,7 +485,21 @@ export async function createPiDurableAgentRuntime(
   }
   const delegation = options.agent?.delegation;
   if (agentId === MAIN_AGENT_ID && delegation !== undefined && delegation.subagents.length > 0) {
-    registry.install(createDelegateTool(delegation, mainThreadId));
+    const attachmentOptions = options.attachments;
+    registry.install(
+      createDelegateTool(
+        delegation,
+        mainThreadId,
+        attachmentOptions === undefined
+          ? undefined
+          : (id) =>
+              attachmentOptions.store.readFor(
+                attachmentOptions.profileId,
+                { agentId, isMain: true },
+                id,
+              ) !== undefined,
+      ),
+    );
   }
   const harness = await Harness.open(
     storage,
@@ -1211,11 +1243,27 @@ export async function createPiDurableAgentRuntime(
             requestId: request.requestId,
           });
         }
+        const carried = request.attachments;
+        if (carried?.hasImages === true && !modelSeesImages()) {
+          throw new AgentRuntimeError("attachment_refused", MODEL_CANNOT_SEE_IMAGES, {
+            threadId: request.threadId,
+            requestId: request.requestId,
+          });
+        }
         return delegated.admit(tx, {
           type: "input",
-          content: question,
+          content:
+            carried === undefined
+              ? question
+              : [{ type: "text" as const, text: question }, ...carried.content],
           requestId: request.requestId,
-          entry: { kind: ALFRED_DELEGATION_ENTRY_KIND, data: { requestId: request.requestId } },
+          entry: {
+            kind: ALFRED_DELEGATION_ENTRY_KIND,
+            data:
+              carried === undefined
+                ? { requestId: request.requestId }
+                : { requestId: request.requestId, text: question, attachments: carried.refs },
+          },
         });
       }, BACKGROUND_CONTEXT);
       const submission = await harness.submission(submissionId, BACKGROUND_CONTEXT);

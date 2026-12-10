@@ -5,7 +5,7 @@ import {
   type ToolPark,
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
-import { bool, obj, oneOf, str, type Schema } from "@earendil-works/pi-schema";
+import { arr, bool, obj, oneOf, opt, str, type Schema } from "@earendil-works/pi-schema";
 import type { RiskLevel } from "@alfred/plugin-sdk";
 import {
   formatSubagentList,
@@ -43,6 +43,8 @@ export interface DelegateRequest {
   requestId: string;
   /** The Main Agent Thread asking; its delegated Thread with the Subagent is linked to it. */
   fromThreadId: string;
+  /** Attachment ids the Subagent receives with the question; the caller already checked them. */
+  attachments?: string[];
   /** The parked `delegate` call's task, which `DelegationSettled` wakes. */
   taskId: number;
 }
@@ -168,7 +170,12 @@ function text(value: string, isError = false): ToolExecutionResult {
  * after a crash asks again with the same request id, which finds the same submission. A restart
  * while it is parked runs no Tool code: the daemon rejoins the question from its details.
  */
-export function createDelegateTool(delegation: Delegation, fromThreadId: string) {
+export function createDelegateTool(
+  delegation: Delegation,
+  fromThreadId: string,
+  /** Whether the Main Agent may read the Attachment `id`; with none given, no Attachment may be delegated. */
+  canReadAttachment?: (id: string) => boolean,
+) {
   const ids = delegation.subagents.map((agent) => agent.id) as [string, ...string[]];
   const delegate = {
     name: DELEGATE_TOOL_NAME,
@@ -180,14 +187,29 @@ export function createDelegateTool(delegation: Delegation, fromThreadId: string)
         maxLength: 8000,
         description: "The question, self-contained.",
       }),
+      attachments: opt(
+        arr(str({ minLength: 1, maxLength: 80 }), {
+          maxItems: 10,
+          description:
+            "Ids of Attachments the Subagent needs: it receives them with the question and may read them afterwards.",
+        }),
+      ),
     }),
     risk: "read" as const,
     replay: "safe" as const,
-    execute: async ({ agent, question }, api, context): Promise<ToolExecutionResult | ToolPark> => {
+    execute: async (
+      { agent, question, attachments },
+      api,
+      context,
+    ): Promise<ToolExecutionResult | ToolPark> => {
       const settled = await api.readSignal(DelegationSettled, ANSWER_KEY, context);
       if (settled?.kind === "value") return text(settled.value.text, settled.value.isError);
       const target = delegation.subagents.find((candidate) => candidate.id === agent);
       if (target === undefined) return text(`There is no Subagent "${agent}".`, true);
+      const unreadable = attachments?.find((id) => canReadAttachment?.(id) !== true);
+      if (unreadable !== undefined) {
+        return text(`The attachment ${unreadable} isn't available. Nothing was delegated.`, true);
+      }
       const details: DelegateCallDetails = {
         agentId: target.id,
         threadId: delegatedThreadId(target.id, fromThreadId),
@@ -199,6 +221,7 @@ export function createDelegateTool(delegation: Delegation, fromThreadId: string)
           question,
           requestId: delegateRequestId(api.taskId, api.callId),
           fromThreadId,
+          ...(attachments !== undefined && attachments.length > 0 ? { attachments } : {}),
           taskId: Number(api.taskId),
         });
       } catch (error) {
@@ -215,7 +238,9 @@ export function createDelegateTool(delegation: Delegation, fromThreadId: string)
         fromThreadId,
       });
     },
-  } satisfies ToolRegistration<Schema<{ agent: string; question: string }>> & {
+  } satisfies ToolRegistration<
+    Schema<{ agent: string; question: string; attachments?: string[] }>
+  > & {
     risk: RiskLevel;
   };
   return defineExtension({ name: "alfred_delegation", tools: [delegate] });
