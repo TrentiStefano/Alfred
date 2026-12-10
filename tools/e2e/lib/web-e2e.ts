@@ -192,6 +192,7 @@ async function runViewportScenario(
       `http://127.0.0.1:${String(daemonPort)}`,
     )}`;
     await page.goto(appUrl, { waitUntil: "domcontentloaded" });
+    const initialHistoryLength = await page.evaluate<number>("history.length");
     const username = page.getByRole("textbox").filter({ visible: true }).first();
     await username.waitFor({ state: "visible", timeout: 25_000 });
     await username.click();
@@ -210,6 +211,11 @@ async function runViewportScenario(
     await page
       .getByText("Send a message to start a Thread with Alfred.")
       .waitFor({ state: "visible", timeout: 10_000 });
+    assert.equal(
+      await page.evaluate("history.length"),
+      initialHistoryLength,
+      `[${profile.name}] Flutter Web must not add browser history entries`,
+    );
     process.stdout.write(`  ✔ [${profile.name}] initial hello -> snapshot Connected\n`);
 
     // 2. Prompt 1: observe live incremental streaming (Streaming -> Connected).
@@ -480,6 +486,7 @@ async function runOfflineLaunchScenario(browser: Browser): Promise<void> {
     await daemon.stopGracefully();
     daemon = undefined;
     await page.goto(`${origin}/approvals/${approvalId}`, { waitUntil: "domcontentloaded" });
+    const deepLinkHistoryLength = await page.evaluate<number>("history.length");
     await page.getByText("Not connected", { exact: true }).waitFor({ timeout: 25_000 });
     process.stdout.write("  ✔ [offline] notification link opens Alfred on Not connected\n");
     assert.equal(
@@ -494,6 +501,11 @@ async function runOfflineLaunchScenario(browser: Browser): Promise<void> {
     await approval.waitFor({ timeout: 45_000 });
     assert.match(await approval.innerText(), /"text": "Buy stamps"/);
     assert.equal(await page.getByText("Not connected", { exact: true }).count(), 0);
+    assert.equal(
+      await page.evaluate("history.length"),
+      deepLinkHistoryLength,
+      "[offline] deep-link launch must not add browser history entries",
+    );
     process.stdout.write("  ✔ [offline] the Approval opens on its own once the daemon is back\n");
   } finally {
     await context.close();

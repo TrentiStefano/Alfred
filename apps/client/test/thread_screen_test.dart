@@ -6844,6 +6844,34 @@ void main() {
       await dragFromEdge(tester, 300);
       expect(find.byType(ShoppingListScreen), findsNothing);
     });
+
+    testWidgets('right-edge swipe does nothing on Thread or secondary pages', (
+      WidgetTester tester,
+    ) async {
+      _setViewport(tester, const Size(390, 844));
+      await _pumpSignedInWaitingThread(
+        tester,
+        approvals: const <Approval>[],
+        rules: () => const <Map<String, Object?>>[],
+      );
+
+      // Right-edge swipe on the Thread neither opens Navigation nor navigates.
+      await tester.dragFrom(const Offset(389, 400), const Offset(-250, 0));
+      await tester.pumpAndSettle();
+      expect(find.text('Settings'), findsNothing);
+      expect(find.byTooltip('Navigation'), findsOneWidget);
+
+      // Right-edge swipe on a secondary page (Settings) does not pop it.
+      await tester.tap(find.byTooltip('Navigation'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Settings'));
+      await tester.pumpAndSettle();
+      expect(find.byType(HealthCheckScreen), findsOneWidget);
+
+      await tester.dragFrom(const Offset(389, 400), const Offset(-250, 0));
+      await tester.pumpAndSettle();
+      expect(find.byType(HealthCheckScreen), findsOneWidget);
+    });
   });
 
   testWidgets(
