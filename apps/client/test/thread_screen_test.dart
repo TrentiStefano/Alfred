@@ -4657,8 +4657,8 @@ void main() {
         );
         expect(
           sheetSurface.borderRadius,
-          const BorderRadius.horizontal(
-            right: Radius.circular(AlfredRadii.sheet),
+          const BorderRadius.only(
+            bottomRight: Radius.circular(AlfredRadii.sheet),
           ),
         );
         expect(tester.getTopLeft(sheetSurfaceFinder).dx, 0);
