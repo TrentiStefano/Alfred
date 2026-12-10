@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 
 import 'alfred_theme.dart';
+import 'attachment_opener.dart';
 import 'attachment_picker.dart';
 import 'ws_protocol.dart';
 
@@ -106,10 +107,19 @@ class AttachmentClient {
 
 /// One photo or file waiting in the Chat composer: uploading, then ready.
 class PendingAttachment {
-  PendingAttachment._(this.key, this.name, this.isPhoto, this.preview);
+  PendingAttachment._(
+    this.key,
+    this.name,
+    this.isPhoto,
+    this.preview, [
+    this.size,
+  ]);
 
   final int key;
   final String name;
+
+  /// A file's size in bytes, shown on its tile.
+  final int? size;
   final bool isPhoto;
 
   /// The picked bytes, for the thumbnail while it uploads.
@@ -168,6 +178,7 @@ class ComposerAttachments extends ChangeNotifier {
         file.name,
         file.isPhoto,
         file.bytes,
+        file.bytes.length,
       );
       _items.add(item);
       unawaited(_upload(item, file));
@@ -204,6 +215,7 @@ class ComposerAttachments extends ChangeNotifier {
           ref.name,
           ref.kind == AttachmentKind.photo,
           null,
+          ref.size,
         )..ref = ref,
       );
     }
@@ -426,6 +438,15 @@ class _PendingTile extends StatelessWidget {
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(fontSize: 10),
                             ),
+                            if (item.size != null)
+                              Text(
+                                formatAttachmentSize(item.size!),
+                                maxLines: 1,
+                                style: TextStyle(
+                                  fontSize: 9,
+                                  color: colors.onSurfaceVariant,
+                                ),
+                              ),
                           ],
                         ),
                       ),
@@ -489,10 +510,25 @@ class MessageAttachments extends StatelessWidget {
     super.key,
     required this.client,
     required this.attachments,
+    this.opener = openAttachmentFile,
   });
 
   final AttachmentClient client;
   final List<AttachmentRef> attachments;
+
+  /// What a tap on a file chip does with the file's bytes.
+  final AttachmentOpener opener;
+
+  Future<void> _open(BuildContext context, AttachmentRef attachment) async {
+    final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
+    try {
+      await opener(attachment, await client.bytes(attachment.id));
+    } on Object {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Alfred couldn\'t open this file.')),
+      );
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -526,12 +562,14 @@ class MessageAttachments extends StatelessWidget {
               ),
             )
           else
-            Chip(
+            ActionChip(
               key: ValueKey<String>('attachment-${attachment.id}'),
+              tooltip: 'Open ${attachment.name}',
               avatar: const Icon(Icons.description_outlined, size: 16),
               label: Text(
                 '${attachment.name} · ${formatAttachmentSize(attachment.size)}',
               ),
+              onPressed: () => unawaited(_open(context, attachment)),
             ),
       ],
     );

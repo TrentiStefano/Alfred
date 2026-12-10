@@ -64,6 +64,22 @@
   }
 
   window.alfredAttach = {
+    /** Opens a file's bytes in a new tab (the browser shows or downloads it by type). */
+    open(name, type, data) {
+      const url = URL.createObjectURL(new Blob([data], { type }));
+      const tab = window.open(url, "_blank");
+      if (!tab) {
+        // Pop-up blocked: fall back to a download.
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = name;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+      }
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    },
+
     /** Resolves with `[{name, type, data}]`: empty when the person cancels. */
     async pick(source, maxPhotoSide) {
       const files = await choose(source);

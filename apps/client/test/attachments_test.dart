@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:alfred_client/attachment_opener.dart';
 import 'package:alfred_client/attachment_picker.dart';
 import 'package:alfred_client/attachments.dart';
 import 'package:alfred_client/thread_screen.dart';
@@ -117,8 +118,10 @@ class _Daemon {
         jsonEncode(<String, Object?>{
           'id': 'att_photo000${uploads.length}',
           'name': name,
-          'kind': 'photo',
-          'mediaType': 'image/png',
+          'kind': request.headers['content-type']!.startsWith('image/')
+              ? 'photo'
+              : 'file',
+          'mediaType': request.headers['content-type'],
           'size': request.bodyBytes.length,
           'createdAt': '2026-12-10T09:00:00.000Z',
           'source': 'person',
@@ -148,6 +151,7 @@ Future<(_Channel, _FakePicker, _Daemon)> _pump(
   WidgetTester tester, {
   required bool phone,
   List<ThreadMessage> messages = const <ThreadMessage>[],
+  AttachmentOpener? opener,
 }) async {
   _viewport(tester, phone ? const Size(390, 844) : const Size(1280, 800));
   final _Channel channel = _Channel();
@@ -164,6 +168,7 @@ Future<(_Channel, _FakePicker, _Daemon)> _pump(
         webSocketChannelFactory: (Uri _) => channel,
         requestIdGenerator: () => 'req-${++requests}',
         attachmentPicker: picker,
+        attachmentOpener: opener,
         webOverrideForTest: false,
       ),
     ),
@@ -369,5 +374,101 @@ void main() {
     await tester.pumpAndSettle();
     expect(channel.submissions.single.text, 'Here');
     expect(channel.submissions.single.attachments, <String>['att_photo0001']);
+  });
+
+  for (final bool phone in <bool>[true, false]) {
+    final String where = phone ? 'phone' : 'Desktop';
+
+    testWidgets('on $where, a chosen file shows as a chip and goes out', (
+      WidgetTester tester,
+    ) async {
+      final (_Channel channel, _FakePicker picker, _Daemon daemon) =
+          await _pump(tester, phone: phone);
+      picker.next = <PickedFile>[
+        PickedFile(
+          name: 'notes.txt',
+          mediaType: 'text/plain',
+          bytes: Uint8List.fromList(utf8.encode('Buy oat milk.')),
+        ),
+      ];
+      await _choose(tester, 'Choose file');
+      expect(daemon.uploads.single.headers['content-type'], contains('text/'));
+      expect(find.text('notes.txt'), findsOneWidget);
+      expect(find.text('13 B'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Send'));
+      await tester.pumpAndSettle();
+      expect(channel.submissions.single.attachments, <String>['att_photo0001']);
+    });
+
+    testWidgets('on $where, a file chip in a bubble opens the file on tap', (
+      WidgetTester tester,
+    ) async {
+      final List<(AttachmentRef, Uint8List)> opened =
+          <(AttachmentRef, Uint8List)>[];
+      await _pump(
+        tester,
+        phone: phone,
+        opener: (AttachmentRef ref, Uint8List bytes) async =>
+            opened.add((ref, bytes)),
+        messages: const <ThreadMessage>[
+          ThreadMessage(
+            id: 'entry-1',
+            role: ThreadMessageRole.owner,
+            text: 'Read this',
+            status: ThreadMessageStatus.complete,
+            createdAt: '2026-12-10T09:00:00.000Z',
+            attachments: <AttachmentRef>[
+              AttachmentRef(
+                id: 'att_file0001',
+                name: 'plan.pdf',
+                kind: AttachmentKind.file,
+                mediaType: 'application/pdf',
+                size: 2048,
+              ),
+            ],
+          ),
+        ],
+      );
+      expect(find.text('plan.pdf · 2 KB'), findsOneWidget);
+      await tester.tap(find.text('plan.pdf · 2 KB'));
+      await tester.pumpAndSettle();
+      expect(opened, hasLength(1));
+      expect(opened.single.$1.id, 'att_file0001');
+      expect(opened.single.$1.mediaType, 'application/pdf');
+      expect(opened.single.$2, _png);
+    });
+  }
+
+  testWidgets("a file that can't be opened says so", (
+    WidgetTester tester,
+  ) async {
+    await _pump(
+      tester,
+      phone: true,
+      opener: (AttachmentRef ref, Uint8List bytes) async =>
+          throw Exception('no app'),
+      messages: const <ThreadMessage>[
+        ThreadMessage(
+          id: 'entry-1',
+          role: ThreadMessageRole.owner,
+          text: 'Read this',
+          status: ThreadMessageStatus.complete,
+          createdAt: '2026-12-10T09:00:00.000Z',
+          attachments: <AttachmentRef>[
+            AttachmentRef(
+              id: 'att_file0001',
+              name: 'data.csv',
+              kind: AttachmentKind.file,
+              mediaType: 'text/csv',
+              size: 10,
+            ),
+          ],
+        ),
+      ],
+    );
+    await tester.tap(find.text('data.csv · 10 B'));
+    await tester.pumpAndSettle();
+    expect(find.text("Alfred couldn't open this file."), findsOneWidget);
   });
 }
