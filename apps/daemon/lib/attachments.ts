@@ -122,7 +122,7 @@ function toAttachment(row: Row): StoredAttachment {
   };
 }
 
-function toRef(attachment: StoredAttachment): AttachmentRef {
+export function toRef(attachment: StoredAttachment): AttachmentRef {
   return {
     id: attachment.id,
     name: attachment.name,

@@ -2,6 +2,8 @@ import { ToolTask, defineExtension, defineSignal, hook } from "@earendil-works/p
 import { obj } from "@earendil-works/pi-schema";
 import type { RiskLevel } from "@alfred/plugin-sdk";
 import type { AgentOrigin } from "./agent-config.ts";
+import type { AttachmentStore } from "./attachments.ts";
+import { attachmentsReferredTo } from "./approval-attachments.ts";
 import { approvalDigest, callKeyOf, type ApprovalStore, type ShownCall } from "./approvals.ts";
 
 /**
@@ -28,6 +30,8 @@ export interface ApprovalGateOptions {
   /** The Thread a conversation of the Harness serves, such as a Subagent's delegated Thread. */
   threadOf?: (conversationId: string) => string | undefined;
   tools: ReadonlyMap<string, GatedTool>;
+  /** Where the Attachments a call refers to are looked up, to show and pin them. */
+  attachments?: AttachmentStore;
 }
 
 export function notApprovedText(note: string | undefined): string {
@@ -77,6 +81,10 @@ export function createApprovalGate(options: ApprovalGateOptions) {
           const threadId =
             options.threadOf?.(String(api.conversationId)) ?? options.origin.threadId;
           const origin: AgentOrigin = { ...options.origin, threadId };
+          const pinned =
+            options.attachments === undefined
+              ? []
+              : attachmentsReferredTo(options.attachments, options.profileId, args);
           let approval = options.store.forCall(callKey);
           if (approval === undefined) {
             const route = options.store.route(options.profileId, call.name, tool.risk);
@@ -102,6 +110,7 @@ export function createApprovalGate(options: ApprovalGateOptions) {
               toolLabel: tool.label,
               risk: route.risk,
               arguments: args,
+              attachments: pinned,
             });
           }
           const shown = {
@@ -109,6 +118,7 @@ export function createApprovalGate(options: ApprovalGateOptions) {
             toolLabel: tool.label,
             risk: approval.risk,
             arguments: args,
+            attachments: pinned,
           };
           if (approval.digest !== approvalDigest(shown)) {
             return {

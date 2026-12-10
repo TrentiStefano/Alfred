@@ -454,6 +454,7 @@ export async function createPiDurableAgentRuntime(
         origin,
         threadOf,
         tools: GATED_TOOLS,
+        ...(options.attachments !== undefined ? { attachments: options.attachments.store } : {}),
       }),
     );
   }

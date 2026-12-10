@@ -557,6 +557,7 @@ class Approval {
     required this.toolLabel,
     required this.risk,
     required this.arguments,
+    this.attachments = const <AttachmentRef>[],
     required this.digest,
     required this.status,
     required this.createdAt,
@@ -585,6 +586,9 @@ class Approval {
 
   /// The exact JSON arguments the call will run with.
   final Map<String, Object?> arguments;
+
+  /// The Attachments the call refers to, shown on the card.
+  final List<AttachmentRef> attachments;
   final String digest;
   final ApprovalStatus status;
   final String? note;
@@ -608,6 +612,7 @@ class Approval {
         'toolLabel',
         'risk',
         'arguments',
+        'attachments',
         'digest',
         'status',
         'note',
@@ -636,6 +641,9 @@ class Approval {
       toolLabel: _expectNonEmptyString(map['toolLabel'], 'Approval.toolLabel'),
       risk: ApprovalRisk.parse(map['risk']),
       arguments: rawArguments,
+      attachments: map['attachments'] == null
+          ? const <AttachmentRef>[]
+          : _expectAttachmentRefs(map['attachments'], 'Approval.attachments'),
       digest: _expectDigest(map['digest'], 'Approval.digest'),
       status: ApprovalStatus.parse(map['status']),
       note: _expectOptionalNote(map['note'], 'Approval.note'),
@@ -659,6 +667,10 @@ class Approval {
       'toolLabel': toolLabel,
       'risk': risk.wireValue,
       'arguments': arguments,
+      if (attachments.isNotEmpty)
+        'attachments': <Object?>[
+          for (final AttachmentRef a in attachments) a.toJson(),
+        ],
       'digest': digest,
       'status': status.wireValue,
       if (note != null) 'note': note,

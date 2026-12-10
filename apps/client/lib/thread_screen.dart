@@ -653,6 +653,8 @@ class _ThreadScreenState extends State<ThreadScreen>
     onShowAll: onShowAll,
     canAllowFromNowOn: _canAllowFromNowOn,
     agentOf: _agentOf,
+    attachmentClient: _attachments?.client,
+    attachmentOpener: widget.attachmentOpener ?? openAttachmentFile,
   );
 
   /// Opens the Shopping List: a page on the phone, in place on the Desktop.
@@ -1491,6 +1493,8 @@ class _ThreadScreenState extends State<ThreadScreen>
             answering: _client.isAnswering(approval.id),
             canAllowFromNowOn: _canAllowFromNowOn(approval),
             agent: _agentOf(approval),
+            attachmentClient: _attachments?.client,
+            attachmentOpener: widget.attachmentOpener ?? openAttachmentFile,
             onAnswer:
                 (
                   ApprovalDecision decision, {
