@@ -66,7 +66,19 @@
     skeleton. Removed on Flutter's first frame.
   -->
   <style>
-    html, body { margin: 0; height: 100%; background: #f1f3f7; overscroll-behavior-x: none; }
+    @font-face {
+      font-family: "Inter";
+      font-style: normal;
+      font-weight: 400;
+      src: url("assets/assets/fonts/inter/Inter-Regular.ttf") format("truetype");
+    }
+    @font-face {
+      font-family: "Inter";
+      font-style: normal;
+      font-weight: 500;
+      src: url("assets/assets/fonts/inter/Inter-Medium.ttf") format("truetype");
+    }
+    html, body { margin: 0; height: 100%; background: #f1f3f7; overscroll-behavior-x: none; -webkit-text-size-adjust: 100%; }
     #alfred-placeholder { position: fixed; inset: 0; z-index: 1; display: flex; flex-direction: column;
       justify-content: space-between; background: #f1f3f7; pointer-events: none; }
     #alfred-placeholder .bar { height: 49px; box-sizing: content-box; padding-top: env(safe-area-inset-top);

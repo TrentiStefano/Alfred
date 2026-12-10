@@ -7350,4 +7350,59 @@ void main() {
       expect(find.byType(Drawer), findsNothing);
     });
   });
+
+  testWidgets(
+    'phone Chat composer is opaque on Web and delegates iOS Web selection to avoid duplicate ranges at 390x844',
+    (WidgetTester tester) async {
+      _setViewport(tester, const Size(390, 844));
+      final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: alfredTheme(Brightness.light)
+              .copyWith(platform: TargetPlatform.iOS),
+          home: ThreadScreen(
+            daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+            webOverrideForTest: true,
+            webSocketChannelFactory: (Uri _) => channel,
+          ),
+        ),
+      );
+      await tester.pump();
+      channel.sendFromServer(
+        const DaemonSnapshotMessage(
+          protocolVersion: 1,
+          seq: 0,
+          thread: ThreadSnapshot(
+            id: kDefaultMainThreadId,
+            agentName: kDefaultMainAgentName,
+            status: ThreadStatus.idle,
+            messages: <ThreadMessage>[],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final FloatingSurface composerSurface = tester.widget<FloatingSurface>(
+        find.ancestor(
+          of: find.byType(TextField),
+          matching: find.byType(FloatingSurface),
+        ),
+      );
+      expect(composerSurface.webOpacity, 1.0);
+
+      final TextField field = tester.widget<TextField>(find.byType(TextField));
+      expect(field.selectionControls, isNotNull);
+      expect(field.contextMenuBuilder, isNotNull);
+      final TextSelectionTheme selectionTheme = tester
+          .widget<TextSelectionTheme>(
+            find
+                .ancestor(
+                  of: find.byType(TextField),
+                  matching: find.byType(TextSelectionTheme),
+                )
+                .first,
+          );
+      expect(selectionTheme.data.selectionColor, Colors.transparent);
+    },
+  );
 }

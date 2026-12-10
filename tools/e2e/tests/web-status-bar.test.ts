@@ -24,4 +24,10 @@ describe("iPhone status-bar configuration in web/index.html", () => {
       /#alfred-placeholder\s+\.bar\s*\{[^}]*linear-gradient\([^)]*#f1f3f7/,
     );
   });
+
+  it("declares Inter @font-face and disables iOS text-size-adjust for matching DOM text selection metrics", () => {
+    expect(INDEX_HTML).toMatch(/font-family:\s*"Inter"/);
+    expect(INDEX_HTML).toContain("assets/assets/fonts/inter/Inter-Regular.ttf");
+    expect(INDEX_HTML).toContain("-webkit-text-size-adjust: 100%");
+  });
 });
