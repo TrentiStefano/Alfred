@@ -97,6 +97,15 @@ export function attachmentsHttp(store: ProfileStore, attachments: AttachmentStor
     }
 
     const id = ATTACHMENT_PATH.exec(url.pathname)?.[1];
+    if (req.method === "DELETE") {
+      if (id === undefined || !attachments.remove(profileId, id)) {
+        sendJson(res, 404, { error: "not_found" });
+        return;
+      }
+      res.writeHead(204, { "access-control-allow-origin": "*", "cache-control": "no-store" });
+      res.end();
+      return;
+    }
     const attachment = id === undefined ? undefined : attachments.get(profileId, id);
     const data = id === undefined ? undefined : attachments.bytes(profileId, id);
     if (req.method !== "GET" || attachment === undefined || data === undefined) {

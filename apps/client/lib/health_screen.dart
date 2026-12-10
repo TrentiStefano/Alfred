@@ -28,6 +28,7 @@ class HealthCheckScreen extends StatefulWidget {
     this.desktopUpdates,
     this.hostSettings,
     this.onPermissions,
+    this.onAttachments,
   });
 
   final Uri daemonBaseUri;
@@ -50,6 +51,9 @@ class HealthCheckScreen extends StatefulWidget {
 
   /// Opens the Permissions page, for a signed-in session.
   final VoidCallback? onPermissions;
+
+  /// Opens the Attachments page, for a signed-in session.
+  final VoidCallback? onAttachments;
 
   @override
   State<HealthCheckScreen> createState() => _HealthCheckScreenState();
@@ -195,6 +199,24 @@ class _HealthCheckScreenState extends State<HealthCheckScreen> {
                       ),
                       trailing: const Icon(PhosphorIconsLight.caretRight),
                       onTap: widget.onPermissions,
+                    ),
+                  ),
+                ],
+                if (widget.onAttachments != null) ...<Widget>[
+                  const SizedBox(height: 12),
+                  Card(
+                    shape: cardShape,
+                    child: ListTile(
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(AlfredRadii.card),
+                      ),
+                      leading: const Icon(PhosphorIconsLight.paperclip),
+                      title: const Text('Attachments'),
+                      subtitle: const Text(
+                        'The photos and files you sent, and removing them.',
+                      ),
+                      trailing: const Icon(PhosphorIconsLight.caretRight),
+                      onTap: widget.onAttachments,
                     ),
                   ),
                 ],

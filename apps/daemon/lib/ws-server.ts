@@ -12,13 +12,19 @@ import {
   isSupportedProtocolVersion,
   parseClientMessage,
   type ApprovalDecisionMessage,
+  type AttachmentRef,
   type ClientMessage,
   type DaemonMessage,
   type RuleChange,
+  type ThreadSnapshot,
 } from "@alfred/protocol";
 import { AgentRuntimeError, type AgentRuntime, type ThreadDeltaEvent } from "./agent-runtime.ts";
 import { answerApproval as answerProfileApproval } from "./approval-answers.ts";
-import { AttachmentRefusalError, type MessageAttachments } from "./attachments.ts";
+import {
+  AttachmentRefusalError,
+  type AttachmentStore,
+  type MessageAttachments,
+} from "./attachments.ts";
 import { OWNER_ID } from "./agent-config.ts";
 import { ApprovalRefusal } from "./approvals.ts";
 import type { AgentListing, ProfileAccess } from "./profiles.ts";
@@ -45,6 +51,34 @@ function sendMessage(socket: WebSocket, message: DaemonMessage): void {
   if (socket.readyState === WebSocket.OPEN) {
     socket.send(JSON.stringify(message));
   }
+}
+
+/** A Thread snapshot whose Attachments, removed since they were sent, say so. */
+function withRemovedFlags(
+  thread: ThreadSnapshot,
+  profileId: string | undefined,
+  store: AttachmentStore | undefined,
+): ThreadSnapshot {
+  if (profileId === undefined || store === undefined) return thread;
+  const flag = (refs: AttachmentRef[] | undefined): AttachmentRef[] | undefined =>
+    refs?.map((ref) =>
+      store.get(profileId, ref.id)?.removed === true ? { ...ref, removed: true } : ref,
+    );
+  return {
+    ...thread,
+    messages: thread.messages.map((message) => {
+      const attachments = flag(message.attachments);
+      return attachments === undefined ? message : { ...message, attachments };
+    }),
+    ...(thread.queued === undefined
+      ? {}
+      : {
+          queued: thread.queued.map((message) => {
+            const attachments = flag(message.attachments);
+            return attachments === undefined ? message : { ...message, attachments };
+          }),
+        }),
+  };
 }
 
 function parseJsonClientMessage(raw: string): ClientMessage {
@@ -260,7 +294,7 @@ export function attachWebSocketServer(
       };
       snapshotSeq = subscription.seq;
       subscribed = true;
-      const thread = subscription.snapshot;
+      const thread = withRemovedFlags(subscription.snapshot, account?.id, profiles?.attachments);
       const appearance =
         account === undefined || agent === undefined
           ? undefined

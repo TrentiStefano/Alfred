@@ -155,6 +155,15 @@ async function startDaemon(options: { seesImages?: boolean } = {}) {
         headers: { authorization: `Bearer ${token}` },
       });
     },
+    remove(id: string, token = ownerToken) {
+      return fetch(`${origin}/auth/attachments/${id}`, {
+        method: "DELETE",
+        headers: { authorization: `Bearer ${token}` },
+      });
+    },
+    preflight() {
+      return fetch(`${origin}/auth/attachments/att_example123`, { method: "OPTIONS" });
+    },
     list(token = ownerToken) {
       return fetch(`${origin}/auth/attachments`, {
         headers: { authorization: `Bearer ${token}` },
@@ -308,4 +317,58 @@ it("refuses files it can't read and Attachments of another Profile", async () =>
   });
   expect((await daemon.fetchBytes(theirs.id, member)).status).toBe(200);
   expect((await daemon.fetchBytes(theirs.id, "")).status).toBe(401);
+});
+
+it("removes an Attachment: bytes gone, list drops it, old messages show it removed", async () => {
+  const daemon = await startDaemon();
+  const photo = AttachmentSchema.parse(await (await daemon.upload(PHOTO, "a.jpg")).json());
+  const device = await daemon.device();
+  device.send(
+    createSubmitMessage({
+      threadId: "main",
+      requestId: "req-1",
+      text: "Look",
+      attachments: [photo.id],
+    }),
+  );
+  await device.next(isFinish);
+
+  expect((await daemon.remove(photo.id)).status).toBe(204);
+  expect((await daemon.fetchBytes(photo.id)).status).toBe(404);
+  expect(await (await daemon.list()).json()).toEqual({ attachments: [] });
+  expect((await daemon.remove(photo.id)).status).toBe(404);
+
+  const reconnected = await connect(server?.port ?? 0, daemon.ownerToken);
+  clients.push(reconnected);
+  const owner = threadOf(await reconnected.next(isSnapshot)).messages.find(
+    (m) => m.role === "owner",
+  );
+  expect(owner?.attachments).toEqual([
+    {
+      id: photo.id,
+      name: "a.jpg",
+      kind: "photo",
+      mediaType: "image/jpeg",
+      size: 68,
+      removed: true,
+    },
+  ]);
+});
+
+it("lets a Profile remove only its own Attachments", async () => {
+  const daemon = await startDaemon();
+  const member = await daemon.addMember();
+  const theirs = AttachmentSchema.parse(
+    await (await daemon.upload(PHOTO, "theirs.jpg", member)).json(),
+  );
+  expect((await daemon.remove(theirs.id)).status).toBe(404);
+  expect((await daemon.remove(theirs.id, "")).status).toBe(401);
+  expect((await daemon.fetchBytes(theirs.id, member)).status).toBe(200);
+  expect((await daemon.remove(theirs.id, member)).status).toBe(204);
+});
+
+it("allows DELETE in cross-origin preflights", async () => {
+  const daemon = await startDaemon();
+  const response = await daemon.preflight();
+  expect(response.headers.get("access-control-allow-methods")).toContain("DELETE");
 });
