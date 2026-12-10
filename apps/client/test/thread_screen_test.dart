@@ -5084,7 +5084,7 @@ void main() {
         final FloatingSurface island = tester.widget<FloatingSurface>(
           islandFinder,
         );
-        expect(island.borderRadius, BorderRadius.circular(24));
+        expect(island.borderRadius, BorderRadius.circular(26));
 
         final ThemeData theme = Theme.of(tester.element(islandFinder));
         expect(island.color, theme.colorScheme.surfaceContainerHighest);
@@ -5288,7 +5288,7 @@ void main() {
     }
 
     testWidgets(
-      'places speech language, Dictation, and Voice mode triggers in the island bottom-left row when voice is enabled',
+      'keeps speech language, Voice mode and Dictate in the phone pill with Dictate on the right when voice is enabled',
       (WidgetTester tester) async {
         _setViewport(tester, const Size(390, 844));
         final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
@@ -5356,14 +5356,211 @@ void main() {
         final Rect voiceRect = tester.getRect(voiceModeFinder);
         final Rect islandRect = tester.getRect(islandFinder);
 
-        expect(langRect.top, greaterThanOrEqualTo(textFieldRect.bottom));
-        expect(dictateRect.top, greaterThanOrEqualTo(textFieldRect.bottom));
-        expect(voiceRect.top, greaterThanOrEqualTo(textFieldRect.bottom));
-        expect(langRect.left, lessThan(dictateRect.left));
-        expect(dictateRect.left, lessThan(voiceRect.left));
-        expect(voiceRect.right, lessThan(islandRect.center.dx + 40));
+        // One pill row: the field first, then language, Voice mode and
+        // Dictate with Dictate in the far-right slot.
+        expect(textFieldRect.right, lessThanOrEqualTo(langRect.left));
+        expect(langRect.left, lessThan(voiceRect.left));
+        expect(voiceRect.left, lessThan(dictateRect.left));
+        expect(dictateRect.right, lessThanOrEqualTo(islandRect.right));
+        expect(dictateRect.right, greaterThan(islandRect.right - 16));
+        expect(islandRect.height, lessThan(64));
+        expect(find.byTooltip('Send'), findsNothing);
+        expect(dictateRect.shortestSide, greaterThanOrEqualTo(44));
+
+        // Typing slides Dictate left and puts Send in the far-right slot.
+        await tester.enterText(find.byType(TextField), 'Hello');
+        await tester.pumpAndSettle();
+        final Rect sendRect = tester.getRect(find.byTooltip('Send'));
+        final Rect movedDictate = tester.getRect(dictateFinder);
+        expect(sendRect.right, greaterThan(islandRect.right - 16));
+        expect(sendRect.shortestSide, greaterThanOrEqualTo(44));
+        expect(movedDictate.right, lessThanOrEqualTo(sendRect.left));
+        expect(movedDictate.left, lessThan(dictateRect.left));
+
+        // Clearing the draft reverses it.
+        await tester.enterText(find.byType(TextField), '');
+        await tester.pumpAndSettle();
+        expect(find.byTooltip('Send'), findsNothing);
+        expect(tester.getRect(dictateFinder), dictateRect);
       },
     );
+
+    Future<(_FakeWebSocketChannel, List<_FakeWebSocketChannel>)>
+    pumpDictationThread(
+      WidgetTester tester, {
+      List<ThreadMessage> messages = const <ThreadMessage>[],
+    }) async {
+      _setViewport(tester, const Size(390, 844));
+      final _FakeWebSocketChannel thread = _FakeWebSocketChannel();
+      final List<_FakeWebSocketChannel> voices = <_FakeWebSocketChannel>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ThreadScreen(
+            daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+            sessionToken: 'test-token',
+            voiceAudio: _FakeVoiceAudio(),
+            httpClient: MockClient(
+              (http.Request request) async => switch (request.url.path) {
+                '/voice/status' => http.Response('{"dictation":true}', 200),
+                '/health' => http.Response(
+                  '{"ok":true,"service":"alfred-daemon","protocolVersion":1}',
+                  200,
+                ),
+                _ => http.Response('{}', 404),
+              },
+            ),
+            webSocketChannelFactory: (Uri uri) => uri.path == '/voice'
+                ? (voices..add(
+                        _FakeWebSocketChannel(receiveRaw: (Object? _) {}),
+                      ))
+                      .last
+                : thread,
+          ),
+        ),
+      );
+      await tester.pump();
+      thread.sendFromServer(
+        DaemonSnapshotMessage(
+          protocolVersion: 1,
+          seq: 0,
+          thread: ThreadSnapshot(
+            id: kDefaultMainThreadId,
+            agentName: kDefaultMainAgentName,
+            status: ThreadStatus.idle,
+            messages: messages,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      return (thread, voices);
+    }
+
+    Future<void> dictatePhrase(
+      WidgetTester tester,
+      List<_FakeWebSocketChannel> voices,
+      String phrase,
+    ) async {
+      await tester.tap(find.byTooltip('Dictate'));
+      await tester.pump();
+      voices.last.sendRaw(<String, Object?>{'type': 'ready'});
+      await tester.pump();
+      await tester.tap(find.byTooltip('Finish dictation'));
+      await tester.pump();
+      voices.last.sendRaw(<String, Object?>{'type': 'final', 'text': phrase});
+      await tester.pumpAndSettle();
+    }
+
+    TextEditingController composerController(WidgetTester tester) =>
+        tester.widget<TextField>(find.byType(TextField)).controller!;
+
+    testWidgets(
+      'shows the live dictation preview inside the composer island, not over the transcript',
+      (WidgetTester tester) async {
+        final (
+          _,
+          List<_FakeWebSocketChannel> voices,
+        ) = await pumpDictationThread(
+          tester,
+          messages: <ThreadMessage>[
+            for (int i = 0; i < 30; i++)
+              ThreadMessage(
+                id: 'msg-$i',
+                role: ThreadMessageRole.agent,
+                text: 'Transcript line $i',
+                status: ThreadMessageStatus.complete,
+                createdAt: '2026-11-27T12:00:00.000Z',
+              ),
+          ],
+        );
+        await tester.tap(find.byTooltip('Dictate'));
+        await tester.pump();
+        voices.last.sendRaw(<String, Object?>{'type': 'ready'});
+        await tester.pump();
+        final Finder island = find.ancestor(
+          of: find.byType(TextField),
+          matching: find.byType(FloatingSurface),
+        );
+        expect(
+          find.descendant(of: island, matching: find.text('Listening…')),
+          findsOneWidget,
+        );
+        voices.last.sendRaw(<String, Object?>{
+          'type': 'partial',
+          'text': 'Live words',
+        });
+        await tester.pump();
+        final Finder preview = find.text('Live words');
+        expect(find.descendant(of: island, matching: preview), findsOneWidget);
+        expect(find.text('Listening…'), findsNothing);
+
+        await tester.drag(find.byType(Scrollable).first, const Offset(0, -200));
+        await tester.pump();
+        final Rect islandRect = tester.getRect(island);
+        final Rect previewRect = tester.getRect(preview);
+        expect(previewRect.top, greaterThanOrEqualTo(islandRect.top));
+        expect(previewRect.bottom, lessThanOrEqualTo(islandRect.bottom));
+        expect(previewRect.left, greaterThanOrEqualTo(islandRect.left));
+        expect(previewRect.right, lessThanOrEqualTo(islandRect.right));
+      },
+    );
+
+    testWidgets('moves Dictate without animating when reduced motion is on', (
+      WidgetTester tester,
+    ) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      await pumpDictationThread(tester);
+      final Rect emptyDictate = tester.getRect(find.byTooltip('Dictate'));
+      await tester.enterText(find.byType(TextField), 'Hello');
+      await tester.pump();
+      final Rect sendRect = tester.getRect(find.byTooltip('Send'));
+      final Rect dictateRect = tester.getRect(find.byTooltip('Dictate'));
+      expect(dictateRect.right, lessThanOrEqualTo(sendRect.left));
+      expect(dictateRect.left, lessThan(emptyDictate.left));
+      await tester.enterText(find.byType(TextField), '');
+      await tester.pump();
+      expect(tester.getRect(find.byTooltip('Dictate')), emptyDictate);
+    });
+
+    testWidgets('spaces consecutive final dictated phrases', (
+      WidgetTester tester,
+    ) async {
+      final (_, List<_FakeWebSocketChannel> voices) = await pumpDictationThread(
+        tester,
+      );
+      await dictatePhrase(tester, voices, 'comprare la tv');
+      expect(composerController(tester).text, 'comprare la tv');
+      await dictatePhrase(tester, voices, 'Perché');
+      expect(composerController(tester).text, 'comprare la tv Perché');
+      await dictatePhrase(tester, voices, '?');
+      expect(composerController(tester).text, 'comprare la tv Perché?');
+    });
+
+    testWidgets('spaces a phrase dictated in the middle of the draft', (
+      WidgetTester tester,
+    ) async {
+      final (_, List<_FakeWebSocketChannel> voices) = await pumpDictationThread(
+        tester,
+      );
+      final TextEditingController controller = composerController(tester);
+      controller.value = const TextEditingValue(
+        text: 'il testo di Prova',
+        selection: TextSelection.collapsed(offset: 11),
+      );
+      await tester.pumpAndSettle();
+      await dictatePhrase(tester, voices, 'mio');
+      expect(controller.text, 'il testo di mio Prova');
+      controller.value = const TextEditingValue(
+        text: 'ab',
+        selection: TextSelection.collapsed(offset: 1),
+      );
+      await tester.pumpAndSettle();
+      await dictatePhrase(tester, voices, 'x');
+      expect(controller.text, 'a x b');
+    });
 
     testWidgets(
       'morphs primary 999px circular button between Send and Stop when turn is active and draft is empty',
@@ -5393,14 +5590,22 @@ void main() {
         await tester.pumpAndSettle();
 
         final Finder sendFinder = find.byTooltip('Send');
-        expect(sendFinder, findsOneWidget);
+        // An empty draft has no Send button at all.
+        expect(sendFinder, findsNothing);
         expect(find.byTooltip('Stop'), findsNothing);
         expect(find.widgetWithText(OutlinedButton, 'Stop'), findsNothing);
 
+        await tester.enterText(find.byType(TextField), 'Hello');
+        await tester.pumpAndSettle();
+        expect(sendFinder, findsOneWidget);
         final IconButton sendButton = tester.widget<IconButton>(
           find.ancestor(of: sendFinder, matching: find.byType(IconButton)),
         );
-        expect(sendButton.onPressed, isNull);
+        expect(sendButton.onPressed, isNotNull);
+        expect(
+          tester.getSize(sendFinder).shortestSide,
+          greaterThanOrEqualTo(44),
+        );
         final OutlinedBorder? sendShape = sendButton.style?.shape?.resolve(
           <WidgetState>{},
         );
@@ -5415,6 +5620,10 @@ void main() {
         final SemanticsNode sendSemantics = tester.getSemantics(sendFinder);
         expect(sendSemantics.flagsCollection.isButton, isTrue);
         expect(sendSemantics.tooltip, 'Send');
+
+        await tester.enterText(find.byType(TextField), '');
+        await tester.pumpAndSettle();
+        expect(sendFinder, findsNothing);
 
         // Active turn with empty draft morphs circular Send -> Stop.
         channel.sendFromServer(

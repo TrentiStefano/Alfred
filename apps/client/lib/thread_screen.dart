@@ -1361,7 +1361,22 @@ class _ThreadScreenState extends State<ThreadScreen>
     if (mounted) setState(() {});
   }
 
-  List<Widget> _voiceControls(VoiceInput voice, bool canStartVoice) => <Widget>[
+  List<Widget> _voiceControls(
+    VoiceInput voice,
+    bool canStartVoice, {
+    bool dictateLast = false,
+  }) {
+    final List<Widget> controls = _voiceControlsInOrder(voice, canStartVoice);
+    // Language, Dictate, Voice mode -> Language, Voice mode, Dictate.
+    return dictateLast && controls.length == 3
+        ? <Widget>[controls[0], controls[2], controls[1]]
+        : controls;
+  }
+
+  List<Widget> _voiceControlsInOrder(
+    VoiceInput voice,
+    bool canStartVoice,
+  ) => <Widget>[
     if (voice.active)
       IconButton(
         tooltip: voice.handsFree ? 'Stop voice mode' : 'Cancel dictation',
@@ -1427,22 +1442,39 @@ class _ThreadScreenState extends State<ThreadScreen>
     final int end = draft.selection.isValid
         ? draft.selection.end
         : draft.text.length;
+    final String before = draft.text.substring(0, start);
+    final String after = draft.text.substring(end);
+    final String lead = _needsSpaceBetween(before, transcript) ? ' ' : '';
+    final String trail = _needsSpaceBetween(transcript, after) ? ' ' : '';
+    final String inserted = '$lead$transcript';
     _composerController.value = TextEditingValue(
-      text: draft.text.replaceRange(start, end, transcript),
-      selection: TextSelection.collapsed(offset: start + transcript.length),
+      text: '$before$inserted$trail$after',
+      selection: TextSelection.collapsed(offset: start + inserted.length),
     );
+  }
+
+  /// Whether dictated text joined as `left` then `right` needs one space.
+  static bool _needsSpaceBetween(String left, String right) {
+    if (left.isEmpty || right.isEmpty) return false;
+    final RegExp whitespace = RegExp(r'\s');
+    if (whitespace.hasMatch(left[left.length - 1]) ||
+        whitespace.hasMatch(right[0])) {
+      return false;
+    }
+    return !RegExp(r'[.,;:!?%)\]}…]').hasMatch(right[0]);
   }
 
   Widget _buildPrimaryComposerAction({
     required bool morphToStop,
     required bool canSubmit,
     required bool voiceActive,
+    double size = 40,
   }) {
     final ButtonStyle circleStyle = IconButton.styleFrom(
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AlfredRadii.capsule),
       ),
-      minimumSize: const Size(40, 40),
+      minimumSize: Size(size, size),
       padding: EdgeInsets.zero,
     );
     if (morphToStop) {
@@ -1458,6 +1490,133 @@ class _ThreadScreenState extends State<ThreadScreen>
       style: circleStyle,
       onPressed: canSubmit && _hasDraft && !voiceActive ? _handleSubmit : null,
       icon: const Icon(Icons.arrow_upward_rounded),
+    );
+  }
+
+  Widget _stopPill() => OutlinedButton(
+    onPressed: _client.stopTurn,
+    style: OutlinedButton.styleFrom(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AlfredRadii.capsule),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      minimumSize: const Size(0, 36),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    ),
+    child: const Text('Stop'),
+  );
+
+  /// Phone composer: one rounded pill. Dictate sits on the right; Send (or
+  /// Stop) slides in at the far right only when there is something to send.
+  Widget _buildPhoneComposerPill({
+    required String agentName,
+    required bool canSubmit,
+    required bool canStartVoice,
+    required VoiceInput? voice,
+    required bool morphToStop,
+    required bool showStopPill,
+  }) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    final bool showVoice = voice != null && voice.enabled;
+    final bool showPrimary = morphToStop || _hasDraft;
+    return FloatingSurface(
+      borderRadius: BorderRadius.circular(26),
+      color: colors.surfaceContainerHighest,
+      child: Theme(
+        data: Theme.of(context).copyWith(
+          iconButtonTheme: IconButtonThemeData(
+            style: IconButton.styleFrom(minimumSize: const Size(44, 44)),
+          ),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 6, 4),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: <Widget>[
+                  Expanded(
+                    child: TextField(
+                      controller: _composerController,
+                      enabled: canSubmit,
+                      minLines: 1,
+                      maxLines: 6,
+                      textInputAction: TextInputAction.send,
+                      onSubmitted: (String _) => _handleSubmit(),
+                      decoration: InputDecoration(
+                        hintText: 'Message $agentName...',
+                        hintMaxLines: 1,
+                        filled: false,
+                        border: InputBorder.none,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: InputBorder.none,
+                        disabledBorder: InputBorder.none,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 12,
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (showVoice)
+                    _SlideOnToggle(
+                      toggled: showPrimary,
+                      distance: 44,
+                      animate: !MediaQuery.disableAnimationsOf(context),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: _voiceControls(
+                          voice,
+                          canStartVoice,
+                          dictateLast: true,
+                        ),
+                      ),
+                    ),
+                  if (showStopPill) ...<Widget>[
+                    _stopPill(),
+                    const SizedBox(width: 8),
+                  ],
+                  if (showPrimary)
+                    TweenAnimationBuilder<double>(
+                      tween: Tween<double>(begin: 0, end: 1),
+                      duration: MediaQuery.disableAnimationsOf(context)
+                          ? Duration.zero
+                          : const Duration(milliseconds: 180),
+                      builder:
+                          (
+                            BuildContext context,
+                            double opacity,
+                            Widget? child,
+                          ) => Opacity(
+                            opacity: opacity,
+                            alwaysIncludeSemantics: true,
+                            child: child,
+                          ),
+                      child: _buildPrimaryComposerAction(
+                        morphToStop: morphToStop,
+                        canSubmit: canSubmit,
+                        voiceActive: voice?.active ?? false,
+                        size: 44,
+                      ),
+                    ),
+                ],
+              ),
+              if (voice?.statusText case final String status)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Padding(
+                    padding: const EdgeInsets.only(left: 4, bottom: 8),
+                    child: Text(
+                      voice!.preview.isEmpty ? status : voice.preview,
+                      style: TextStyle(color: colors.onSurfaceVariant),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -1481,84 +1640,143 @@ class _ThreadScreenState extends State<ThreadScreen>
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            if (voice?.statusText case final String status)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Text(voice!.preview.isEmpty ? status : voice.preview),
-              ),
             if (voice?.error case final String error)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: _ErrorBanner(message: error),
               ),
-            FloatingSurface(
-              borderRadius: BorderRadius.circular(AlfredRadii.sheet),
-              color: colors.surfaceContainerHighest,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(14, 6, 8, 8),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    TextField(
-                      controller: _composerController,
-                      enabled: canSubmit,
-                      minLines: 1,
-                      maxLines: 6,
-                      textInputAction: TextInputAction.send,
-                      onSubmitted: (String _) => _handleSubmit(),
-                      decoration: InputDecoration(
-                        hintText: 'Message $agentName...',
-                        filled: false,
-                        border: InputBorder.none,
-                        enabledBorder: InputBorder.none,
-                        focusedBorder: InputBorder.none,
-                        disabledBorder: InputBorder.none,
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 4,
-                          vertical: 8,
+            if (MediaQuery.sizeOf(context).width < 720)
+              _buildPhoneComposerPill(
+                agentName: agentName,
+                canSubmit: canSubmit,
+                canStartVoice: canStartVoice,
+                voice: voice,
+                morphToStop: morphToStop,
+                showStopPill: showStopPill,
+              )
+            else
+              FloatingSurface(
+                borderRadius: BorderRadius.circular(AlfredRadii.sheet),
+                color: colors.surfaceContainerHighest,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 6, 8, 8),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      TextField(
+                        controller: _composerController,
+                        enabled: canSubmit,
+                        minLines: 1,
+                        maxLines: 6,
+                        textInputAction: TextInputAction.send,
+                        onSubmitted: (String _) => _handleSubmit(),
+                        decoration: InputDecoration(
+                          hintText: 'Message $agentName...',
+                          filled: false,
+                          border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                          disabledBorder: InputBorder.none,
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 8,
+                          ),
                         ),
                       ),
-                    ),
-                    const SizedBox(height: 4),
-                    Row(
-                      children: <Widget>[
-                        if (showVoice) ..._voiceControls(voice, canStartVoice),
-                        const Spacer(),
-                        if (showStopPill) ...<Widget>[
-                          OutlinedButton(
-                            onPressed: _client.stopTurn,
-                            style: OutlinedButton.styleFrom(
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(
-                                  AlfredRadii.capsule,
-                                ),
-                              ),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                              ),
-                              minimumSize: const Size(0, 36),
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      if (voice?.statusText case final String status)
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            child: Text(
+                              voice!.preview.isEmpty ? status : voice.preview,
+                              style: TextStyle(color: colors.onSurfaceVariant),
                             ),
-                            child: const Text('Stop'),
                           ),
-                          const SizedBox(width: 8),
-                        ],
-                        _buildPrimaryComposerAction(
-                          morphToStop: morphToStop,
-                          canSubmit: canSubmit,
-                          voiceActive: voice?.active ?? false,
                         ),
-                      ],
-                    ),
-                  ],
+                      const SizedBox(height: 4),
+                      Row(
+                        children: <Widget>[
+                          if (showVoice)
+                            ..._voiceControls(voice, canStartVoice),
+                          const Spacer(),
+                          if (showStopPill) ...<Widget>[
+                            _stopPill(),
+                            const SizedBox(width: 8),
+                          ],
+                          _buildPrimaryComposerAction(
+                            morphToStop: morphToStop,
+                            canSubmit: canSubmit,
+                            voiceActive: voice?.active ?? false,
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
           ],
         ),
       ),
     );
   }
+}
+
+/// Slides [child] in from the side of the slot that was just taken or freed
+/// when [toggled] changes, so neighbours animate instead of jumping.
+class _SlideOnToggle extends StatefulWidget {
+  const _SlideOnToggle({
+    required this.toggled,
+    required this.distance,
+    required this.animate,
+    required this.child,
+  });
+
+  final bool toggled;
+  final double distance;
+  final bool animate;
+  final Widget child;
+
+  @override
+  State<_SlideOnToggle> createState() => _SlideOnToggleState();
+}
+
+class _SlideOnToggleState extends State<_SlideOnToggle>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 180),
+    value: 1,
+  );
+  double _from = 0;
+
+  @override
+  void didUpdateWidget(covariant _SlideOnToggle oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.toggled != widget.toggled && widget.animate) {
+      _from = widget.toggled ? widget.distance : -widget.distance;
+      unawaited(_controller.forward(from: 0));
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: _controller,
+    child: widget.child,
+    builder: (BuildContext context, Widget? child) => Transform.translate(
+      offset: Offset(
+        _from * (1 - Curves.easeOutCubic.transform(_controller.value)),
+        0,
+      ),
+      child: child,
+    ),
+  );
 }
 
 typedef _ShoppingListAction = Future<void> Function({
