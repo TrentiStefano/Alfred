@@ -106,6 +106,10 @@ class _ThreadScreenState extends State<ThreadScreen>
   bool _showDetails = false;
   bool _showShoppingList = false;
   bool _shoppingListPinned = false;
+  bool _shoppingListAvailable = false;
+  int _modulesRequest = 0;
+  final GlobalKey<ScaffoldState> _threadScaffoldKey =
+      GlobalKey<ScaffoldState>();
   bool _showPermissions = false;
 
   /// Counts requests to show Settings on the desktop, such as to open
@@ -196,6 +200,7 @@ class _ThreadScreenState extends State<ThreadScreen>
         }
         unawaited(_loadAgentAppearance());
         unawaited(_loadAgents());
+        unawaited(_loadModules());
       },
     );
     _client.addListener(_syncBadge);
@@ -594,6 +599,46 @@ class _ThreadScreenState extends State<ThreadScreen>
     }
   }
 
+  Future<void> _loadModules() async {
+    final ProfileClient? profiles = _profiles;
+    final String? token = widget.sessionToken;
+    if (profiles == null || token == null) return;
+    final int request = ++_modulesRequest;
+    try {
+      final Map<String, Object?> data = await profiles.shoppingList(token);
+      if (!mounted || request != _modulesRequest) return;
+      final bool enabled = data['enabled'] != false;
+      final String? access = data['access'] as String?;
+      final List<Object?>? lists = data['lists'] as List<Object?>?;
+      final bool hasList =
+          access != 'none' || (lists != null && lists.isNotEmpty);
+      setState(() {
+        _shoppingListAvailable = enabled && hasList;
+        if (data['pinned'] case final bool pinned) {
+          _shoppingListPinned = pinned;
+        }
+      });
+    } on ProfileRequestFailure catch (failure) {
+      if (!mounted || request != _modulesRequest) return;
+      if (failure.status == 403 || failure.status == 404) {
+        setState(() => _shoppingListAvailable = false);
+      }
+    } catch (_) {
+      // Keep the last confirmed Module availability.
+    }
+  }
+
+  List<_ModuleEntry> _availableModules() => <_ModuleEntry>[
+    if (widget.sessionToken != null && _shoppingListAvailable)
+      _ModuleEntry(
+        id: 'shopping_list',
+        title: 'Shopping List',
+        subtitle: 'Shared & private items',
+        icon: Icons.shopping_basket_outlined,
+        onOpen: _openShoppingList,
+      ),
+  ];
+
   Future<void> _loadAgents() async {
     final ProfileClient? profiles = _profiles;
     if (profiles == null) return;
@@ -825,6 +870,7 @@ class _ThreadScreenState extends State<ThreadScreen>
           _buildWaiting(),
         ];
         final Widget threadScaffold = Scaffold(
+          key: _threadScaffoldKey,
           // The transcript scrolls beneath the floating header.
           extendBodyBehindAppBar: true,
           // The phone's Navigation menu: a left drawer pulled out by a drag
@@ -850,10 +896,14 @@ class _ThreadScreenState extends State<ThreadScreen>
                       widget.sessionToken != null && _shoppingListPinned
                       ? _openShoppingList
                       : null,
+                  onModules: () =>
+                      _threadScaffoldKey.currentState?.openEndDrawer(),
                   onProfile: widget.onProfile,
                   onSettings: _openHealthScreen,
                 ),
           drawerEnableOpenDragGesture: !wide && isPhoneLayout(context),
+          endDrawer: wide ? null : _ModulesPanel(modules: _availableModules()),
+          endDrawerEnableOpenDragGesture: !wide && isPhoneLayout(context),
           appBar: AppBar(
             backgroundColor: Colors.transparent,
             centerTitle: !wide,
@@ -2106,6 +2156,7 @@ class _MobileNavigationDrawer extends StatelessWidget {
     required this.onOpenAgent,
     required this.onEditAgent,
     required this.onShoppingList,
+    required this.onModules,
     required this.onProfile,
     required this.onSettings,
   });
@@ -2127,6 +2178,7 @@ class _MobileNavigationDrawer extends StatelessWidget {
 
   /// Opens the Shopping List, or null when it is not pinned.
   final VoidCallback? onShoppingList;
+  final VoidCallback onModules;
   final VoidCallback? onProfile;
   final VoidCallback onSettings;
 
@@ -2315,6 +2367,14 @@ class _MobileNavigationDrawer extends StatelessWidget {
                       open();
                     },
                   ),
+                navRow(
+                  leading: const Icon(PhosphorIconsLight.squaresFour, size: 20),
+                  label: 'Modules',
+                  onTap: () {
+                    Navigator.of(context).pop();
+                    onModules();
+                  },
+                ),
                 if (onProfile case final VoidCallback onProfile)
                   navRow(
                     leading: const Icon(
@@ -2336,6 +2396,169 @@ class _MobileNavigationDrawer extends StatelessWidget {
                     onSettings();
                   },
                 ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ModuleEntry {
+  const _ModuleEntry({
+    required this.id,
+    required this.title,
+    required this.subtitle,
+    required this.icon,
+    required this.onOpen,
+  });
+
+  final String id;
+  final String title;
+  final String subtitle;
+  final IconData icon;
+  final VoidCallback onOpen;
+}
+
+/// The phone's Modules panel: a right-edge drawer listing one card per
+/// Module with a Page that the Profile can open.
+class _ModulesPanel extends StatelessWidget {
+  const _ModulesPanel({required this.modules});
+
+  final List<_ModuleEntry> modules;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme colors = theme.colorScheme;
+    final TextTheme text = theme.textTheme;
+    return Drawer(
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      shape: const RoundedRectangleBorder(),
+      child: FloatingSurface(
+        borderRadius: const BorderRadius.horizontal(
+          left: Radius.circular(AlfredRadii.sheet),
+        ),
+        border: Border(
+          top: BorderSide(color: colors.outlineVariant),
+          bottom: BorderSide(color: colors.outlineVariant),
+          left: BorderSide(color: colors.outlineVariant),
+        ),
+        child: SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Text(
+                  'Modules',
+                  style: text.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                if (modules.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 24),
+                    child: Column(
+                      children: <Widget>[
+                        Icon(
+                          PhosphorIconsLight.squaresFour,
+                          size: 32,
+                          color: colors.onSurfaceVariant,
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          'No Modules available',
+                          style: text.titleSmall,
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Modules your Profile can access appear here.',
+                          style: text.bodySmall?.copyWith(
+                            color: colors.onSurfaceVariant,
+                          ),
+                          textAlign: TextAlign.center,
+                        ),
+                      ],
+                    ),
+                  )
+                else
+                  GridView.builder(
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    itemCount: modules.length,
+                    gridDelegate:
+                        const SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: 2,
+                          mainAxisSpacing: 10,
+                          crossAxisSpacing: 10,
+                          childAspectRatio: 0.95,
+                        ),
+                    itemBuilder: (BuildContext context, int index) {
+                      final _ModuleEntry module = modules[index];
+                      return Semantics(
+                        button: true,
+                        label: module.title,
+                        child: Card(
+                          clipBehavior: Clip.antiAlias,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(
+                              AlfredRadii.card,
+                            ),
+                            side: BorderSide(color: colors.outlineVariant),
+                          ),
+                          child: InkWell(
+                            onTap: () {
+                              Navigator.of(context).pop();
+                              module.onOpen();
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.all(12),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: <Widget>[
+                                  Icon(
+                                    module.icon,
+                                    size: 24,
+                                    color: colors.primary,
+                                  ),
+                                  Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: <Widget>[
+                                      Text(
+                                        module.title,
+                                        style: text.titleSmall?.copyWith(
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        module.subtitle,
+                                        style: text.bodySmall?.copyWith(
+                                          color: colors.onSurfaceVariant,
+                                        ),
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
               ],
             ),
           ),

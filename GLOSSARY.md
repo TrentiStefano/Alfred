@@ -54,6 +54,9 @@ _Avoid_: addon, plugin
 **Module**:
 An optional Alfred feature that can provide a **Page**, **Tools**, and the data those capabilities share.
 
+**Modules panel**:
+A side panel on the phone showing a grid of cards for each **Module** with a **Page** that the **Profile** can open.
+
 **Chat composer**:
 The floating card at the bottom of a **Thread** where a person writes, dictates, or attaches what they send to the **Agent**.
 _Avoid_: input box, message box, text field
