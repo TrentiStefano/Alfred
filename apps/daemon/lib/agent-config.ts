@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
+import { parse as parseYaml } from "yaml";
 import { AgentIdSchema, DEFAULT_MAIN_THREAD_ID, type AgentKind } from "@alfred/protocol";
 
 /** How much of a Subagent's work it passes back to its Main Agent when asked. */
@@ -144,6 +144,24 @@ function nameList<T extends string>(
   return names as T[];
 }
 
+function parseFrontmatter(content: string): { frontmatter: AgentFrontmatter; body: string } {
+  const withoutBom = content.startsWith("\uFEFF") ? content.slice(1) : content;
+  const normalized = withoutBom.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  if (!normalized.startsWith("---")) {
+    return { frontmatter: {}, body: normalized };
+  }
+  const endIndex = normalized.indexOf("\n---", 3);
+  if (endIndex === -1) {
+    return { frontmatter: {}, body: normalized };
+  }
+  const yamlString = normalized.slice(4, endIndex);
+  const body = normalized.slice(endIndex + 4).trim();
+  const parsed: unknown = parseYaml(yamlString);
+  const frontmatter: AgentFrontmatter =
+    typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? parsed : {};
+  return { frontmatter, body };
+}
+
 /**
  * Load and validate one Agent definition file. A Main Agent without `modules` or `connectors` keeps
  * what Main Agents always had: every Module, and every Connector only when `allConnectors` says it
@@ -159,7 +177,7 @@ function loadAgentDefinition(
   };
   let parsed: { frontmatter: AgentFrontmatter; body: string };
   try {
-    parsed = parseFrontmatter<AgentFrontmatter>(readFileSync(sourcePath, "utf8"));
+    parsed = parseFrontmatter(readFileSync(sourcePath, "utf8"));
   } catch (error) {
     return fail(
       `could not be read: ${error instanceof Error ? error.message : String(error)}`.replace(
