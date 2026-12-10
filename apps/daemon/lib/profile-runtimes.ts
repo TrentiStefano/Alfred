@@ -147,10 +147,14 @@ export function openProfileRuntimes(
         if (runtime.delegate === undefined) {
           throw new Error(`${target.name} cannot take delegated questions.`);
         }
+        const ids = request.attachments ?? [];
+        // The Subagent may read what it is asked about, from now on.
+        if (ids.length > 0) attachments.grant(profileId, target.id, ids);
         const { settled } = await runtime.delegate({
           threadId: delegatedThreadId(target.id, request.fromThreadId),
           requestId: request.requestId,
           ...(request.question !== undefined ? { question: request.question } : {}),
+          ...(ids.length > 0 ? { attachments: attachments.forMessage(profileId, ids) } : {}),
         });
         // A wait cut short by a shutdown signals nothing: the call stays parked for the next start.
         void settled
