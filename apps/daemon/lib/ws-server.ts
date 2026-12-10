@@ -43,6 +43,8 @@ interface ConnectionState {
   sessionToken: string;
   /** The signed-in Profile, once the handshake authenticated it. */
   profileId: string | undefined;
+  /** The Agent whose Thread this connection follows, once the handshake found it. */
+  agent: AgentListing | undefined;
   /** Whether the Thread snapshot went out, so later messages may follow it. */
   live: boolean;
 }
@@ -251,6 +253,7 @@ export function attachWebSocketServer(
         const found = profiles.agentOfThread(account.id, threadId);
         agent = found?.agent;
         delegatedFrom = found?.delegatedFrom;
+        conn.agent = agent;
         if (agent === undefined) {
           sendMessage(
             conn.socket,
@@ -368,6 +371,10 @@ export function attachWebSocketServer(
           throw new AttachmentRefusalError("not_found", "Attachments aren't available here.");
         }
         attachments = profiles.attachments.forMessage(conn.profileId, message.attachments);
+        // Sent in a Subagent's Thread: from now on that Subagent may read them too.
+        if (conn.agent?.kind === "sub") {
+          profiles.attachments.grant(conn.profileId, conn.agent.id, message.attachments);
+        }
       }
       const result = await conn.runtime.submit({
         threadId: message.threadId,
@@ -438,6 +445,7 @@ export function attachWebSocketServer(
       runtime,
       sessionToken: "",
       profileId: undefined,
+      agent: undefined,
       live: false,
     };
     connections.add(conn);

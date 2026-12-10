@@ -132,6 +132,24 @@ function toRef(attachment: StoredAttachment): AttachmentRef {
   };
 }
 
+/** Who reads a Profile's Attachments: its Main Agent sees them all, a Subagent only its own. */
+export interface AttachmentReader {
+  agentId: string;
+  isMain: boolean;
+}
+
+/** What an Agent can narrow `attachments_list` by. */
+export interface AttachmentFilter {
+  /** Part of the name, any case. */
+  name?: string;
+  /** The start of the media type, such as `image/` or `application/pdf`. */
+  mediaType?: string;
+  /** ISO dates; `to` is inclusive of that whole moment. */
+  from?: string;
+  to?: string;
+  threadId?: string;
+}
+
 export interface AttachmentStoreOptions {
   now?: () => number;
 }
@@ -162,6 +180,51 @@ export function openAttachments(dataDir: string, options: AttachmentStoreOptions
   if (!columns.includes("text")) db.exec("ALTER TABLE attachments ADD COLUMN text TEXT");
   if (!columns.includes("truncated")) {
     db.exec("ALTER TABLE attachments ADD COLUMN truncated INTEGER NOT NULL DEFAULT 0");
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS attachment_grants (
+      profile_id TEXT NOT NULL, agent_id TEXT NOT NULL, attachment_id TEXT NOT NULL,
+      PRIMARY KEY (profile_id, agent_id, attachment_id)
+    );
+  `);
+
+  /**
+   * The one access rule: the Main Agent reads every Attachment of its Profile; a Subagent reads
+   * those granted to it (sent in its own Threads, or given by Delegation or Handoff) and those it
+   * made itself. Removed Attachments are nobody's.
+   */
+  function canRead(profileId: string, reader: AttachmentReader, attachment: StoredAttachment) {
+    if (attachment.removed === true) return false;
+    if (reader.isMain || attachment.agentId === reader.agentId) return true;
+    return (
+      db
+        .prepare(
+          "SELECT 1 FROM attachment_grants WHERE profile_id = ? AND agent_id = ? AND attachment_id = ?",
+        )
+        .get(profileId, reader.agentId, attachment.id) !== undefined
+    );
+  }
+
+  /** What one Attachment puts in front of a model: a photo as an image, a file as its text. */
+  function contentOf(
+    profileId: string,
+    attachment: StoredAttachment,
+    data: Buffer,
+  ): TextContent | ImageContent {
+    if (attachment.kind === "photo") {
+      return { type: "image", data: data.toString("base64"), mimeType: attachment.mediaType };
+    }
+    const row = db
+      .prepare("SELECT text, truncated FROM attachments WHERE profile_id = ? AND id = ?")
+      .get(profileId, attachment.id) as Pick<Row, "text" | "truncated"> | undefined;
+    const note =
+      row?.truncated === 1
+        ? `\n[The text was cut at ${MAX_ATTACHMENT_TEXT_CHARS.toLocaleString("en-US")} characters.]`
+        : "";
+    return {
+      type: "text",
+      text: `[Attachment ${attachment.id}: ${attachment.name}]\n${row?.text ?? ""}${note}`,
+    };
   }
 
   function bytesPath(profileId: string, id: string): string {
@@ -285,27 +348,61 @@ export function openAttachments(dataDir: string, options: AttachmentStoreOptions
           throw new AttachmentRefusalError("not_found", "An attachment is no longer available.");
         }
         refs.push(toRef(attachment));
-        if (attachment.kind === "file") {
-          const row = db
-            .prepare("SELECT text, truncated FROM attachments WHERE profile_id = ? AND id = ?")
-            .get(profileId, id) as Pick<Row, "text" | "truncated"> | undefined;
-          const note =
-            row?.truncated === 1
-              ? `\n[The text was cut at ${MAX_ATTACHMENT_TEXT_CHARS.toLocaleString("en-US")} characters.]`
-              : "";
-          content.push({
-            type: "text",
-            text: `[Attachment ${id}: ${attachment.name}]\n${row?.text ?? ""}${note}`,
-          });
-        } else {
-          content.push({
-            type: "image",
-            data: data.toString("base64"),
-            mimeType: attachment.mediaType,
-          });
-        }
+        content.push(contentOf(profileId, attachment, data));
       }
       return { refs, content, hasImages: content.some((block) => block.type === "image") };
+    },
+
+    /** Let a Subagent read these Attachments of its Profile from now on. */
+    grant(profileId: string, agentId: string, ids: readonly string[]): void {
+      const insert = db.prepare(
+        "INSERT OR IGNORE INTO attachment_grants (profile_id, agent_id, attachment_id) VALUES (?, ?, ?)",
+      );
+      for (const id of ids) {
+        if (get(profileId, id) !== undefined) insert.run(profileId, agentId, id);
+      }
+    },
+
+    /** The Attachments `reader` may read, newest first, narrowed by `filter`. */
+    listFor(
+      profileId: string,
+      reader: AttachmentReader,
+      filter: AttachmentFilter = {},
+    ): StoredAttachment[] {
+      const name = filter.name?.toLowerCase();
+      return (
+        db
+          .prepare(
+            "SELECT * FROM attachments WHERE profile_id = ? AND removed = 0 ORDER BY created_at DESC, id",
+          )
+          .all(profileId) as unknown as Row[]
+      )
+        .map(toAttachment)
+        .filter(
+          (attachment) =>
+            canRead(profileId, reader, attachment) &&
+            (name === undefined || attachment.name.toLowerCase().includes(name)) &&
+            (filter.mediaType === undefined || attachment.mediaType.startsWith(filter.mediaType)) &&
+            (filter.from === undefined || attachment.createdAt >= filter.from) &&
+            (filter.to === undefined || attachment.createdAt <= filter.to) &&
+            (filter.threadId === undefined || attachment.threadId === filter.threadId),
+        );
+    },
+
+    /**
+     * One Attachment as `reader` sees it, or `undefined` when it may not read it, it doesn't
+     * exist, or it was removed: the three look the same, so a Subagent learns nothing of others'.
+     */
+    readFor(
+      profileId: string,
+      reader: AttachmentReader,
+      id: string,
+    ): { attachment: StoredAttachment; content: TextContent | ImageContent } | undefined {
+      const attachment = get(profileId, id);
+      if (attachment === undefined || !canRead(profileId, reader, attachment)) return undefined;
+      const data = bytes(profileId, id);
+      if (data === undefined) return undefined;
+      return { attachment, content: contentOf(profileId, attachment, data) };
     },
 
     /** Mark an Attachment removed and delete its bytes; old messages show it as removed. */

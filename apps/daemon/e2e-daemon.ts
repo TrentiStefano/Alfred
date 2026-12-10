@@ -438,9 +438,10 @@ You are the fixture's Main Agent.
   );
   const profiles = openProfileRuntimes(
     dir,
-    (agentSqlitePath, profileId, store, agent) =>
+    (agentSqlitePath, profileId, store, agent, _environment, attachments) =>
       createPiDurableAgentRuntime({
         sqlitePath: agentSqlitePath,
+        attachments: { store: attachments, profileId },
         agent,
         models,
         retry,

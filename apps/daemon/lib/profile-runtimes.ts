@@ -15,7 +15,7 @@ import {
   type Delegation,
 } from "./delegation.ts";
 import { environmentSpec, type AgentEnvironment, type EnvironmentHost } from "./environment.ts";
-import { openAttachments } from "./attachments.ts";
+import { openAttachments, type AttachmentStore } from "./attachments.ts";
 import {
   openProfiles,
   type AgentListing,
@@ -72,6 +72,8 @@ export function openProfileRuntimes(
     agent: RuntimeAgent,
     /** The Agent's own Environment, when it has Connectors the daemon installs. */
     environment: AgentEnvironment | undefined,
+    /** Every Profile's Attachments; the Agent reaches only its own Profile's. */
+    attachments: AttachmentStore,
   ) => Promise<AgentRuntime>,
   options: ProfileRuntimesOptions = {},
 ): ProfileAccess {
@@ -167,6 +169,7 @@ export function openProfileRuntimes(
         store,
         agent.kind === "main" ? { ...agent, delegation: delegationOf(profileId, agents) } : agent,
         environment,
+        attachments,
       );
     } catch (error) {
       void closeEnvironment(key).catch(() => undefined);

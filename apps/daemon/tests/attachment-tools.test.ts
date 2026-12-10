@@ -1,0 +1,326 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, it } from "vitest";
+import { WebSocket } from "ws";
+import {
+  createModels,
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxToolCall,
+  type Context as AiContext,
+  type FauxResponseStep,
+  type ToolResultMessage,
+} from "@earendil-works/pi-ai";
+import {
+  AgentListSchema,
+  AttachmentSchema,
+  ProfileSessionSchema,
+  createHelloMessage,
+  createSubmitMessage,
+  parseDaemonMessage,
+  type Attachment,
+  type DaemonMessage,
+} from "@alfred/protocol";
+import {
+  createPiDurableAgentRuntime,
+  openProfileRuntimes,
+  startDaemonServer,
+  type DaemonServer,
+} from "../index.ts";
+
+const PASSWORD = "example-attachment-tools-owner-password";
+const PHOTO = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(64, 7)]);
+
+interface Client {
+  next(match: (message: DaemonMessage) => boolean): Promise<DaemonMessage>;
+  send(payload: unknown): void;
+  close(): void;
+}
+
+async function connect(port: number, token: string, threadId?: string): Promise<Client> {
+  const ws = new WebSocket(`ws://127.0.0.1:${String(port)}/ws`);
+  const inbox: DaemonMessage[] = [];
+  const waiters: { match: (m: DaemonMessage) => boolean; resolve: (m: DaemonMessage) => void }[] =
+    [];
+  ws.on("message", (data: Buffer) => {
+    const message = parseDaemonMessage(JSON.parse(data.toString("utf8")));
+    const index = waiters.findIndex((waiter) => waiter.match(message));
+    if (index >= 0) waiters.splice(index, 1)[0]?.resolve(message);
+    else inbox.push(message);
+  });
+  await new Promise<void>((resolve, reject) => {
+    ws.once("open", () => {
+      resolve();
+    });
+    ws.once("error", reject);
+  });
+  ws.send(
+    JSON.stringify({
+      ...createHelloMessage(),
+      sessionToken: token,
+      ...(threadId === undefined ? {} : { threadId }),
+    }),
+  );
+  return {
+    next(match) {
+      const index = inbox.findIndex(match);
+      if (index >= 0) return Promise.resolve(inbox.splice(index, 1)[0] as DaemonMessage);
+      return new Promise((resolve) => waiters.push({ match, resolve }));
+    },
+    send(payload) {
+      ws.send(JSON.stringify(payload));
+    },
+    close() {
+      ws.close();
+    },
+  };
+}
+
+const isSnapshot = (m: DaemonMessage) => m.type === "snapshot";
+/** The text of the Agent's next message in the Thread, once it is finished. */
+async function agentReply(client: Client): Promise<string> {
+  const started = await client.next(
+    (m) => m.type === "delta" && m.event.kind === "turn_start" && m.event.role === "agent",
+  );
+  const messageId =
+    started.type === "delta" && started.event.kind === "turn_start" ? started.event.messageId : "";
+  let text = "";
+  for (;;) {
+    const message = await client.next(
+      (m) =>
+        m.type === "delta" &&
+        "messageId" in m.event &&
+        m.event.messageId === messageId &&
+        (m.event.kind === "text_delta" || m.event.kind === "turn_finish"),
+    );
+    if (message.type !== "delta") continue;
+    if (message.event.kind === "text_delta") text += message.event.delta;
+    if (message.event.kind === "turn_finish") return text;
+  }
+}
+
+/** The model's view of the last Tool result in its context. */
+function lastToolResult(context: AiContext): ToolResultMessage {
+  const result = context.messages.findLast((message) => message.role === "toolResult");
+  if (result?.role !== "toolResult") throw new Error("no Tool result in the context");
+  return result;
+}
+
+const textOf = (result: ToolResultMessage) =>
+  result.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
+
+const call = (tool: string, args: Parameters<typeof fauxToolCall>[1], id: string) =>
+  fauxAssistantMessage(fauxToolCall(tool, args, { id }), { stopReason: "toolUse" });
+
+const dirs: string[] = [];
+const clients: Client[] = [];
+let server: DaemonServer | undefined;
+
+afterEach(async () => {
+  for (const client of clients.splice(0)) client.close();
+  await server?.close();
+  server = undefined;
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+const agentFile = (name: string, model: string, body: string) =>
+  `---\nname: ${name}\ndescription: ${name}.\nmodel: ${model}\n---\n\n${body}\n`;
+
+async function startDaemon(script: {
+  main?: FauxResponseStep[];
+  diary?: FauxResponseStep[];
+  mainSeesImages?: boolean;
+}) {
+  const dir = mkdtempSync(join(tmpdir(), "alfred-attachment-tools-"));
+  dirs.push(dir);
+  mkdirSync(join(dir, "agents"), { recursive: true });
+  writeFileSync(
+    join(dir, "agents", "diary.md"),
+    agentFile("Diary", "faux-diary/diary", "You keep a diary."),
+  );
+  writeFileSync(
+    join(dir, "main.md"),
+    agentFile("Alfred", "faux-main/main", "You are the Main Agent."),
+  );
+  const main = fauxProvider({
+    api: "faux-main",
+    provider: "faux-main",
+    models: [{ id: "main", input: script.mainSeesImages === false ? ["text"] : ["text", "image"] }],
+    tokensPerSecond: 10_000,
+  });
+  main.setResponses(script.main ?? []);
+  const diary = fauxProvider({
+    api: "faux-diary",
+    provider: "faux-diary",
+    models: [{ id: "diary", input: ["text", "image"] }],
+    tokensPerSecond: 10_000,
+  });
+  diary.setResponses(script.diary ?? []);
+  const models = createModels();
+  models.setProvider(main.provider);
+  models.setProvider(diary.provider);
+  const profiles = openProfileRuntimes(
+    dir,
+    (sqlitePath, profileId, store, agent, _environment, attachments) =>
+      createPiDurableAgentRuntime({
+        sqlitePath,
+        models,
+        agent,
+        retry: { enabled: false },
+        approvals: { store: store.approvals, profileId },
+        attachments: { store: attachments, profileId },
+      }),
+    { mainAgentPath: () => join(dir, "main.md") },
+  );
+  await profiles.store.bootstrap("owner", PASSWORD);
+  server = await startDaemonServer({ host: "127.0.0.1", port: 0, profiles });
+  const origin = `http://127.0.0.1:${String(server.port)}`;
+  const port = server.port;
+  const signIn = await fetch(`${origin}/auth/sign-in`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ username: "owner", password: PASSWORD }),
+  });
+  const token = ProfileSessionSchema.parse(await signIn.json()).token;
+  const agents = AgentListSchema.parse(
+    await (
+      await fetch(`${origin}/auth/agents`, { headers: { authorization: `Bearer ${token}` } })
+    ).json(),
+  ).agents;
+  const diaryThread = agents.find((agent) => agent.id === "diary")?.threadId ?? "";
+
+  return {
+    diaryThread,
+    async upload(bytes: Buffer, name: string, threadId = "main"): Promise<Attachment> {
+      const response = await fetch(
+        `${origin}/auth/attachments?name=${encodeURIComponent(name)}&threadId=${encodeURIComponent(threadId)}`,
+        { method: "POST", headers: { authorization: `Bearer ${token}` }, body: bytes },
+      );
+      expect(response.status).toBe(201);
+      return AttachmentSchema.parse(await response.json());
+    },
+    /** Send a message in `threadId` and wait for its Agent to answer `reply`. */
+    async send(
+      text: string,
+      requestId: string,
+      reply: string,
+      threadId = "main",
+      attachments?: string[],
+    ) {
+      const client = await connect(port, token, threadId);
+      clients.push(client);
+      await client.next(isSnapshot);
+      client.send(
+        createSubmitMessage({
+          threadId,
+          requestId,
+          text,
+          ...(attachments === undefined ? {} : { attachments }),
+        }),
+      );
+      while ((await agentReply(client)) !== reply) {
+        // A step before the Agent's final words, such as a Tool call.
+      }
+    },
+  };
+}
+
+it("lets the Main Agent list its Profile's Attachments by name and type, and read a file's text", async () => {
+  const seen: Record<string, ToolResultMessage> = {};
+  const daemon = await startDaemon({
+    main: [
+      call("attachments_list", { name: "NOTES" }, "l1"),
+      (context) => {
+        seen.byName = lastToolResult(context);
+        return call("attachments_list", { mediaType: "image/" }, "l2");
+      },
+      (context) => {
+        seen.byType = lastToolResult(context);
+        return call("attachment_read", { id: notes.id }, "r1");
+      },
+      (context) => {
+        seen.read = lastToolResult(context);
+        return call("attachment_read", { id: photo.id }, "r2");
+      },
+      (context) => {
+        seen.photo = lastToolResult(context);
+        return fauxAssistantMessage("Done.");
+      },
+    ],
+  });
+  const notes = await daemon.upload(Buffer.from("buy tea\n"), "notes.txt");
+  const photo = await daemon.upload(PHOTO, "beach.jpg");
+
+  await daemon.send("What do I have?", "req-1", "Done.");
+
+  expect(textOf(seen.byName as ToolResultMessage)).toContain(`${notes.id}: notes.txt`);
+  expect(textOf(seen.byName as ToolResultMessage)).not.toContain(photo.id);
+  expect(textOf(seen.byType as ToolResultMessage)).toContain(`${photo.id}: beach.jpg`);
+  expect(textOf(seen.byType as ToolResultMessage)).not.toContain(notes.id);
+  expect(textOf(seen.read as ToolResultMessage)).toBe(
+    `[Attachment ${notes.id}: notes.txt]\nbuy tea\n`,
+  );
+});
+
+it("refuses to read a photo when the Agent's model can't see images", async () => {
+  let read: ToolResultMessage | undefined;
+  const blind = await startDaemon({
+    mainSeesImages: false,
+    main: [
+      () => call("attachment_read", { id: photoId }, "r1"),
+      (context) => {
+        read = lastToolResult(context);
+        return fauxAssistantMessage("I can't see it.");
+      },
+    ],
+  });
+  const photoId = (await blind.upload(PHOTO, "beach.jpg")).id;
+
+  await blind.send("Look at my photo", "req-1", "I can't see it.");
+
+  expect(read?.isError).toBe(true);
+  expect(textOf(read as ToolResultMessage)).toBe("This Agent's model can't see images");
+});
+
+it("shows a Subagent only the Attachments sent in its own Threads", async () => {
+  const seen: Record<string, ToolResultMessage> = {};
+  const daemon = await startDaemon({
+    main: [fauxAssistantMessage("Nice.")],
+    diary: [
+      call("attachments_list", {}, "l1"),
+      (context) => {
+        seen.before = lastToolResult(context);
+        return call("attachment_read", { id: mainPhoto.id }, "r1");
+      },
+      (context) => {
+        seen.other = lastToolResult(context);
+        return fauxAssistantMessage("Nothing yet.");
+      },
+      call("attachments_list", {}, "l2"),
+      (context) => {
+        seen.after = lastToolResult(context);
+        return call("attachment_read", { id: diaryNote.id }, "r2");
+      },
+      (context) => {
+        seen.own = lastToolResult(context);
+        return fauxAssistantMessage("Got it.");
+      },
+    ],
+  });
+  const mainPhoto = await daemon.upload(PHOTO, "beach.jpg");
+  await daemon.send("A photo", "req-1", "Nice.", "main", [mainPhoto.id]);
+
+  await daemon.send("What can you see?", "req-2", "Nothing yet.", daemon.diaryThread);
+  expect(textOf(seen.before as ToolResultMessage)).toBe("No attachments match.");
+  expect(seen.other?.isError).toBe(true);
+  expect(textOf(seen.other as ToolResultMessage)).toBe("That attachment isn't available to you.");
+
+  const diaryNote = await daemon.upload(Buffer.from("dear diary"), "today.md", daemon.diaryThread);
+  await daemon.send("Keep this", "req-3", "Got it.", daemon.diaryThread, [diaryNote.id]);
+  expect(textOf(seen.after as ToolResultMessage)).toContain(`${diaryNote.id}: today.md`);
+  expect(textOf(seen.after as ToolResultMessage)).not.toContain(mainPhoto.id);
+  expect(textOf(seen.own as ToolResultMessage)).toBe(
+    `[Attachment ${diaryNote.id}: today.md]\ndear diary`,
+  );
+});

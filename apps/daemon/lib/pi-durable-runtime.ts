@@ -67,7 +67,7 @@ import {
   projectRunFailure,
 } from "./pi-projection.ts";
 import { sanitizeErrorMessage } from "./sanitize-error.ts";
-import { MODEL_CANNOT_SEE_IMAGES } from "./attachments.ts";
+import { MODEL_CANNOT_SEE_IMAGES, type AttachmentStore } from "./attachments.ts";
 import type { AgentEnvironment } from "./environment.ts";
 import { createSearxngConnector } from "./searxng.ts";
 import { createShoppingListTools } from "./shopping-list-tools.ts";
@@ -89,6 +89,7 @@ import {
   type DelegationOutcome,
 } from "./delegation.ts";
 import { createHandoffTool } from "./handoff-tool.ts";
+import { createAttachmentTools } from "./attachment-tools.ts";
 import { agentActivity } from "./activity.ts";
 
 const ENTRY_SCAN_PAGE_SIZE = 256;
@@ -150,6 +151,8 @@ export interface PiDurableAgentRuntimeOptions {
   shoppingLists?: { store: ProfileStore; profileId: string };
   /** Park gated Tool calls for this Profile's Approval, and, with `notes`, give the Agent the fake demo Tools. */
   approvals?: { store: ApprovalStore; notes?: DemoNoteStore; profileId: string };
+  /** The Profile's Attachments, which the Agent lists and reads with its built-in Tools. */
+  attachments?: { store: AttachmentStore; profileId: string };
 }
 
 interface NativeProviderRegistry {
@@ -424,6 +427,16 @@ export async function createPiDurableAgentRuntime(
   }
   if (searxng !== undefined) {
     registry.install(searxng.extension);
+  }
+  if (options.attachments !== undefined) {
+    registry.install(
+      createAttachmentTools(
+        options.attachments.store,
+        options.attachments.profileId,
+        { agentId, isMain: agentId === MAIN_AGENT_ID },
+        () => modelSeesImages(),
+      ),
+    );
   }
   // Only a Main Agent suggests a Handoff, to any of its Profile's Subagents.
   const handoffTargets = agentId === MAIN_AGENT_ID ? (options.agent?.subagents ?? []) : [];
