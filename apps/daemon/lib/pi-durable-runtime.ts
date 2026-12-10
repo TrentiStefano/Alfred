@@ -67,6 +67,7 @@ import {
   projectRunFailure,
 } from "./pi-projection.ts";
 import { sanitizeErrorMessage } from "./sanitize-error.ts";
+import { MODEL_CANNOT_SEE_IMAGES } from "./attachments.ts";
 import type { AgentEnvironment } from "./environment.ts";
 import { createSearxngConnector } from "./searxng.ts";
 import { createShoppingListTools } from "./shopping-list-tools.ts";
@@ -217,6 +218,7 @@ function mapEntriesToMessages(
         text: projected.text,
         status: "complete",
         ...(projected.requestId !== undefined ? { requestId: projected.requestId } : {}),
+        ...(projected.attachments !== undefined ? { attachments: projected.attachments } : {}),
         createdAt: projected.createdAt,
       });
     } else if (projected.kind === "handoff") {
@@ -469,6 +471,19 @@ export async function createPiDurableAgentRuntime(
   };
   await conversation.configure(agentChange, BACKGROUND_CONTEXT);
 
+  /** Whether the Agent's model takes images; an unknown model is left to fail its run as before. */
+  function modelSeesImages(): boolean {
+    if (configuredModel === undefined) return true;
+    const model = currentModels
+      .getModels()
+      .find(
+        (candidate) =>
+          candidate.provider === configuredModel.provider &&
+          candidate.id === configuredModel.modelId,
+      );
+    return model === undefined || model.input.includes("image");
+  }
+
   /** One Thread this runtime serves: a conversation of its Harness, projected into Thread terms. */
   /** The interruption as the protocol carries it, without the sentence only the Agent is told. */
   function toInterruption(record: InterruptionRecord): Interruption {
@@ -606,6 +621,7 @@ export async function createPiDurableAgentRuntime(
             role: "owner",
             text: projected.text,
             ...(projected.requestId !== undefined ? { requestId: projected.requestId } : {}),
+            ...(projected.attachments !== undefined ? { attachments: projected.attachments } : {}),
             createdAt: projected.createdAt,
           });
           emitDelta({
@@ -1049,9 +1065,17 @@ export async function createPiDurableAgentRuntime(
       }
 
       await ensureModelsLoaded();
+      const attachments = input.attachments;
+      if (attachments?.hasImages === true && !modelSeesImages()) {
+        throw new AgentRuntimeError("attachment_refused", MODEL_CANNOT_SEE_IMAGES, {
+          threadId: input.threadId,
+          requestId: input.requestId,
+        });
+      }
 
       const interrupted = await unheardReply();
       const note = interrupted === undefined ? undefined : interruptionNote(interrupted);
+      const said = note === undefined ? input.text : `${note}\n\n${input.text}`;
       const admission = await conversation.commit(async (tx) => {
         const existing = await tx.submissionByRequest(conversation.id, input.requestId);
         if (existing !== undefined) {
@@ -1068,19 +1092,22 @@ export async function createPiDurableAgentRuntime(
         const submissionId = await conversation.admit(tx, {
           type: "input",
           content:
-            note === undefined
-              ? input.text
-              : `${note}
-
-${input.text}`,
+            attachments === undefined
+              ? said
+              : [
+                  ...(said.trim().length > 0 ? [{ type: "text" as const, text: said }] : []),
+                  ...attachments.content,
+                ],
           requestId: input.requestId,
           entry: {
             kind: ALFRED_OWNER_ENTRY_KIND,
-            // The Thread shows what the Owner said; the note is only for the Agent.
+            // The Thread shows what the Owner said and sent; the note is only for the Agent.
             data:
-              note === undefined
-                ? { requestId: input.requestId }
-                : { requestId: input.requestId, text: input.text },
+              attachments !== undefined
+                ? { requestId: input.requestId, text: input.text, attachments: attachments.refs }
+                : note === undefined
+                  ? { requestId: input.requestId }
+                  : { requestId: input.requestId, text: input.text },
           },
         });
         return { submissionId, deduplicated: false };

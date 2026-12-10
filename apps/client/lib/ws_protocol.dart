@@ -88,7 +88,8 @@ enum ProtocolErrorCode {
   approvalMismatch('approval_mismatch'),
   approvalPasswordRequired('approval_password_required'),
   approvalPasswordRejected('approval_password_rejected'),
-  approvalStandingUnavailable('approval_standing_unavailable');
+  approvalStandingUnavailable('approval_standing_unavailable'),
+  attachmentRefused('attachment_refused');
 
   const ProtocolErrorCode(this.wireValue);
   final String wireValue;
@@ -216,23 +217,48 @@ final class ClientSubmitMessage extends ClientMessage {
     required this.threadId,
     required this.requestId,
     required this.text,
+    this.attachments = const <String>[],
   });
 
   final String threadId;
   final String requestId;
+
+  /// May be blank when the message carries [attachments].
   final String text;
+
+  /// Ids of Attachments uploaded to the Profile's store, sent with this message.
+  final List<String> attachments;
 
   static ClientSubmitMessage fromJsonObject(Object? decoded) {
     final Map<String, Object?> map = _expectStrictObject(
       decoded,
-      allowedKeys: const <String>{'type', 'threadId', 'requestId', 'text'},
+      allowedKeys: const <String>{
+        'type',
+        'threadId',
+        'requestId',
+        'text',
+        'attachments',
+      },
       context: 'submit',
     );
     _expectLiteral(map['type'], 'submit', 'submit.type');
+    final List<String> attachments = map['attachments'] == null
+        ? const <String>[]
+        : _expectAttachmentIds(map['attachments'], 'submit.attachments');
+    final Object? text = map['text'];
+    if (text is! String) {
+      throw const FormatException('submit.text must be a string.');
+    }
+    if (text.trim().isEmpty && attachments.isEmpty) {
+      throw const FormatException(
+        'submit.text must not be blank without attachments.',
+      );
+    }
     return ClientSubmitMessage(
       threadId: _expectNonEmptyString(map['threadId'], 'submit.threadId'),
       requestId: _expectNonEmptyString(map['requestId'], 'submit.requestId'),
-      text: _expectNonBlankString(map['text'], 'submit.text'),
+      text: text,
+      attachments: attachments,
     );
   }
 
@@ -243,8 +269,125 @@ final class ClientSubmitMessage extends ClientMessage {
       'threadId': threadId,
       'requestId': requestId,
       'text': text,
+      if (attachments.isNotEmpty) 'attachments': attachments,
     };
   }
+}
+
+/// At most this many Attachments go out with one message.
+const int maxAttachmentsPerMessage = 10;
+
+/// The largest Attachment the daemon stores, in bytes.
+const int maxAttachmentBytes = 10 * 1024 * 1024;
+
+final RegExp _attachmentIdPattern = RegExp(r'^att_[A-Za-z0-9_-]{8,64}$');
+
+List<String> _expectAttachmentIds(Object? value, String field) {
+  if (value is! List<Object?> ||
+      value.isEmpty ||
+      value.length > maxAttachmentsPerMessage) {
+    throw FormatException(
+      '$field must list 1-$maxAttachmentsPerMessage attachment ids.',
+    );
+  }
+  return List<String>.unmodifiable(
+    value.map((Object? id) {
+      if (id is! String || !_attachmentIdPattern.hasMatch(id)) {
+        throw FormatException('$field holds an invalid attachment id: $id');
+      }
+      return id;
+    }),
+  );
+}
+
+/// A photo reaches the model as an image; a file as its text.
+enum AttachmentKind {
+  photo('photo'),
+  file('file');
+
+  const AttachmentKind(this.wireValue);
+  final String wireValue;
+
+  static AttachmentKind parse(Object? value) {
+    for (final AttachmentKind kind in values) {
+      if (kind.wireValue == value) return kind;
+    }
+    throw FormatException('Invalid attachment kind: $value');
+  }
+}
+
+/// What a Thread shows of an Attachment: enough to draw a thumbnail or a chip
+/// and to fetch it from the Profile's store.
+class AttachmentRef {
+  const AttachmentRef({
+    required this.id,
+    required this.name,
+    required this.kind,
+    required this.mediaType,
+    required this.size,
+    this.removed = false,
+  });
+
+  final String id;
+  final String name;
+  final AttachmentKind kind;
+  final String mediaType;
+  final int size;
+
+  /// Removed from the Profile's store: old messages show "Removed".
+  final bool removed;
+
+  static AttachmentRef fromJsonObject(Object? decoded, String context) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{
+        'id',
+        'name',
+        'kind',
+        'mediaType',
+        'size',
+        'removed',
+      },
+      context: context,
+    );
+    final String id = _expectNonEmptyString(map['id'], '$context.id');
+    if (!_attachmentIdPattern.hasMatch(id)) {
+      throw FormatException('$context.id is not an attachment id: $id');
+    }
+    final Object? removed = map['removed'];
+    if (removed != null && removed is! bool) {
+      throw FormatException('$context.removed must be a boolean.');
+    }
+    return AttachmentRef(
+      id: id,
+      name: _expectNonEmptyString(map['name'], '$context.name'),
+      kind: AttachmentKind.parse(map['kind']),
+      mediaType: _expectNonEmptyString(map['mediaType'], '$context.mediaType'),
+      size: _expectNonNegativeInt(map['size'], '$context.size'),
+      removed: removed == true,
+    );
+  }
+
+  Map<String, Object?> toJson() {
+    return <String, Object?>{
+      'id': id,
+      'name': name,
+      'kind': kind.wireValue,
+      'mediaType': mediaType,
+      'size': size,
+      if (removed) 'removed': true,
+    };
+  }
+}
+
+List<AttachmentRef> _expectAttachmentRefs(Object? value, String field) {
+  if (value is! List<Object?>) {
+    throw FormatException('$field must be a list.');
+  }
+  return List<AttachmentRef>.unmodifiable(<AttachmentRef>[
+    for (int i = 0; i < value.length; i++)
+      AttachmentRef.fromJsonObject(value[i], '$field[$i]'),
+  ]);
 }
 
 /// Stops the Agent's current turn in [threadId], cancelling its in-flight
@@ -572,6 +715,7 @@ class ThreadMessage {
     required this.createdAt,
     this.requestId,
     this.handoff,
+    this.attachments = const <AttachmentRef>[],
   });
 
   final String id;
@@ -582,6 +726,9 @@ class ThreadMessage {
 
   /// Set on an Agent item that is a Handoff suggestion rather than a reply.
   final HandoffSuggestion? handoff;
+
+  /// Photos and files sent with the message.
+  final List<AttachmentRef> attachments;
   final String createdAt;
 
   static ThreadMessage fromJsonObject(Object? decoded) {
@@ -594,6 +741,7 @@ class ThreadMessage {
         'status',
         'requestId',
         'handoff',
+        'attachments',
         'createdAt',
       },
       context: 'ThreadMessage',
@@ -626,6 +774,12 @@ class ThreadMessage {
               map['handoff'],
               'ThreadMessage.handoff',
             ),
+      attachments: map['attachments'] == null
+          ? const <AttachmentRef>[]
+          : _expectAttachmentRefs(
+              map['attachments'],
+              'ThreadMessage.attachments',
+            ),
       createdAt: createdAt,
     );
   }
@@ -638,6 +792,11 @@ class ThreadMessage {
       'status': status.wireValue,
       if (requestId != null) 'requestId': requestId,
       if (handoff != null) 'handoff': handoff!.toJson(),
+      if (attachments.isNotEmpty)
+        'attachments': <Object?>[
+          for (final AttachmentRef attachment in attachments)
+            attachment.toJson(),
+        ],
       'createdAt': createdAt,
     };
   }
@@ -693,16 +852,18 @@ class QueuedMessage {
     required this.id,
     required this.requestId,
     required this.text,
+    this.attachments = const <AttachmentRef>[],
   });
 
   final String id;
   final String requestId;
   final String text;
+  final List<AttachmentRef> attachments;
 
   static QueuedMessage fromJsonObject(Object? decoded) {
     final Map<String, Object?> map = _expectStrictObject(
       decoded,
-      allowedKeys: const <String>{'id', 'requestId', 'text'},
+      allowedKeys: const <String>{'id', 'requestId', 'text', 'attachments'},
       context: 'QueuedMessage',
     );
     final Object? rawText = map['text'];
@@ -716,11 +877,26 @@ class QueuedMessage {
         'QueuedMessage.requestId',
       ),
       text: rawText,
+      attachments: map['attachments'] == null
+          ? const <AttachmentRef>[]
+          : _expectAttachmentRefs(
+              map['attachments'],
+              'QueuedMessage.attachments',
+            ),
     );
   }
 
   Map<String, Object?> toJson() {
-    return <String, Object?>{'id': id, 'requestId': requestId, 'text': text};
+    return <String, Object?>{
+      'id': id,
+      'requestId': requestId,
+      'text': text,
+      if (attachments.isNotEmpty)
+        'attachments': <Object?>[
+          for (final AttachmentRef attachment in attachments)
+            attachment.toJson(),
+        ],
+    };
   }
 }
 
@@ -984,12 +1160,14 @@ final class DeltaTurnStartEvent extends DeltaEvent {
     required this.createdAt,
     this.text,
     this.requestId,
+    this.attachments = const <AttachmentRef>[],
   });
 
   final String messageId;
   final ThreadMessageRole role;
   final String? text;
   final String? requestId;
+  final List<AttachmentRef> attachments;
   final String createdAt;
 
   static DeltaTurnStartEvent fromJsonObject(Object? decoded) {
@@ -1001,6 +1179,7 @@ final class DeltaTurnStartEvent extends DeltaEvent {
         'role',
         'text',
         'requestId',
+        'attachments',
         'createdAt',
       },
       context: 'delta.event(turn_start)',
@@ -1030,6 +1209,12 @@ final class DeltaTurnStartEvent extends DeltaEvent {
         map['requestId'],
         'delta.event.requestId',
       ),
+      attachments: map['attachments'] == null
+          ? const <AttachmentRef>[]
+          : _expectAttachmentRefs(
+              map['attachments'],
+              'delta.event.attachments',
+            ),
       createdAt: createdAt,
     );
   }
@@ -1042,6 +1227,11 @@ final class DeltaTurnStartEvent extends DeltaEvent {
       'role': role.wireValue,
       if (text != null) 'text': text,
       if (requestId != null) 'requestId': requestId,
+      if (attachments.isNotEmpty)
+        'attachments': <Object?>[
+          for (final AttachmentRef attachment in attachments)
+            attachment.toJson(),
+        ],
       'createdAt': createdAt,
     };
   }
@@ -1729,13 +1919,6 @@ void _expectLiteral(Object? value, String expected, String field) {
 String _expectNonEmptyString(Object? value, String field) {
   if (value is! String || value.isEmpty) {
     throw FormatException('$field must be a non-empty string.');
-  }
-  return value;
-}
-
-String _expectNonBlankString(Object? value, String field) {
-  if (value is! String || value.trim().isEmpty) {
-    throw FormatException('$field must be a non-blank string.');
   }
   return value;
 }

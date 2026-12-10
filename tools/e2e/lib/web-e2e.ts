@@ -37,6 +37,12 @@ const VIEWPORTS: readonly ViewportProfile[] = [
   { name: "iphone", width: 390, height: 844, isMobile: true, hasTouch: true },
 ];
 
+/** A 2×2 PNG, picked from the iPhone's photo library in the attachment step. */
+const E2E_PHOTO = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFElEQVR4nGP4z8DAAMIM/////w8AH+4F+7C4l8kAAAAASUVORK5CYII=",
+  "base64",
+);
+
 function statusLocator(page: Page, statusLabel: string) {
   return page
     .locator("flt-semantics-host")
@@ -319,6 +325,31 @@ async function runViewportScenario(
       .waitFor({ state: "visible", timeout: 10_000 });
     assert.equal(await ownerMessageCount(page), 2);
     process.stdout.write(`  ✔ [${profile.name}] requestId idempotency verified\n`);
+
+    if (profile.name === "iphone") {
+      // 4b. Attach a photo from the Chat composer: the device downscales it to JPEG, uploads it,
+      // and the sent message shows it.
+      await page.getByRole("button", { name: "Attach" }).click();
+      const chooser = page.waitForEvent("filechooser");
+      await page.getByRole("menuitem", { name: "Choose photo" }).click();
+      const uploaded = page.waitForResponse(
+        (response) =>
+          response.url().includes("/auth/attachments?") && response.request().method() === "POST",
+      );
+      await (
+        await chooser
+      ).setFiles({ name: "e2e-photo.png", mimeType: "image/png", buffer: E2E_PHOTO });
+      assert.equal((await uploaded).status(), 201);
+      await page.getByRole("button", { name: "Remove e2e-photo.jpg" }).waitFor({
+        state: "visible",
+        timeout: 10_000,
+      });
+      await submitPromptInUi(page, "Here is a photo");
+      await page
+        .getByText("Owner (complete): Here is a photo (attached: e2e-photo.jpg)", { exact: true })
+        .waitFor({ state: "visible", timeout: 15_000 });
+      process.stdout.write(`  ✔ [${profile.name}] photo attached, sent and shown in the Thread\n`);
+    }
 
     // 5. The Agent asks for an Approval; the Profile approves it in the inbox; the Tool runs.
     await submitPromptInUi(page, "[save-note] Buy stamps");

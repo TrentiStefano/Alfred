@@ -15,6 +15,7 @@ import {
   type Delegation,
 } from "./delegation.ts";
 import { environmentSpec, type AgentEnvironment, type EnvironmentHost } from "./environment.ts";
+import { openAttachments } from "./attachments.ts";
 import {
   openProfiles,
   type AgentListing,
@@ -76,6 +77,10 @@ export function openProfileRuntimes(
 ): ProfileAccess {
   const definitions = openAgentDefinitions(dataDir, options);
   const store = openProfiles(join(dataDir, "profiles.sqlite"), options);
+  const attachments = openAttachments(
+    dataDir,
+    options.now === undefined ? {} : { now: options.now },
+  );
   const runtimes = new Map<string, Promise<AgentRuntime>>();
   const environments = new Map<string, AgentEnvironment>();
   const enabledConnectors = options.enabledConnectors ?? [];
@@ -194,6 +199,7 @@ export function openProfileRuntimes(
 
   return {
     store,
+    attachments,
     runtimeFor,
     agentsOf,
     agentOfThread: (profileId, threadId) => {
@@ -225,6 +231,7 @@ export function openProfileRuntimes(
         );
         await Promise.all([...environments.keys()].map((key) => closeEnvironment(key)));
       } finally {
+        attachments.close();
         store.close();
       }
     },

@@ -302,6 +302,29 @@ describe("WebSocket wire protocol contract", () => {
     );
   });
 
+  it("parses messages with Attachments, including Attachments alone and removed ones", () => {
+    expect(parseClientMessage(validFixture.client.submitWithAttachments)).toEqual(
+      createSubmitMessage({
+        threadId: "main",
+        requestId: "req-att-1",
+        text: "What does this receipt say?",
+        attachments: ["att_photo0001"],
+      }),
+    );
+    expect(parseClientMessage(validFixture.client.submitAttachmentsOnly)).toEqual(
+      validFixture.client.submitAttachmentsOnly,
+    );
+    expect(parseDaemonMessage(validFixture.daemon.snapshotWithAttachments)).toEqual(
+      validFixture.daemon.snapshotWithAttachments,
+    );
+    expect(parseDaemonMessage(validFixture.daemon.deltaTurnStartOwnerWithAttachments)).toEqual(
+      validFixture.daemon.deltaTurnStartOwnerWithAttachments,
+    );
+    expect(parseDaemonMessage(validFixture.daemon.errorAttachmentRefused)).toEqual(
+      validFixture.daemon.errorAttachmentRefused,
+    );
+  });
+
   it("parses where the Profile stopped listening, in a snapshot and as a delta", () => {
     expect(parseDaemonMessage(validFixture.daemon.snapshotWithInterruption)).toEqual(
       validFixture.daemon.snapshotWithInterruption,

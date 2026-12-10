@@ -20,6 +20,7 @@ import {
   type ShoppingListItem,
 } from "@alfred/protocol";
 import type { AgentRuntime } from "./agent-runtime.ts";
+import type { AttachmentStore } from "./attachments.ts";
 import { MAIN_AGENT_ID, OWNER_ID, type AgentOrigin } from "./agent-config.ts";
 export type { AgentOrigin };
 import { SHOPPING_BATCH_TOOL } from "./tool-catalog.ts";
@@ -1119,6 +1120,8 @@ export interface ThreadAgent {
 
 export interface ProfileAccess {
   store: ProfileStore;
+  /** Every Profile's photos and files; without it, messages can't carry Attachments. */
+  attachments?: AttachmentStore;
   /** The runtime of one Agent of the Profile: its Main Agent unless `agentId` names a Subagent. */
   runtimeFor(profileId: string, agentId?: string): Promise<AgentRuntime>;
   /** The Profile's Agents, Main Agent first. A Profile never sees another Profile's Agents. */

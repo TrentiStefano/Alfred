@@ -12,7 +12,9 @@ import {
   type RunFailure,
 } from "@earendil-works/pi-durable";
 import {
+  AttachmentRefSchema,
   InterruptionSchema,
+  type AttachmentRef,
   type HandoffSuggestion,
   type Interruption,
   type QueuedMessage,
@@ -70,6 +72,7 @@ export type ProjectedEntry =
       messageId: string;
       text: string;
       requestId?: string;
+      attachments?: AttachmentRef[];
       createdAt: string;
     }
   | {
@@ -158,6 +161,13 @@ function shownOwnerText(data: EntryRecord["data"]): string | undefined {
   return typeof data.text === "string" ? data.text : undefined;
 }
 
+/** The Attachments an Owner entry's data says were sent with it. */
+export function attachmentsOf(data: EntryRecord["data"]): AttachmentRef[] | undefined {
+  if (typeof data !== "object" || data === null || Array.isArray(data)) return undefined;
+  const parsed = AttachmentRefSchema.array().min(1).safeParse(data.attachments);
+  return parsed.success ? parsed.data : undefined;
+}
+
 /** Classify one transcript entry, or `undefined` when it is not part of the visible Thread. */
 export function projectEntry(entry: EntryRecord): ProjectedEntry | undefined {
   if (entry.kind === ALFRED_INTERRUPTION_ENTRY_KIND) {
@@ -176,12 +186,14 @@ export function projectEntry(entry: EntryRecord): ProjectedEntry | undefined {
       return undefined;
     }
     const requestId = extractRequestId(entry.data);
+    const attachments = attachmentsOf(entry.data);
     return {
       kind: "owner",
       entryId: entry.id,
       messageId: entryMessageId(entry),
       text: shownOwnerText(entry.data) ?? extractOwnerText(ownerMsg.content),
       ...(requestId !== undefined ? { requestId } : {}),
+      ...(attachments !== undefined ? { attachments } : {}),
       createdAt: new Date(ownerMsg.timestamp).toISOString(),
     };
   }
@@ -321,10 +333,12 @@ export function projectQueued(inbox: InboxState | undefined): QueuedMessage[] {
     if (requestId === undefined) {
       continue;
     }
+    const attachments = attachmentsOf(item.entry.data);
     queued.push({
       id: `queued-${String(item.id)}`,
       requestId,
       text: shownOwnerText(item.entry.data) ?? extractOwnerText(item.content),
+      ...(attachments !== undefined ? { attachments } : {}),
     });
   }
   return queued;

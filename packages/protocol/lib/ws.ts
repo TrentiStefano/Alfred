@@ -8,6 +8,11 @@ import {
 } from "./approval.ts";
 import { RuleChangeSchema, type RuleChange } from "./permissions.ts";
 import { InterruptionSchema } from "./voice.ts";
+import {
+  AttachmentIdSchema,
+  AttachmentRefSchema,
+  MAX_ATTACHMENTS_PER_MESSAGE,
+} from "./attachment.ts";
 
 export const DEFAULT_MAIN_THREAD_ID = "main";
 export const DEFAULT_MAIN_AGENT_NAME = "Alfred";
@@ -33,6 +38,7 @@ export const ProtocolErrorCodeSchema = z.enum([
   "approval_password_required",
   "approval_password_rejected",
   "approval_standing_unavailable",
+  "attachment_refused",
 ]);
 export type ProtocolErrorCode = z.infer<typeof ProtocolErrorCodeSchema>;
 
@@ -53,15 +59,24 @@ export const HelloMessageSchema = z.strictObject({
 });
 export type HelloMessage = z.infer<typeof HelloMessageSchema>;
 
-export const SubmitMessageSchema = z.strictObject({
-  type: z.literal("submit"),
-  threadId: z.string().min(1),
-  requestId: z.string().min(1),
-  text: z
-    .string()
-    .min(1)
-    .refine((value) => value.trim().length > 0, "text must not be blank"),
-});
+export const SubmitMessageSchema = z
+  .strictObject({
+    type: z.literal("submit"),
+    threadId: z.string().min(1),
+    requestId: z.string().min(1),
+    /** May be empty when the message carries Attachments. */
+    text: z.string(),
+    /** Attachments uploaded to the Profile's store, sent with this message. */
+    attachments: z
+      .array(AttachmentIdSchema)
+      .min(1)
+      .max(MAX_ATTACHMENTS_PER_MESSAGE)
+      .exactOptional(),
+  })
+  .refine((message) => message.text.trim().length > 0 || (message.attachments?.length ?? 0) > 0, {
+    error: "text must not be blank without attachments",
+    path: ["text"],
+  });
 export type SubmitMessage = z.infer<typeof SubmitMessageSchema>;
 
 /**
@@ -105,6 +120,8 @@ export const ThreadMessageSchema = z.strictObject({
   requestId: z.string().min(1).exactOptional(),
   /** Set on an Agent item that is a Handoff suggestion rather than a reply. */
   handoff: HandoffSuggestionSchema.exactOptional(),
+  /** Photos and files sent with the message. */
+  attachments: z.array(AttachmentRefSchema).exactOptional(),
   createdAt: z.iso.datetime(),
 });
 export type ThreadMessage = z.infer<typeof ThreadMessageSchema>;
@@ -118,6 +135,7 @@ export const QueuedMessageSchema = z.strictObject({
   id: z.string().min(1),
   requestId: z.string().min(1),
   text: z.string(),
+  attachments: z.array(AttachmentRefSchema).exactOptional(),
 });
 export type QueuedMessage = z.infer<typeof QueuedMessageSchema>;
 
@@ -192,6 +210,7 @@ export const DeltaTurnStartEventSchema = z.strictObject({
   role: ThreadMessageRoleSchema,
   text: z.string().exactOptional(),
   requestId: z.string().min(1).exactOptional(),
+  attachments: z.array(AttachmentRefSchema).exactOptional(),
   createdAt: z.iso.datetime(),
 });
 export type DeltaTurnStartEvent = z.infer<typeof DeltaTurnStartEventSchema>;
@@ -317,12 +336,16 @@ export function createSubmitMessage(input: {
   threadId: string;
   requestId: string;
   text: string;
+  attachments?: readonly string[];
 }): SubmitMessage {
   return SubmitMessageSchema.parse({
     type: "submit",
     threadId: input.threadId,
     requestId: input.requestId,
     text: input.text,
+    ...(input.attachments !== undefined && input.attachments.length > 0
+      ? { attachments: [...input.attachments] }
+      : {}),
   });
 }
 

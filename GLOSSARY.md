@@ -61,6 +61,10 @@ A side panel on the phone showing a grid of cards for each **Module** with a **P
 The floating card at the bottom of a **Thread** where a person writes, dictates, or attaches what they send to the **Agent**.
 _Avoid_: input box, message box, text field
 
+**Attachment**:
+A photo or file that a person or an **Agent** adds to a **Thread**. It is kept in its **Profile**'s store after the **Thread** is gone, and only that **Profile** and its **Agents** can see it.
+_Avoid_: upload, media, document
+
 **Dictation**:
 Speech transcribed as an editable draft for a **Thread**.
 

@@ -9,6 +9,7 @@ import { createVoiceInterrupt } from "./voice-interrupt.ts";
 import { profileHttp } from "./profile-http.ts";
 import type { ProfileAccess } from "./profiles.ts";
 import { agentsHttp, isAgentsPath } from "./agents-http.ts";
+import { attachmentsHttp, isAttachmentsPath } from "./attachments-http.ts";
 import { startApprovalExpiry } from "./approval-answers.ts";
 import { webAppHandler } from "./web-app.ts";
 import { pushHttp, type PushEndpointPolicy } from "./push-http.ts";
@@ -92,6 +93,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   const admission = createWorkAdmission();
   const auth = options.profiles === undefined ? undefined : profileHttp(options.profiles.store);
   const agents = options.profiles === undefined ? undefined : agentsHttp(options.profiles);
+  const attachments =
+    options.profiles?.attachments === undefined
+      ? undefined
+      : attachmentsHttp(options.profiles.store, options.profiles.attachments);
   const permissions =
     options.profiles === undefined ? undefined : permissionsHttp(options.profiles);
   const hostReleaseChecker =
@@ -174,6 +179,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       void permissions(req, path, (status, payload) => {
         sendJson(res, status, payload);
       }).catch(() => {
+        sendFailure(res);
+      });
+      return;
+    }
+    if (attachments !== undefined && isAttachmentsPath(path)) {
+      void attachments(req, res).catch(() => {
         sendFailure(res);
       });
       return;

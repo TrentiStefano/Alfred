@@ -9,11 +9,14 @@ import {
   type ThreadSnapshot,
 } from "@alfred/protocol";
 import type { DelegatedAnswer, DelegationOutcome } from "./delegation.ts";
+import type { MessageAttachments } from "./attachments.ts";
 
 export interface SubmitInput {
   threadId: string;
   requestId: string;
   text: string;
+  /** Attachments sent with the message, already read from the Profile's store. */
+  attachments?: MessageAttachments;
 }
 
 export interface SubmitResult {

@@ -264,7 +264,7 @@ export interface AgentDefinitionsOptions {
  * A Profile's directory in the data directory. The Owner's is the data directory itself, where its
  * files were before other Profiles existed.
  */
-function profileDir(dataDir: string, profileId: string): string {
+export function profileDir(dataDir: string, profileId: string): string {
   return profileId === OWNER_ID ? dataDir : join(dataDir, "profiles", profileId);
 }
 

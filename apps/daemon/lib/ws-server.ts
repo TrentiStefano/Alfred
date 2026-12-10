@@ -18,6 +18,7 @@ import {
 } from "@alfred/protocol";
 import { AgentRuntimeError, type AgentRuntime, type ThreadDeltaEvent } from "./agent-runtime.ts";
 import { answerApproval as answerProfileApproval } from "./approval-answers.ts";
+import { AttachmentRefusalError, type MessageAttachments } from "./attachments.ts";
 import { OWNER_ID } from "./agent-config.ts";
 import { ApprovalRefusal } from "./approvals.ts";
 import type { AgentListing, ProfileAccess } from "./profiles.ts";
@@ -327,10 +328,18 @@ export function attachWebSocketServer(
 
     conn.submittingCount += 1;
     try {
+      let attachments: MessageAttachments | undefined;
+      if (message.attachments !== undefined) {
+        if (profiles?.attachments === undefined || conn.profileId === undefined) {
+          throw new AttachmentRefusalError("not_found", "Attachments aren't available here.");
+        }
+        attachments = profiles.attachments.forMessage(conn.profileId, message.attachments);
+      }
       const result = await conn.runtime.submit({
         threadId: message.threadId,
         requestId: message.requestId,
         text: message.text,
+        ...(attachments !== undefined ? { attachments } : {}),
       });
       if (!authorized(conn)) return;
       sendMessage(
@@ -344,6 +353,18 @@ export function attachWebSocketServer(
       );
     } catch (error) {
       if (!authorized(conn)) return;
+      if (error instanceof AttachmentRefusalError) {
+        sendMessage(
+          conn.socket,
+          createErrorMessage({
+            code: "attachment_refused",
+            message: error.message,
+            threadId: message.threadId,
+            requestId: message.requestId,
+          }),
+        );
+        return;
+      }
       if (error instanceof AgentRuntimeError) {
         sendMessage(
           conn.socket,

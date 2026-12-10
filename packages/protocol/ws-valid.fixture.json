@@ -58,6 +58,20 @@
     "stop": {
       "type": "stop",
       "threadId": "main"
+    },
+    "submitWithAttachments": {
+      "type": "submit",
+      "threadId": "main",
+      "requestId": "req-att-1",
+      "text": "What does this receipt say?",
+      "attachments": ["att_photo0001"]
+    },
+    "submitAttachmentsOnly": {
+      "type": "submit",
+      "threadId": "main",
+      "requestId": "req-att-2",
+      "text": "",
+      "attachments": ["att_photo0001", "att_photo0002"]
     }
   },
   "daemon": {
@@ -734,6 +748,73 @@
       "event": {
         "kind": "activity"
       }
+    },
+    "snapshotWithAttachments": {
+      "type": "snapshot",
+      "protocolVersion": 1,
+      "seq": 4,
+      "thread": {
+        "id": "main",
+        "agentName": "Alfred",
+        "status": "idle",
+        "messages": [
+          {
+            "id": "entry-1",
+            "role": "owner",
+            "text": "",
+            "status": "complete",
+            "requestId": "req-att-2",
+            "attachments": [
+              {
+                "id": "att_photo0001",
+                "name": "receipt.jpg",
+                "kind": "photo",
+                "mediaType": "image/jpeg",
+                "size": 183204
+              },
+              {
+                "id": "att_photo0002",
+                "name": "old.jpg",
+                "kind": "photo",
+                "mediaType": "image/jpeg",
+                "size": 9000,
+                "removed": true
+              }
+            ],
+            "createdAt": "2026-12-10T09:00:00.000Z"
+          }
+        ]
+      }
+    },
+    "deltaTurnStartOwnerWithAttachments": {
+      "type": "delta",
+      "protocolVersion": 1,
+      "threadId": "main",
+      "seq": 5,
+      "event": {
+        "kind": "turn_start",
+        "messageId": "entry-2",
+        "role": "owner",
+        "text": "Look",
+        "requestId": "req-att-1",
+        "attachments": [
+          {
+            "id": "att_photo0001",
+            "name": "receipt.jpg",
+            "kind": "photo",
+            "mediaType": "image/jpeg",
+            "size": 183204
+          }
+        ],
+        "createdAt": "2026-12-10T09:01:00.000Z"
+      }
+    },
+    "errorAttachmentRefused": {
+      "type": "error",
+      "code": "attachment_refused",
+      "message": "This Agent's model can't see images",
+      "threadId": "main",
+      "requestId": "req-att-1"
     }
   }
 }
