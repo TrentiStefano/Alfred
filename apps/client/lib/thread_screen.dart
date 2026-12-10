@@ -905,6 +905,7 @@ class _ThreadScreenState extends State<ThreadScreen>
           endDrawer: wide ? null : _ModulesPanel(modules: _availableModules()),
           endDrawerEnableOpenDragGesture: !wide && isPhoneLayout(context),
           appBar: AppBar(
+            automaticallyImplyActions: false,
             backgroundColor: Colors.transparent,
             centerTitle: !wide,
             shape: const Border(),
@@ -970,8 +971,8 @@ class _ThreadScreenState extends State<ThreadScreen>
                 : <Widget>[
                     if (_client.pendingApprovals.isNotEmpty)
                       _approvalsButton()
-                    // A lost connection outranks the Shopping List: the
-                    // header is the phone's only way to reconnect.
+                    // A lost connection outranks Voice mode: the header is
+                    // the phone's only way to reconnect.
                     else if (canReconnect)
                       IconButton(
                         style: IconButton.styleFrom(
@@ -981,14 +982,20 @@ class _ThreadScreenState extends State<ThreadScreen>
                         tooltip: 'Reconnect',
                         onPressed: _client.connect,
                       )
-                    else if (widget.sessionToken != null)
+                    else if (_voice case final VoiceInput voice
+                        when voice.enabled &&
+                            voice.conversationEnabled &&
+                            !voice.active)
                       IconButton(
                         style: IconButton.styleFrom(
                           shape: const CircleBorder(),
                         ),
-                        tooltip: 'Shopping List',
-                        icon: const Icon(Icons.shopping_basket_outlined),
-                        onPressed: _openShoppingList,
+                        tooltip: 'Start voice mode',
+                        onPressed:
+                            _canStartVoice && _client.pendingApprovals.isEmpty
+                            ? () => unawaited(voice.start(handsFree: true))
+                            : null,
+                        icon: const Icon(Icons.headset_mic_outlined),
                       ),
                   ],
           ),
@@ -1422,8 +1429,13 @@ class _ThreadScreenState extends State<ThreadScreen>
     VoiceInput voice,
     bool canStartVoice, {
     bool dictateLast = false,
+    bool includeVoiceMode = true,
   }) {
-    final List<Widget> controls = _voiceControlsInOrder(voice, canStartVoice);
+    final List<Widget> controls = _voiceControlsInOrder(
+      voice,
+      canStartVoice,
+      includeVoiceMode: includeVoiceMode,
+    );
     // Dictate, Voice mode -> Voice mode, Dictate so Dictate stays in the far-right slot.
     return dictateLast && !voice.active && controls.length == 2
         ? <Widget>[controls[1], controls[0]]
@@ -1432,8 +1444,9 @@ class _ThreadScreenState extends State<ThreadScreen>
 
   List<Widget> _voiceControlsInOrder(
     VoiceInput voice,
-    bool canStartVoice,
-  ) => <Widget>[
+    bool canStartVoice, {
+    bool includeVoiceMode = true,
+  }) => <Widget>[
     if (voice.active)
       IconButton(
         tooltip: voice.handsFree ? 'Stop voice mode' : 'Cancel dictation',
@@ -1456,7 +1469,7 @@ class _ThreadScreenState extends State<ThreadScreen>
             : (canStartVoice ? () => unawaited(voice.start()) : null),
         icon: Icon(voice.active ? Icons.stop_circle_outlined : Icons.mic_none),
       ),
-    if (voice.conversationEnabled && !voice.active)
+    if (includeVoiceMode && voice.conversationEnabled && !voice.active)
       IconButton(
         tooltip: 'Start voice mode',
         onPressed: canStartVoice && _client.pendingApprovals.isEmpty
@@ -1612,6 +1625,7 @@ class _ThreadScreenState extends State<ThreadScreen>
                           voice,
                           canStartVoice,
                           dictateLast: true,
+                          includeVoiceMode: false,
                         ),
                       ),
                     ),
@@ -1662,12 +1676,16 @@ class _ThreadScreenState extends State<ThreadScreen>
     );
   }
 
+  bool get _canStartVoice =>
+      _client.canSubmit &&
+      _client.pendingRequestId == null &&
+      _client.status != ThreadConnectionStatus.streaming;
+
   Widget _buildComposer(String agentName) {
     final bool canSubmit =
         _client.canSubmit && _client.pendingRequestId == null;
     // A message sent mid-turn queues on the daemon; voice waits for the reply.
-    final bool canStartVoice =
-        canSubmit && _client.status != ThreadConnectionStatus.streaming;
+    final bool canStartVoice = _canStartVoice;
     final ColorScheme colors = Theme.of(context).colorScheme;
     final VoiceInput? voice = _voice;
     final bool showVoice = voice != null && voice.enabled;

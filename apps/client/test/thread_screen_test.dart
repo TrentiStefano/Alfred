@@ -4350,11 +4350,10 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
 
-        // Left: Navigation trigger; Center: Agent pill; Right: Shopping List.
+        // Left: Navigation trigger; Center: Agent pill; no Shopping List in header.
         final Finder navButton = find.byTooltip('Navigation');
-        final Finder shoppingButton = find.byTooltip('Shopping List');
         expect(navButton, findsOneWidget);
-        expect(shoppingButton, findsOneWidget);
+        expect(find.byTooltip('Shopping List'), findsNothing);
         expect(find.byTooltip('Profile'), findsNothing);
         expect(find.byTooltip('Daemon health'), findsNothing);
 
@@ -4397,9 +4396,7 @@ void main() {
               )
               .first,
         );
-        final Rect rightRect = tester.getRect(shoppingButton);
         expect(navRect.right, lessThanOrEqualTo(pillRect.left));
-        expect(pillRect.right, lessThanOrEqualTo(rightRect.left));
         expect((pillRect.center.dx - 195).abs(), lessThan(8));
 
         // Waiting Approval replaces Shopping List in the Right slot.
@@ -5004,8 +5001,10 @@ void main() {
         await tester.tapAt(const Offset(195, 40));
         await tester.pumpAndSettle();
 
-        // Pin the Shopping List from the header.
-        await tester.tap(find.byTooltip('Shopping List'));
+        // Open the Shopping List from the Modules panel and pin it.
+        await tester.dragFrom(const Offset(389, 400), const Offset(-250, 0));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Shopping List').last);
         await tester.pumpAndSettle();
         await tester.tap(find.byTooltip('Pin Shopping List Page'));
         await tester.pumpAndSettle();
@@ -5305,6 +5304,7 @@ void main() {
             home: ThreadScreen(
               daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
               sessionToken: 'test-token',
+              maxReconnectAttempts: 0,
               voiceAudio: _FakeVoiceAudio(),
               httpClient: MockClient(
                 (http.Request request) async => switch (request.url.path) {
@@ -5356,17 +5356,22 @@ void main() {
         );
         expect(languageFinder, findsNothing);
         expect(dictateFinder, findsOneWidget);
-        expect(voiceModeFinder, findsOneWidget);
+        expect(voiceModeFinder, findsNothing);
+        expect(
+          find.descendant(
+            of: find.byType(AppBar),
+            matching: find.byTooltip('Start voice mode'),
+          ),
+          findsOneWidget,
+        );
 
         final Rect textFieldRect = tester.getRect(find.byType(TextField));
         final Rect dictateRect = tester.getRect(dictateFinder);
-        final Rect voiceRect = tester.getRect(voiceModeFinder);
         final Rect islandRect = tester.getRect(islandFinder);
 
-        // One pill row: the field first, then Voice mode and Dictate with
-        // Dictate in the far-right slot.
-        expect(textFieldRect.right, lessThanOrEqualTo(voiceRect.left));
-        expect(voiceRect.left, lessThan(dictateRect.left));
+        // One pill row: the field first, then Dictate in the far-right slot
+        // (Voice mode lives in the phone header).
+        expect(textFieldRect.right, lessThanOrEqualTo(dictateRect.left));
         expect(dictateRect.right, lessThanOrEqualTo(islandRect.right));
         expect(dictateRect.right, greaterThan(islandRect.right - 16));
         expect(islandRect.height, lessThan(64));
@@ -5685,6 +5690,7 @@ void main() {
             home: ThreadScreen(
               daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
               sessionToken: 'test-token',
+              maxReconnectAttempts: 0,
               voiceAudio: _FakeVoiceAudio(),
               httpClient: MockClient(
                 (http.Request request) async => switch (request.url.path) {
@@ -5816,6 +5822,7 @@ void main() {
             home: ThreadScreen(
               daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
               sessionToken: 'test-token',
+              maxReconnectAttempts: 0,
               voiceAudio: _FakeVoiceAudio(),
               httpClient: MockClient(
                 (http.Request request) async => switch (request.url.path) {
@@ -6838,12 +6845,135 @@ void main() {
         approvals: const <Approval>[],
         rules: () => const <Map<String, Object?>>[],
       );
-      await tester.tap(find.byTooltip('Shopping List'));
+      await tester.dragFrom(const Offset(389, 400), const Offset(-250, 0));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Shopping List').last);
       await tester.pumpAndSettle();
       expect(find.byType(ShoppingListScreen), findsOneWidget);
       await dragFromEdge(tester, 300);
       expect(find.byType(ShoppingListScreen), findsNothing);
     });
+
+    testWidgets(
+      'phone header top-right Voice mode button starts Voice mode, respects availability and disconnected state',
+      (WidgetTester tester) async {
+        _setViewport(tester, const Size(390, 844));
+        final _FakeWebSocketChannel thread = _FakeWebSocketChannel();
+        bool conversationEnabled = true;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: ThreadScreen(
+              daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+              sessionToken: 'test-token',
+              maxReconnectAttempts: 0,
+              voiceAudio: _FakeVoiceAudio(),
+              httpClient: MockClient(
+                (http.Request request) async => switch (request.url.path) {
+                  '/voice/status' => http.Response(
+                    jsonEncode(<String, Object?>{
+                      'dictation': true,
+                      'conversation': conversationEnabled,
+                    }),
+                    200,
+                  ),
+                  '/health' => http.Response(
+                    '{"ok":true,"service":"alfred-daemon","protocolVersion":1}',
+                    200,
+                  ),
+                  _ => http.Response('{}', 404),
+                },
+              ),
+              webSocketChannelFactory: (Uri uri) => uri.path == '/voice'
+                  ? _FakeWebSocketChannel(receiveRaw: (_) {})
+                  : thread,
+            ),
+          ),
+        );
+        await tester.pump();
+        thread.sendFromServer(
+          const DaemonSnapshotMessage(
+            protocolVersion: 1,
+            seq: 0,
+            thread: ThreadSnapshot(
+              id: kDefaultMainThreadId,
+              agentName: kDefaultMainAgentName,
+              status: ThreadStatus.idle,
+              messages: <ThreadMessage>[],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Header has Voice mode in the top-right slot and no Shopping List button.
+        expect(find.byTooltip('Shopping List'), findsNothing);
+        final Finder headerVoice = find.descendant(
+          of: find.byType(AppBar),
+          matching: find.byTooltip('Start voice mode'),
+        );
+        expect(headerVoice, findsOneWidget);
+        final Rect navRect = tester.getRect(find.byTooltip('Navigation'));
+        final Rect voiceRect = tester.getRect(headerVoice);
+        expect(voiceRect.left, greaterThan(navRect.right));
+        expect(voiceRect.right, greaterThan(340));
+
+        // Chat composer has no Voice mode button.
+        final Finder composer = find.ancestor(
+          of: find.byType(TextField),
+          matching: find.byType(FloatingSurface),
+        );
+        expect(
+          find.descendant(
+            of: composer,
+            matching: find.byTooltip('Start voice mode'),
+          ),
+          findsNothing,
+        );
+
+        // Tapping the header button starts Voice mode.
+        await tester.tap(headerVoice);
+        await tester.pump();
+        expect(find.byType(VoiceModeScreen), findsOneWidget);
+        await tester.tap(find.byTooltip('End voice mode'));
+        await tester.pumpAndSettle();
+        expect(find.byType(VoiceModeScreen), findsNothing);
+
+        // Disconnected: Reconnect replaces Voice mode in the header.
+        thread.closeFromServer(1006, 'connection_lost');
+        await tester.pumpAndSettle();
+        expect(find.byTooltip('Reconnect'), findsOneWidget);
+        expect(headerVoice, findsNothing);
+
+        // When speech conversation is not configured, header has no Voice mode button.
+        conversationEnabled = false;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: ThreadScreen(
+              daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+              sessionToken: 'test-token',
+              maxReconnectAttempts: 0,
+              voiceAudio: _FakeVoiceAudio(),
+              httpClient: MockClient(
+                (http.Request request) async => switch (request.url.path) {
+                  '/voice/status' => http.Response(
+                    '{"dictation":true,"conversation":false}',
+                    200,
+                  ),
+                  '/health' => http.Response(
+                    '{"ok":true,"service":"alfred-daemon","protocolVersion":1}',
+                    200,
+                  ),
+                  _ => http.Response('{}', 404),
+                },
+              ),
+              webSocketChannelFactory: (Uri _) => _FakeWebSocketChannel(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(headerVoice, findsNothing);
+      },
+    );
 
     testWidgets('right-edge swipe does nothing on Thread or secondary pages', (
       WidgetTester tester,
