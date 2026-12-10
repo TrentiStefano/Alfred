@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it, onTestFinished } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import { WebSocket } from "ws";
 import {
   createAssistantMessageEventStream,
@@ -183,6 +183,10 @@ describe("Pi Durable AgentRuntime over WebSocket", () => {
     tempDirs.push(dir);
     return dir;
   }
+
+  beforeAll(async () => {
+    await import("@earendil-works/pi-coding-agent");
+  }, 15_000);
 
   afterEach(async () => {
     const daemonWasRunning = server !== undefined;

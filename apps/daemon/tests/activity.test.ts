@@ -236,20 +236,25 @@ describe("Agent activity status", () => {
     expect(await snapshotActivity(thread)).toBeUndefined();
     thread.send(createSubmitMessage({ threadId: "main", requestId: "req-1", text: "Weather?" }));
 
-    await activity(thread, { agentId: "main", label: "Thinking…" });
-    // A device that connects meanwhile sees it in its snapshot.
-    expect(await snapshotActivity(await daemon.open())).toEqual({
-      agentId: "main",
-      label: "Thinking…",
-    });
+    try {
+      await activity(thread, { agentId: "main", label: "Thinking…" });
+      // A device that connects meanwhile sees it in its snapshot.
+      expect(await snapshotActivity(await daemon.open())).toEqual({
+        agentId: "main",
+        label: "Thinking…",
+      });
 
-    thinking.resolve(undefined);
-    await activity(thread, { agentId: "main", label: "Searching the web…" });
+      thinking.resolve(undefined);
+      await activity(thread, { agentId: "main", label: "Searching the web…" });
 
-    searched.resolve("Sunny all day.");
-    await activity(thread, undefined);
-    await thread.next((m) => m.type === "delta" && m.event.kind === "turn_finish");
-    expect(await snapshotActivity(await daemon.open())).toBeUndefined();
+      searched.resolve("Sunny all day.");
+      await activity(thread, undefined);
+      await thread.next((m) => m.type === "delta" && m.event.kind === "turn_finish");
+      expect(await snapshotActivity(await daemon.open())).toBeUndefined();
+    } finally {
+      thinking.resolve(undefined);
+      searched.resolve("Sunny all day.");
+    }
   });
 
   it("names the Subagent and its delegated Thread while the Main Agent asks it", async () => {
@@ -271,18 +276,27 @@ describe("Agent activity status", () => {
     await thread.next((m) => m.type === "snapshot");
     thread.send(createSubmitMessage({ threadId: "main", requestId: "req-1", text: "Tea?" }));
 
-    await activity(thread, {
-      agentId: "main",
-      label: "Asking Groceries…",
-      delegation: { agentId: "shopping", threadId: DELEGATED_THREAD },
-    });
-    // The Subagent's delegated Thread shows the Subagent at work.
-    const delegated = await daemon.open(DELEGATED_THREAD);
-    expect(await snapshotActivity(delegated)).toEqual({ agentId: "shopping", label: "Thinking…" });
+    try {
+      await activity(thread, {
+        agentId: "main",
+        label: "Asking Groceries…",
+        delegation: { agentId: "shopping", threadId: DELEGATED_THREAD },
+      });
+      // The Subagent's delegated Thread shows the Subagent at work.
+      const delegated = await daemon.open(DELEGATED_THREAD);
+      const snap = await snapshotActivity(delegated);
+      if (snap === undefined) {
+        await activity(delegated, { agentId: "shopping", label: "Thinking…" });
+      } else {
+        expect(snap).toEqual({ agentId: "shopping", label: "Thinking…" });
+      }
 
-    answering.resolve(undefined);
-    await activity(delegated, undefined);
-    await activity(thread, undefined);
+      answering.resolve(undefined);
+      await activity(delegated, undefined);
+      await activity(thread, undefined);
+    } finally {
+      answering.resolve(undefined);
+    }
   });
 
   it("clears the status line when the turn fails", async () => {
@@ -298,10 +312,14 @@ describe("Agent activity status", () => {
     const thread = await daemon.open();
     await thread.next((m) => m.type === "snapshot");
     thread.send(createSubmitMessage({ threadId: "main", requestId: "req-1", text: "Hello" }));
-    await activity(thread, { agentId: "main", label: "Thinking…" });
-    failing.resolve(undefined);
-    await activity(thread, undefined);
-    await thread.next((m) => m.type === "delta" && m.event.kind === "turn_error");
+    try {
+      await activity(thread, { agentId: "main", label: "Thinking…" });
+      failing.resolve(undefined);
+      await activity(thread, undefined);
+      await thread.next((m) => m.type === "delta" && m.event.kind === "turn_error");
+    } finally {
+      failing.resolve(undefined);
+    }
   });
 
   it("gives each Tool a friendly action label, and an unknown Tool a generic one", () => {

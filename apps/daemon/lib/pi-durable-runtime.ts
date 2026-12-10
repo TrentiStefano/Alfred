@@ -7,7 +7,6 @@ import {
   type MutableModels,
   type Provider,
 } from "@earendil-works/pi-ai";
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import {
   Harness,
   LiveDoc,
@@ -152,9 +151,20 @@ export interface PiDurableAgentRuntimeOptions {
   approvals?: { store: ApprovalStore; notes?: DemoNoteStore; profileId: string };
 }
 
+interface NativeProviderRegistry {
+  registerNativeProvider(provider: Provider): void;
+}
+
+function isModelRuntime(models: Models): models is Models & NativeProviderRegistry {
+  return (
+    "registerNativeProvider" in models &&
+    typeof (models as Partial<NativeProviderRegistry>).registerNativeProvider === "function"
+  );
+}
+
 /** Offer the local model next to the hosted ones; the Agent's model spec chooses between them. */
 function addProvider(models: Models, provider: Provider): void {
-  if (models instanceof ModelRuntime) models.registerNativeProvider(provider);
+  if (isModelRuntime(models)) models.registerNativeProvider(provider);
   else if (isMutable(models)) models.setProvider(provider);
   else throw new Error("The local Agent model needs a Models collection that accepts providers.");
 }
@@ -354,7 +364,12 @@ export async function createPiDurableAgentRuntime(
   let currentModels: Models = createModels();
   let modelsInitialized = false;
   let modelsInitError: string | undefined;
-  const modelsSource = options.models ?? (() => ModelRuntime.create());
+  const modelsSource =
+    options.models ??
+    (async () => {
+      const { ModelRuntime } = await import("@earendil-works/pi-coding-agent");
+      return ModelRuntime.create();
+    });
   function useModels(models: Models): void {
     if (localProvider !== undefined) addProvider(models, localProvider);
     currentModels = models;
