@@ -4,6 +4,8 @@ import 'package:phosphor_icons/phosphor_icons.dart';
 import 'agent_appearance.dart';
 import 'alfred_theme.dart';
 import 'approval_card.dart';
+import 'attachment_opener.dart';
+import 'attachments.dart';
 import 'ws_client.dart';
 import 'ws_protocol.dart';
 
@@ -19,7 +21,13 @@ class ApprovalsScreen extends StatelessWidget {
     this.focusId,
     this.canAllowFromNowOn = _never,
     this.agentOf = _unknown,
+    this.attachmentClient,
+    this.attachmentOpener = openAttachmentFile,
   });
+
+  /// Fetches the photos of the Attachments an Approval refers to.
+  final AttachmentClient? attachmentClient;
+  final AttachmentOpener attachmentOpener;
 
   static bool _never(Approval _) => false;
   static AgentAppearance? _unknown(Approval _) => null;
@@ -97,6 +105,8 @@ class ApprovalsScreen extends StatelessWidget {
                         answering: client.isAnswering(approval.id),
                         canAllowFromNowOn: canAllowFromNowOn(approval),
                         agent: agentOf(approval),
+                        attachmentClient: attachmentClient,
+                        attachmentOpener: attachmentOpener,
                         onAnswer:
                             (
                               ApprovalDecision decision, {

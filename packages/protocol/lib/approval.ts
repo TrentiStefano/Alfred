@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AttachmentRefSchema } from "./attachment.ts";
 import { AgentIdSchema } from "./profile.ts";
 
 /** Only `write` and `destructive` Tool calls wait for an Approval. */
@@ -40,6 +41,11 @@ export const ApprovalSchema = z.strictObject({
   toolLabel: z.string().min(1),
   risk: ApprovalRiskSchema,
   arguments: z.record(z.string(), z.json()),
+  /**
+   * The Attachments the call's arguments refer to, by id or Environment path. Their content hashes
+   * are part of the digest, so a changed file can't be approved under an old digest.
+   */
+  attachments: z.array(AttachmentRefSchema).exactOptional(),
   digest: ApprovalDigestSchema,
   status: ApprovalStatusSchema,
   note: ApprovalNoteSchema.exactOptional(),

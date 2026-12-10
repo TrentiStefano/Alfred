@@ -189,6 +189,9 @@ describe("WebSocket wire protocol contract", () => {
     expect(parseDaemonMessage(validFixture.daemon.deltaApprovalRejected)).toEqual(
       validFixture.daemon.deltaApprovalRejected,
     );
+    expect(parseDaemonMessage(validFixture.daemon.deltaApprovalWithAttachments)).toEqual(
+      validFixture.daemon.deltaApprovalWithAttachments,
+    );
     expect(parseDaemonMessage(validFixture.daemon.deltaApprovalRouted)).toEqual(
       validFixture.daemon.deltaApprovalRouted,
     );
