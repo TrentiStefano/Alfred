@@ -1,6 +1,7 @@
 import { defineExtension, type ToolRegistration } from "@earendil-works/pi-durable";
 import { obj, opt, str, type Schema } from "@earendil-works/pi-schema";
 import type { RiskLevel } from "@alfred/plugin-sdk";
+import { environmentPathOf } from "./attachment-mount.ts";
 import {
   MODEL_CANNOT_SEE_IMAGES,
   type AttachmentFilter,
@@ -22,9 +23,10 @@ interface ListArgs {
   threadId?: string;
 }
 
-function describe(attachment: StoredAttachment): string {
+function describe(attachment: StoredAttachment, inEnvironment: boolean): string {
   const thread = attachment.threadId === undefined ? "" : `, Thread ${attachment.threadId}`;
-  return `${attachment.id}: ${attachment.name} (${attachment.mediaType}, ${String(attachment.size)} bytes, ${attachment.createdAt}${thread})`;
+  const path = inEnvironment ? `, in your Environment at ${environmentPathOf(attachment)}` : "";
+  return `${attachment.id}: ${attachment.name} (${attachment.mediaType}, ${String(attachment.size)} bytes, ${attachment.createdAt}${thread}${path})`;
 }
 
 const text = (value: string) => [{ type: "text" as const, text: value }];
@@ -39,6 +41,8 @@ export function createAttachmentTools(
   profileId: string,
   reader: AttachmentReader,
   seesImages: () => boolean,
+  /** Whether the Agent has an Environment, where its Attachments are files too. */
+  inEnvironment = false,
 ) {
   const list = {
     name: ATTACHMENTS_LIST_TOOL_NAME,
@@ -63,7 +67,11 @@ export function createAttachmentTools(
       };
       const found = attachments.listFor(profileId, reader, filter);
       return Promise.resolve({
-        output: text(found.length === 0 ? "No attachments match." : found.map(describe).join("\n")),
+        output: text(
+          found.length === 0
+            ? "No attachments match."
+            : found.map((attachment) => describe(attachment, inEnvironment)).join("\n"),
+        ),
       });
     },
   } satisfies ToolRegistration<Schema<ListArgs>> & { risk: RiskLevel };

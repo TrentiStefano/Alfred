@@ -98,7 +98,8 @@ function cleanName(name: string, fallback: string): string {
     .replace(/\p{Cc}/gu, "")
     .trim()
     .slice(0, 255);
-  return trimmed.length > 0 ? trimmed : fallback;
+  // Not "." or "..": an Environment shows the Attachment as <id>/<name>.
+  return trimmed.length > 0 && !/^\.+$/.test(trimmed) ? trimmed : fallback;
 }
 
 function newId(): string {
@@ -248,6 +249,11 @@ export function openAttachments(dataDir: string, options: AttachmentStoreOptions
     }
   }
 
+  const listeners = new Set<(profileId: string) => void>();
+  function notify(profileId: string): void {
+    for (const listener of listeners) listener(profileId);
+  }
+
   return {
     /** Store a new Attachment, or refuse it with words the person can act on. */
     async add(profileId: string, input: NewAttachment): Promise<StoredAttachment> {
@@ -311,6 +317,7 @@ export function openAttachments(dataDir: string, options: AttachmentStoreOptions
         row.text,
         row.truncated,
       );
+      notify(profileId);
       return toAttachment(row);
     },
 
@@ -361,6 +368,7 @@ export function openAttachments(dataDir: string, options: AttachmentStoreOptions
       for (const id of ids) {
         if (get(profileId, id) !== undefined) insert.run(profileId, agentId, id);
       }
+      notify(profileId);
     },
 
     /** The Attachments `reader` may read, newest first, narrowed by `filter`. */
@@ -414,7 +422,22 @@ export function openAttachments(dataDir: string, options: AttachmentStoreOptions
           )
           .run(profileId, id).changes === 1;
       if (changed) rmSync(bytesPath(profileId, id), { force: true });
+      if (changed) notify(profileId);
       return changed;
+    },
+
+    /** Where an Attachment's bytes live on the host, or `undefined` once it is removed. */
+    pathOf(profileId: string, id: string): string | undefined {
+      const attachment = get(profileId, id);
+      return attachment === undefined || attachment.removed === true
+        ? undefined
+        : bytesPath(profileId, id);
+    },
+
+    /** Call `listener` with the Profile whose Attachments or grants just changed. */
+    onChange(listener: (profileId: string) => void): () => void {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
     },
 
     close(): void {

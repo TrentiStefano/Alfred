@@ -4,11 +4,21 @@ import { Connection, openProcess, RemoteExecutionEnv } from "@earendil-works/pi-
 import { McpClient, PipeTransport } from "@earendil-works/pi-mcp";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type { AgentConnector } from "./agent-config.ts";
+import { ENVIRONMENT_ATTACHMENTS_DIR } from "./attachment-mount.ts";
 import { sanitizeErrorMessage } from "./sanitize-error.ts";
 
 const execFileAsync = promisify(execFile);
 const PI_ENV_COMMAND = "/usr/local/bin/pi-env";
 const CONTAINER_LABEL = "io.alfred.environment";
+
+/** Whether a container's mounts, as `podman inspect` lists them, hold `dir` read-only at /attachments. */
+function hasAttachmentsMount(mounts: string, dir: string | undefined): boolean {
+  const attachments = mounts
+    .split(";")
+    .find((mount) => mount.startsWith(`${ENVIRONMENT_ATTACHMENTS_DIR}=`));
+  if (dir === undefined) return attachments === undefined;
+  return attachments === `${ENVIRONMENT_ATTACHMENTS_DIR}=${dir}:false`;
+}
 
 /** Which Environment to open: one per Agent of a Profile, never shared (ADR 0001). */
 export interface EnvironmentSpec {
@@ -18,6 +28,8 @@ export interface EnvironmentSpec {
   agentId: string;
   /** The Connectors that run in it. */
   connectors: readonly AgentConnector[];
+  /** A host folder holding the Attachments the Agent may read, mounted read-only at /attachments. */
+  attachmentsDir?: string;
 }
 
 /** One call to a Tool of a Connector running in the Environment. */
@@ -160,13 +172,13 @@ export function createPodmanEnvironmentHost(config: PodmanEnvironmentConfig): En
             "--type",
             "container",
             "--format",
-            `{{.State.Running}}|{{.Image}}|{{.HostConfig.NetworkMode}}|{{index .Config.Labels "${CONTAINER_LABEL}"}}`,
+            `{{.State.Running}}|{{.Image}}|{{.HostConfig.NetworkMode}}|{{index .Config.Labels "${CONTAINER_LABEL}"}}|{{range .Mounts}}{{.Destination}}={{.Source}}:{{.RW}};{{end}}`,
             spec.name,
           ],
           { timeout: 15_000 },
         ).catch(() => undefined);
         if (inspected !== undefined) {
-          const [running, actualImageId, networkMode, ownerLabel] = inspected.stdout
+          const [running, actualImageId, networkMode, ownerLabel, mounts = ""] = inspected.stdout
             .trim()
             .split("|");
           if (ownerLabel !== spec.id) {
@@ -180,11 +192,16 @@ export function createPodmanEnvironmentHost(config: PodmanEnvironmentConfig): En
           if (networkMode !== "none") {
             throw new Error(`The existing container ${spec.name} must use network mode none.`);
           }
-          if (running !== "true") {
-            await execFileAsync(podman, [...prefix, "start", spec.name], { timeout: 30_000 });
+          if (hasAttachmentsMount(mounts, spec.attachmentsDir)) {
+            if (running !== "true") {
+              await execFileAsync(podman, [...prefix, "start", spec.name], { timeout: 30_000 });
+            }
+            containerStarted = true;
+            return;
           }
-          containerStarted = true;
-          return;
+          // Made before Attachments, or for another folder: it holds nothing worth keeping
+          // (read-only root, /tmp in memory), so it is made again with the right mount.
+          await execFileAsync(podman, [...prefix, "rm", "-f", spec.name], { timeout: 30_000 });
         }
         try {
           await execFileAsync(
@@ -203,6 +220,9 @@ export function createPodmanEnvironmentHost(config: PodmanEnvironmentConfig): En
               "--security-opt=no-new-privileges",
               "--tmpfs",
               "/tmp:rw,nosuid,nodev",
+              ...(spec.attachmentsDir === undefined
+                ? []
+                : ["--volume", `${spec.attachmentsDir}:${ENVIRONMENT_ATTACHMENTS_DIR}:ro,z`]),
               "-d",
               image,
             ],

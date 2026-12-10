@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -26,7 +26,9 @@ import {
   createPiDurableAgentRuntime,
   openProfileRuntimes,
   startDaemonServer,
+  type AgentEnvironment,
   type DaemonServer,
+  type EnvironmentHost,
 } from "../index.ts";
 
 const PASSWORD = "example-attachment-tools-owner-password";
@@ -124,24 +126,59 @@ afterEach(async () => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-const agentFile = (name: string, model: string, body: string) =>
-  `---\nname: ${name}\ndescription: ${name}.\nmodel: ${model}\n---\n\n${body}\n`;
+const agentFile = (name: string, model: string, body: string, connectors = false) =>
+  `---\nname: ${name}\ndescription: ${name}.\nmodel: ${model}\n${connectors ? "connectors: [SearXNG]\n" : ""}---\n\n${body}\n`;
+
+/** A fake Environment host that only remembers each Agent's Attachments folder. */
+function fakeEnvironments() {
+  const folders = new Map<string, string>();
+  const host: EnvironmentHost = {
+    open(spec): AgentEnvironment {
+      if (spec.attachmentsDir !== undefined) folders.set(spec.agentId, spec.attachmentsDir);
+      return {
+        id: spec.id,
+        name: `fake-${spec.agentId}`,
+        connectors: spec.connectors,
+        callTool: () => Promise.resolve({ isError: false, text: "" }),
+        close: () => Promise.resolve(),
+      };
+    },
+  };
+  /** The files an Agent's Environment sees under /attachments, as `<id>/<name>`. */
+  const filesOf = (agentId: string): string[] => {
+    const folder = folders.get(agentId);
+    if (folder === undefined) throw new Error(`${agentId} has no Environment`);
+    return readdirSync(folder).flatMap((id) =>
+      readdirSync(join(folder, id)).map((name) => `${id}/${name}`),
+    );
+  };
+  const bytesOf = (agentId: string, path: string) =>
+    readFileSync(join(folders.get(agentId) ?? "", path));
+  return { host, filesOf, bytesOf };
+}
 
 async function startDaemon(script: {
   main?: FauxResponseStep[];
   diary?: FauxResponseStep[];
   mainSeesImages?: boolean;
+  /** Give both Agents a Connector, and so an Environment, from this fake host. */
+  environments?: EnvironmentHost;
 }) {
   const dir = mkdtempSync(join(tmpdir(), "alfred-attachment-tools-"));
   dirs.push(dir);
   mkdirSync(join(dir, "agents"), { recursive: true });
   writeFileSync(
     join(dir, "agents", "diary.md"),
-    agentFile("Diary", "faux-diary/diary", "You keep a diary."),
+    agentFile("Diary", "faux-diary/diary", "You keep a diary.", script.environments !== undefined),
   );
   writeFileSync(
     join(dir, "main.md"),
-    agentFile("Alfred", "faux-main/main", "You are the Main Agent."),
+    agentFile(
+      "Alfred",
+      "faux-main/main",
+      "You are the Main Agent.",
+      script.environments !== undefined,
+    ),
   );
   const main = fauxProvider({
     api: "faux-main",
@@ -162,7 +199,7 @@ async function startDaemon(script: {
   models.setProvider(diary.provider);
   const profiles = openProfileRuntimes(
     dir,
-    (sqlitePath, profileId, store, agent, _environment, attachments) =>
+    (sqlitePath, profileId, store, agent, environment, attachments) =>
       createPiDurableAgentRuntime({
         sqlitePath,
         models,
@@ -170,8 +207,14 @@ async function startDaemon(script: {
         retry: { enabled: false },
         approvals: { store: store.approvals, profileId },
         attachments: { store: attachments, profileId },
+        ...(environment === undefined ? {} : { environment }),
       }),
-    { mainAgentPath: () => join(dir, "main.md") },
+    {
+      mainAgentPath: () => join(dir, "main.md"),
+      ...(script.environments === undefined
+        ? {}
+        : { enabledConnectors: ["SearXNG"], environments: script.environments }),
+    },
   );
   await profiles.store.bootstrap("owner", PASSWORD);
   server = await startDaemonServer({ host: "127.0.0.1", port: 0, profiles });
@@ -199,6 +242,19 @@ async function startDaemon(script: {
       );
       expect(response.status).toBe(201);
       return AttachmentSchema.parse(await response.json());
+    },
+    async remove(id: string) {
+      const response = await fetch(`${origin}/auth/attachments/${id}`, {
+        method: "DELETE",
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(response.status).toBe(204);
+    },
+    /** Open `threadId` without sending anything, which starts its Agent. */
+    async open(threadId: string) {
+      const client = await connect(port, token, threadId);
+      clients.push(client);
+      await client.next(isSnapshot);
     },
     /** Send a message in `threadId` and wait for its Agent to answer `reply`. */
     async send(
@@ -323,4 +379,38 @@ it("shows a Subagent only the Attachments sent in its own Threads", async () => 
   expect(textOf(seen.own as ToolResultMessage)).toBe(
     `[Attachment ${diaryNote.id}: today.md]\ndear diary`,
   );
+});
+
+it("puts the Attachments an Agent may read in its Environment, read-only, and takes removed ones out", async () => {
+  const environments = fakeEnvironments();
+  let listed = "";
+  const daemon = await startDaemon({
+    environments: environments.host,
+    main: [
+      fauxAssistantMessage("Nice."),
+      call("attachments_list", {}, "l1"),
+      (context) => {
+        listed = textOf(lastToolResult(context));
+        return fauxAssistantMessage("Listed.");
+      },
+    ],
+    diary: [fauxAssistantMessage("Kept.")],
+  });
+  const photo = await daemon.upload(PHOTO, "beach.jpg");
+  await daemon.send("A photo", "req-1", "Nice.", "main", [photo.id]);
+  await daemon.open(daemon.diaryThread);
+
+  expect(environments.filesOf("main")).toEqual([`${photo.id}/beach.jpg`]);
+  expect(environments.bytesOf("main", `${photo.id}/beach.jpg`)).toEqual(PHOTO);
+  expect(environments.filesOf("diary")).toEqual([]);
+
+  await daemon.send("Keep it", "req-2", "Kept.", daemon.diaryThread, [photo.id]);
+  expect(environments.filesOf("diary")).toEqual([`${photo.id}/beach.jpg`]);
+
+  await daemon.send("What do I have?", "req-3", "Listed.");
+  expect(listed).toContain(`in your Environment at /attachments/${photo.id}/beach.jpg`);
+
+  await daemon.remove(photo.id);
+  expect(environments.filesOf("main")).toEqual([]);
+  expect(environments.filesOf("diary")).toEqual([]);
 });

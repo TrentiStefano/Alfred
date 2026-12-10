@@ -435,6 +435,7 @@ export async function createPiDurableAgentRuntime(
         options.attachments.profileId,
         { agentId, isMain: agentId === MAIN_AGENT_ID },
         () => modelSeesImages(),
+        environment !== undefined,
       ),
     );
   }

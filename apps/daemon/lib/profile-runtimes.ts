@@ -5,6 +5,7 @@ import {
   MAIN_AGENT_ID,
   agentSqlitePath,
   openAgentDefinitions,
+  profileDir,
   type AgentDefinitionsOptions,
   type ProfileAgent,
 } from "./agent-config.ts";
@@ -15,7 +16,8 @@ import {
   type Delegation,
 } from "./delegation.ts";
 import { environmentSpec, type AgentEnvironment, type EnvironmentHost } from "./environment.ts";
-import { openAttachments, type AttachmentStore } from "./attachments.ts";
+import { syncAttachmentMount } from "./attachment-mount.ts";
+import { openAttachments, type AttachmentReader, type AttachmentStore } from "./attachments.ts";
 import {
   openProfiles,
   type AgentListing,
@@ -85,6 +87,15 @@ export function openProfileRuntimes(
   );
   const runtimes = new Map<string, Promise<AgentRuntime>>();
   const environments = new Map<string, AgentEnvironment>();
+  /** Each open Environment's Attachments folder, kept to what its Agent may read. */
+  const mounts = new Map<string, { profileId: string; dir: string; reader: AttachmentReader }>();
+  const stopSyncing = attachments.onChange((changed) => {
+    for (const mount of mounts.values()) {
+      if (mount.profileId === changed) {
+        syncAttachmentMount(mount.dir, attachments, mount.profileId, mount.reader);
+      }
+    }
+  });
   const enabledConnectors = options.enabledConnectors ?? [];
 
   /** A new Environment for an Agent with installed Connectors; two Agents never share one. */
@@ -93,13 +104,23 @@ export function openProfileRuntimes(
       enabledConnectors.includes(name),
     );
     if (connectors.length === 0 || options.environments === undefined) return undefined;
-    return options.environments.open(environmentSpec(profileId, agent.id, connectors));
+    const mount = {
+      dir: join(profileDir(dataDir, profileId), "environments", agent.id, "attachments"),
+      reader: { agentId: agent.id, isMain: agent.kind === "main" },
+    };
+    syncAttachmentMount(mount.dir, attachments, profileId, mount.reader);
+    mounts.set(`${profileId}/${agent.id}`, { profileId, ...mount });
+    return options.environments.open({
+      ...environmentSpec(profileId, agent.id, connectors),
+      attachmentsDir: mount.dir,
+    });
   }
 
   /** Close the Environment of the Agent at `key`, if it has one. */
   async function closeEnvironment(key: string): Promise<void> {
     const environment = environments.get(key);
     environments.delete(key);
+    mounts.delete(key);
     await environment?.close();
   }
 
@@ -234,6 +255,7 @@ export function openProfileRuntimes(
         );
         await Promise.all([...environments.keys()].map((key) => closeEnvironment(key)));
       } finally {
+        stopSyncing();
         attachments.close();
         store.close();
       }

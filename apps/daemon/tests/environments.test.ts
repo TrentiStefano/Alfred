@@ -510,6 +510,12 @@ describe("Each Agent's Connectors run in its own Environment", () => {
         `${namePrefix}-owner-main|none`,
         `${namePrefix}-owner-research|none`,
       ]);
+      // The Agent's Attachments are mounted, and nothing inside can write to them.
+      const container = `${namePrefix}-owner-main`;
+      await execFileAsync(podman, [...podmanArgs, "exec", container, "test", "-d", "/attachments"]);
+      await expect(
+        execFileAsync(podman, [...podmanArgs, "exec", container, "touch", "/attachments/x"]),
+      ).rejects.toThrow();
     },
     60_000,
   );
