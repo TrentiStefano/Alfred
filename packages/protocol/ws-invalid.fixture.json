@@ -128,6 +128,48 @@
         "threadId": "main",
         "requestId": "req-1"
       }
+    },
+    {
+      "name": "submit_blank_text_without_attachments",
+      "payload": {
+        "type": "submit",
+        "threadId": "main",
+        "requestId": "req-1",
+        "text": "",
+        "attachments": []
+      }
+    },
+    {
+      "name": "submit_too_many_attachments",
+      "payload": {
+        "type": "submit",
+        "threadId": "main",
+        "requestId": "req-1",
+        "text": "Hi",
+        "attachments": [
+          "att_photo0000",
+          "att_photo0001",
+          "att_photo0002",
+          "att_photo0003",
+          "att_photo0004",
+          "att_photo0005",
+          "att_photo0006",
+          "att_photo0007",
+          "att_photo0008",
+          "att_photo0009",
+          "att_photo0010"
+        ]
+      }
+    },
+    {
+      "name": "submit_malformed_attachment_id",
+      "payload": {
+        "type": "submit",
+        "threadId": "main",
+        "requestId": "req-1",
+        "text": "Hi",
+        "attachments": ["photo.jpg"]
+      }
     }
   ],
   "daemon": [
@@ -482,7 +524,11 @@
         "seq": 15,
         "event": {
           "kind": "interrupted",
-          "interruption": { "requestId": "req-020", "afterSentence": 0, "offset": -1 }
+          "interruption": {
+            "requestId": "req-020",
+            "afterSentence": 0,
+            "offset": -1
+          }
         }
       }
     },

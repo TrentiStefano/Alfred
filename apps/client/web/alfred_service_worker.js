@@ -23,6 +23,7 @@ const SHELL_FILES = new Set([
   "main.dart.wasm",
   "manifest.json",
   "alfred_push.js",
+  "alfred_attach.js",
   "favicon.png",
 ]);
 

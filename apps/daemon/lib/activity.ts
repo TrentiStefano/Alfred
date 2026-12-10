@@ -1,5 +1,10 @@
 import type { LiveState } from "@earendil-works/pi-durable";
 import type { AgentActivity } from "@alfred/protocol";
+import {
+  ATTACHMENT_CREATE_TOOL_NAME,
+  ATTACHMENT_READ_TOOL_NAME,
+  ATTACHMENTS_LIST_TOOL_NAME,
+} from "./attachment-tools.ts";
 import { DELEGATE_TOOL_NAME, delegateCallDetails } from "./delegation.ts";
 import { HANDOFF_TOOL_NAME } from "./handoff-tool.ts";
 import { catalogTool } from "./tool-catalog.ts";
@@ -10,6 +15,9 @@ export const WAITING_FOR_APPROVAL_LABEL = "Waiting for your Approval…";
 
 const NON_CATALOG_LABELS: ReadonlyMap<string, string> = new Map([
   [HANDOFF_TOOL_NAME, "Suggesting a Handoff…"],
+  [ATTACHMENTS_LIST_TOOL_NAME, "Checking the attachments…"],
+  [ATTACHMENT_READ_TOOL_NAME, "Reading an attachment…"],
+  [ATTACHMENT_CREATE_TOOL_NAME, "Creating an attachment…"],
 ]);
 
 /** The status line's action label for a running Tool; a Tool without one gets a generic label. */

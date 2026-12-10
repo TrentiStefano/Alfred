@@ -9,6 +9,8 @@ import { createVoiceInterrupt } from "./voice-interrupt.ts";
 import { profileHttp } from "./profile-http.ts";
 import type { ProfileAccess } from "./profiles.ts";
 import { agentsHttp, isAgentsPath } from "./agents-http.ts";
+import { attachmentsHttp, isAttachmentsPath } from "./attachments-http.ts";
+import { CORS_HEADERS, sendJson } from "./http-json.ts";
 import { startApprovalExpiry } from "./approval-answers.ts";
 import { webAppHandler } from "./web-app.ts";
 import { pushHttp, type PushEndpointPolicy } from "./push-http.ts";
@@ -38,21 +40,6 @@ export interface DaemonServer {
   drainWork(): Promise<void>;
   resumeWork(): void;
   close(): Promise<void>;
-}
-
-const CORS_HEADERS = {
-  "access-control-allow-origin": "*",
-  "access-control-allow-methods": "GET, POST, OPTIONS",
-  "access-control-allow-headers": "authorization, content-type",
-} as const;
-
-function sendJson(res: ServerResponse, status: number, payload: unknown): void {
-  res.writeHead(status, {
-    ...CORS_HEADERS,
-    "cache-control": "no-store",
-    "content-type": "application/json; charset=utf-8",
-  });
-  res.end(JSON.stringify(payload));
 }
 
 /** Handles the daemon's own routes. Returns false when the request is not one of them. */
@@ -92,6 +79,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   const admission = createWorkAdmission();
   const auth = options.profiles === undefined ? undefined : profileHttp(options.profiles.store);
   const agents = options.profiles === undefined ? undefined : agentsHttp(options.profiles);
+  const attachments =
+    options.profiles?.attachments === undefined
+      ? undefined
+      : attachmentsHttp(options.profiles.store, options.profiles.attachments);
   const permissions =
     options.profiles === undefined ? undefined : permissionsHttp(options.profiles);
   const hostReleaseChecker =
@@ -174,6 +165,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       void permissions(req, path, (status, payload) => {
         sendJson(res, status, payload);
       }).catch(() => {
+        sendFailure(res);
+      });
+      return;
+    }
+    if (attachments !== undefined && isAttachmentsPath(path)) {
+      void attachments(req, res).catch(() => {
         sendFailure(res);
       });
       return;

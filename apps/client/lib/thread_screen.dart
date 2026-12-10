@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:cupertino_ui/cupertino_ui.dart'
     show CupertinoTextSelectionControls;
 import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/semantics.dart' show OrdinalSortKey;
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 import 'package:phosphor_icons/phosphor_icons.dart';
@@ -13,6 +14,11 @@ import 'alfred_theme.dart';
 import 'activity_status_line.dart';
 import 'approval_card.dart';
 import 'approvals_screen.dart';
+import 'attachment_opener.dart';
+import 'attachment_drop.dart';
+import 'attachment_picker.dart';
+import 'attachments.dart';
+import 'attachments_screen.dart';
 import 'desktop_menu_bar.dart';
 import 'desktop_shell.dart';
 import 'dictation_settings.dart';
@@ -56,6 +62,9 @@ class ThreadScreen extends StatefulWidget {
     this.voiceAudio,
     this.permissionsRequests,
     this.desktopUpdateSettings,
+    this.attachmentPicker,
+    this.attachmentOpener,
+    this.attachmentDropSource,
     this.webOverrideForTest = kIsWeb,
   });
 
@@ -86,6 +95,15 @@ class ThreadScreen extends StatefulWidget {
   /// List settings, asks to open the Permissions page.
   final Listenable? permissionsRequests;
   final Widget? desktopUpdateSettings;
+
+  /// The camera, photo library and file picker; the platform's by default.
+  final AttachmentPicker? attachmentPicker;
+
+  /// Opens a tapped file Attachment; the platform's by default.
+  final AttachmentOpener? attachmentOpener;
+
+  /// Drops and pastes on the wide layouts; the platform's by default.
+  final AttachmentDropSource? attachmentDropSource;
   final bool webOverrideForTest;
 
   @override
@@ -104,6 +122,17 @@ class _ThreadScreenState extends State<ThreadScreen>
   ProfileClient? _profiles;
   final TextEditingController _composerController = TextEditingController();
   bool _hasDraft = false;
+  late final AttachmentPicker _attachmentPicker =
+      widget.attachmentPicker ?? platformAttachmentPicker();
+
+  /// The photos and files the next message carries; null when signed out.
+  ComposerAttachments? _attachments;
+
+  /// Where photos and files are dropped or pasted from, on the wide layouts.
+  late final AttachmentDropSource? _dropSource =
+      widget.attachmentDropSource ?? platformAttachmentDropSource();
+  void Function()? _stopDropListening;
+  bool _dropHover = false;
   VoiceInput? _voice;
   late final DictationSettings _dictation = DictationSettings(
     widget.dictationStorage,
@@ -116,6 +145,7 @@ class _ThreadScreenState extends State<ThreadScreen>
   final GlobalKey<ScaffoldState> _threadScaffoldKey =
       GlobalKey<ScaffoldState>();
   bool _showPermissions = false;
+  bool _showAttachments = false;
 
   /// Counts requests to show Settings on the desktop, such as to open
   /// Permissions from a link.
@@ -160,6 +190,13 @@ class _ThreadScreenState extends State<ThreadScreen>
       final http.Client client =
           widget.httpClient ?? (_ownedHttpClient = http.Client());
       _profiles = ProfileClient(widget.daemonBaseUri, client);
+      _attachments = ComposerAttachments(
+        AttachmentClient(
+          daemonBaseUri: widget.daemonBaseUri,
+          token: widget.sessionToken!,
+          httpClient: client,
+        ),
+      )..addListener(_onAttachmentsChanged);
       _voice = VoiceInput.available(
         daemon: widget.daemonBaseUri,
         token: widget.sessionToken!,
@@ -211,6 +248,7 @@ class _ThreadScreenState extends State<ThreadScreen>
     _client.addListener(_syncBadge);
     _client.addListener(_checkVoiceConnection);
     _client.addListener(_onRulesChanged);
+    _client.addListener(_onRefusedSubmission);
     _composerController.addListener(_onDraftChanged);
     _client.connect();
     if (_profiles != null) {
@@ -231,13 +269,40 @@ class _ThreadScreenState extends State<ThreadScreen>
     }
   }
 
+  /// Listens for drops and pastes only while the wide layout shows.
+  void _syncDropListening() {
+    final AttachmentDropSource? source = _dropSource;
+    final bool wanted =
+        source != null && _attachments != null && !isPhoneLayout(context);
+    if (wanted && _stopDropListening == null) {
+      _stopDropListening = source.listen(
+        onFiles: (List<PickedFile> files) {
+          if (mounted) _addAttachments(files);
+        },
+        onHover: (bool hovering) {
+          if (mounted && hovering != _dropHover) {
+            setState(() => _dropHover = hovering);
+          }
+        },
+      );
+    } else if (!wanted && _stopDropListening != null) {
+      _stopDropListening!();
+      _stopDropListening = null;
+      _dropHover = false;
+    }
+  }
+
   @override
   void dispose() {
+    _stopDropListening?.call();
     WidgetsBinding.instance.removeObserver(this);
     _client.removeListener(_syncBadge);
     _client.removeListener(_checkVoiceConnection);
     widget.permissionsRequests?.removeListener(_onPermissionsRequested);
     _client.removeListener(_onRulesChanged);
+    _client.removeListener(_onRefusedSubmission);
+    _attachments?.removeListener(_onAttachmentsChanged);
+    _attachments?.dispose();
     _composerController.removeListener(_onDraftChanged);
     _voice?.dispose();
     _dictation.removeListener(_syncVoiceLanguage);
@@ -437,16 +502,78 @@ class _ThreadScreenState extends State<ThreadScreen>
     }
   }
 
+  void _onAttachmentsChanged() {
+    if (mounted) setState(() {});
+  }
+
+  /// A message refused for its Attachments comes back into the Chat composer.
+  void _onRefusedSubmission() {
+    final RefusedSubmission? refused = _client.takeRefusedSubmission();
+    if (refused == null) return;
+    if (_composerController.text.trim().isEmpty) {
+      _composerController.text = refused.submission.text;
+    }
+    _attachments?.restore(refused.submission.attachments, refused.reason);
+  }
+
+  /// Whether the Chat composer holds text or Attachments, sent or not yet.
+  bool get _hasPending => _hasDraft || !(_attachments?.isEmpty ?? true);
+
+  /// Whether there is something to send: text, or Attachments that finished
+  /// uploading.
+  bool get _canSendDraft {
+    final ComposerAttachments? attachments = _attachments;
+    if (attachments != null && !attachments.ready) return false;
+    return _hasDraft || (attachments != null && !attachments.isEmpty);
+  }
+
+  /// Sends [text] with the pending Attachments, and empties the Chat composer's
+  /// Attachments if it went out. Returns the request id, or null.
+  String? _submitWithAttachments(String text) {
+    final ComposerAttachments? attachments = _attachments;
+    if (attachments != null && !attachments.ready) return null;
+    final String? requestId = _client.submitPrompt(
+      text,
+      attachments: attachments?.refs ?? const <AttachmentRef>[],
+    );
+    if (requestId != null) attachments?.clear();
+    return requestId;
+  }
+
   void _handleSubmit() {
     final String text = _composerController.text;
-    if (text.trim().isEmpty ||
+    if (!_canSendDraft ||
         !_client.canSubmit ||
         _client.pendingRequestId != null ||
         (_voice?.active ?? false)) {
       return;
     }
-    _client.submitPrompt(text);
-    _composerController.clear();
+    if (_submitWithAttachments(text) != null) _composerController.clear();
+  }
+
+  void _addAttachments(List<PickedFile> files) {
+    final ComposerAttachments? attachments = _attachments;
+    if (attachments == null) return;
+    attachments.threadId = _client.thread?.id;
+    attachments.add(files);
+  }
+
+  Widget? _attachButton({required bool enabled, required bool phone}) {
+    final ComposerAttachments? attachments = _attachments;
+    if (attachments == null) return null;
+    return AttachButton(
+      picker: _attachmentPicker,
+      enabled: enabled && !attachments.isFull,
+      offerCamera: phone,
+      onPicked: _addAttachments,
+    );
+  }
+
+  Widget _pendingAttachments() {
+    final ComposerAttachments? attachments = _attachments;
+    return attachments == null
+        ? const SizedBox.shrink()
+        : PendingAttachmentStrip(attachments: attachments);
   }
 
   /// Opens the Permissions page from a link elsewhere, such as the Shopping
@@ -474,6 +601,21 @@ class _ThreadScreenState extends State<ThreadScreen>
       _showPermissions = true;
       _settingsRequest += 1;
     });
+  }
+
+  /// Opens Attachments on top of the phone's Settings page.
+  void _openAttachmentsPage() {
+    final AttachmentClient? client = _attachments?.client;
+    if (client == null) return;
+    unawaited(
+      pushPhonePage<void>(
+        context,
+        (BuildContext page) => AttachmentsScreen(
+          client: client,
+          onBack: () => unawaited(Navigator.of(page).maybePop()),
+        ),
+      ),
+    );
   }
 
   Widget _permissionsPage(
@@ -512,6 +654,8 @@ class _ThreadScreenState extends State<ThreadScreen>
     onShowAll: onShowAll,
     canAllowFromNowOn: _canAllowFromNowOn,
     agentOf: _agentOf,
+    attachmentClient: _attachments?.client,
+    attachmentOpener: widget.attachmentOpener ?? openAttachmentFile,
   );
 
   /// Opens the Shopping List: a page on the phone, in place on the Desktop.
@@ -536,6 +680,7 @@ class _ThreadScreenState extends State<ThreadScreen>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _syncDropListening();
     if (_deepLinkHandled) return;
     _deepLinkHandled = true;
     final String? approvalId = widget.initialApprovalId;
@@ -574,6 +719,7 @@ class _ThreadScreenState extends State<ThreadScreen>
                   Navigator.of(context).pop();
                   _openPermissions();
                 },
+          onAttachments: _attachments == null ? null : _openAttachmentsPage,
         ),
       ),
     );
@@ -1146,6 +1292,15 @@ class _ThreadScreenState extends State<ThreadScreen>
                 onBack: () => setState(() => _showPermissions = false),
               )
             : null;
+        final AttachmentClient? attachmentsClient = _attachments?.client;
+        final Widget? attachmentsPage =
+            _showAttachments && attachmentsClient != null
+            ? AttachmentsScreen(
+                key: ValueKey<String>('attachments-$token'),
+                client: attachmentsClient,
+                onBack: () => setState(() => _showAttachments = false),
+              )
+            : null;
         if (!wide && menuPlatform == null) {
           return threadView;
         }
@@ -1177,6 +1332,7 @@ class _ThreadScreenState extends State<ThreadScreen>
           settingsRequest: _settingsRequest,
           settings:
               permissionsPage ??
+              attachmentsPage ??
               HealthCheckScreen(
                 daemonBaseUri: widget.daemonBaseUri,
                 notifications: _notifications,
@@ -1191,6 +1347,9 @@ class _ThreadScreenState extends State<ThreadScreen>
                 onPermissions: _profiles == null
                     ? null
                     : () => setState(() => _showPermissions = true),
+                onAttachments: _attachments == null
+                    ? null
+                    : () => setState(() => _showAttachments = true),
               ),
         );
       },
@@ -1273,6 +1432,8 @@ class _ThreadScreenState extends State<ThreadScreen>
           message: message,
           agent: agent,
           interruptedAt: interruptedAt[message.id],
+          attachmentClient: _attachments?.client,
+          attachmentOpener: widget.attachmentOpener ?? openAttachmentFile,
         );
       },
     );
@@ -1333,6 +1494,8 @@ class _ThreadScreenState extends State<ThreadScreen>
             answering: _client.isAnswering(approval.id),
             canAllowFromNowOn: _canAllowFromNowOn(approval),
             agent: _agentOf(approval),
+            attachmentClient: _attachments?.client,
+            attachmentOpener: widget.attachmentOpener ?? openAttachmentFile,
             onAnswer:
                 (
                   ApprovalDecision decision, {
@@ -1490,7 +1653,7 @@ class _ThreadScreenState extends State<ThreadScreen>
     // A draft already in the composer belongs to the Profile until they send it.
     if (_dictation.autoSend &&
         _client.pendingRequestId == null &&
-        _client.submitPrompt(transcript) != null) {
+        _submitWithAttachments(transcript) != null) {
       return;
     }
     _insertDictation(transcript);
@@ -1550,7 +1713,9 @@ class _ThreadScreenState extends State<ThreadScreen>
     return IconButton.filled(
       tooltip: 'Send',
       style: circleStyle,
-      onPressed: canSubmit && _hasDraft && !voiceActive ? _handleSubmit : null,
+      onPressed: canSubmit && _canSendDraft && !voiceActive
+          ? _handleSubmit
+          : null,
       icon: const Icon(Icons.arrow_upward_rounded),
     );
   }
@@ -1580,7 +1745,8 @@ class _ThreadScreenState extends State<ThreadScreen>
   }) {
     final ColorScheme colors = Theme.of(context).colorScheme;
     final bool showVoice = voice != null && voice.enabled;
-    final bool showPrimary = morphToStop || _hasDraft;
+    final bool showPrimary = morphToStop || _hasPending;
+    final Widget? attach = _attachButton(enabled: canSubmit, phone: true);
     final bool iosWebSelection =
         widget.webOverrideForTest &&
         Theme.of(context).platform == TargetPlatform.iOS;
@@ -1619,63 +1785,81 @@ class _ThreadScreenState extends State<ThreadScreen>
           ),
         ),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 6, 4),
+          padding: EdgeInsets.fromLTRB(attach == null ? 16 : 4, 4, 6, 4),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
+              Padding(
+                padding: EdgeInsets.only(left: attach == null ? 0 : 8),
+                child: _pendingAttachments(),
+              ),
               Row(
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: <Widget>[
+                  if (attach != null)
+                    Semantics(sortKey: const OrdinalSortKey(0), child: attach),
                   Expanded(
-                    child: iosWebSelection
-                        ? TextSelectionTheme(
-                            data: const TextSelectionThemeData(
-                              selectionColor: Colors.transparent,
-                            ),
-                            child: field,
-                          )
-                        : field,
+                    child: Semantics(
+                      sortKey: const OrdinalSortKey(1),
+                      child: iosWebSelection
+                          ? TextSelectionTheme(
+                              data: const TextSelectionThemeData(
+                                selectionColor: Colors.transparent,
+                              ),
+                              child: field,
+                            )
+                          : field,
+                    ),
                   ),
                   if (showVoice)
-                    _SlideOnToggle(
-                      toggled: showPrimary,
-                      distance: 44,
-                      animate: !MediaQuery.disableAnimationsOf(context),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: _voiceControls(
-                          voice,
-                          canStartVoice,
-                          dictateLast: true,
-                          includeVoiceMode: false,
+                    Semantics(
+                      sortKey: const OrdinalSortKey(2),
+                      child: _SlideOnToggle(
+                        toggled: showPrimary,
+                        distance: 44,
+                        animate: !MediaQuery.disableAnimationsOf(context),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: _voiceControls(
+                            voice,
+                            canStartVoice,
+                            dictateLast: true,
+                            includeVoiceMode: false,
+                          ),
                         ),
                       ),
                     ),
                   if (showStopPill) ...<Widget>[
-                    _stopPill(),
+                    Semantics(
+                      sortKey: const OrdinalSortKey(3),
+                      child: _stopPill(),
+                    ),
                     const SizedBox(width: 8),
                   ],
                   if (showPrimary)
-                    TweenAnimationBuilder<double>(
-                      tween: Tween<double>(begin: 0, end: 1),
-                      duration: MediaQuery.disableAnimationsOf(context)
-                          ? Duration.zero
-                          : const Duration(milliseconds: 180),
-                      builder:
-                          (
-                            BuildContext context,
-                            double opacity,
-                            Widget? child,
-                          ) => Opacity(
-                            opacity: opacity,
-                            alwaysIncludeSemantics: true,
-                            child: child,
-                          ),
-                      child: _buildPrimaryComposerAction(
-                        morphToStop: morphToStop,
-                        canSubmit: canSubmit,
-                        voiceActive: voice?.active ?? false,
-                        size: 44,
+                    Semantics(
+                      sortKey: const OrdinalSortKey(4),
+                      child: TweenAnimationBuilder<double>(
+                        tween: Tween<double>(begin: 0, end: 1),
+                        duration: MediaQuery.disableAnimationsOf(context)
+                            ? Duration.zero
+                            : const Duration(milliseconds: 180),
+                        builder:
+                            (
+                              BuildContext context,
+                              double opacity,
+                              Widget? child,
+                            ) => Opacity(
+                              opacity: opacity,
+                              alwaysIncludeSemantics: true,
+                              child: child,
+                            ),
+                        child: _buildPrimaryComposerAction(
+                          morphToStop: morphToStop,
+                          canSubmit: canSubmit,
+                          voiceActive: voice?.active ?? false,
+                          size: 44,
+                        ),
                       ),
                     ),
                 ],
@@ -1712,8 +1896,9 @@ class _ThreadScreenState extends State<ThreadScreen>
     final VoiceInput? voice = _voice;
     final bool showVoice = voice != null && voice.enabled;
     final bool canStop = _client.canStop;
-    final bool morphToStop = canStop && !_hasDraft;
-    final bool showStopPill = canStop && _hasDraft;
+    final bool morphToStop = canStop && !_hasPending;
+    final bool showStopPill = canStop && _hasPending;
+    final Widget? attach = _attachButton(enabled: canSubmit, phone: false);
     return SafeArea(
       top: false,
       child: Padding(
@@ -1746,6 +1931,8 @@ class _ThreadScreenState extends State<ThreadScreen>
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
+                      if (_dropHover) const _DropTarget(),
+                      _pendingAttachments(),
                       TextField(
                         controller: _composerController,
                         enabled: canSubmit,
@@ -1780,6 +1967,7 @@ class _ThreadScreenState extends State<ThreadScreen>
                       const SizedBox(height: 4),
                       Row(
                         children: <Widget>[
+                          ?attach,
                           if (showVoice)
                             ..._voiceControls(voice, canStartVoice),
                           const Spacer(),
@@ -2782,10 +2970,29 @@ class _MessageBubble extends StatelessWidget {
     required this.message,
     required this.agent,
     this.interruptedAt,
+    this.attachmentClient,
+    this.attachmentOpener = openAttachmentFile,
   });
 
   final ThreadMessage message;
   final AgentAppearance agent;
+
+  /// Fetches the message's photos; without it they are not shown.
+  final AttachmentClient? attachmentClient;
+  final AttachmentOpener attachmentOpener;
+
+  Widget? _attachments() {
+    final AttachmentClient? client = attachmentClient;
+    if (client == null || message.attachments.isEmpty) return null;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: MessageAttachments(
+        client: client,
+        attachments: message.attachments,
+        opener: attachmentOpener,
+      ),
+    );
+  }
 
   /// Where in an Agent message the Profile stopped listening, if they did.
   final int? interruptedAt;
@@ -2834,7 +3041,8 @@ class _MessageBubble extends StatelessWidget {
       container: true,
       label:
           '$speaker (${message.status.wireValue}): ${message.text}'
-          '${cut == null ? '' : ' (interrupted)'}',
+          '${cut == null ? '' : ' (interrupted)'}'
+          '${message.attachments.isEmpty ? '' : ' (attached: ${message.attachments.map((AttachmentRef a) => a.removed ? 'removed' : a.name).join(', ')})'}',
       excludeSemantics: true,
       child: isOwner
           ? Align(
@@ -2854,10 +3062,13 @@ class _MessageBubble extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
-                        Text(
-                          message.text,
-                          style: TextStyle(color: colors.onPrimaryContainer),
-                        ),
+                        ?_attachments(),
+                        if (message.text.isNotEmpty ||
+                            message.attachments.isEmpty)
+                          Text(
+                            message.text,
+                            style: TextStyle(color: colors.onPrimaryContainer),
+                          ),
                         ?statusLine,
                       ],
                     ),
@@ -2893,6 +3104,7 @@ class _MessageBubble extends StatelessWidget {
                     ],
                   ),
                   const SizedBox(height: 6),
+                  ?_attachments(),
                   _agentText(context, colors),
                   ?statusLine,
                 ],
@@ -2903,6 +3115,30 @@ class _MessageBubble extends StatelessWidget {
 }
 
 /// The small marker after the last sentence the Profile heard.
+/// Shown in the Chat composer while a file is dragged over the window.
+class _DropTarget extends StatelessWidget {
+  const _DropTarget();
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.symmetric(vertical: 14),
+      decoration: BoxDecoration(
+        border: Border.all(color: colors.primary),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Text(
+        'Drop to attach',
+        textAlign: TextAlign.center,
+        style: TextStyle(color: colors.primary),
+      ),
+    );
+  }
+}
+
 class _InterruptedMarker extends StatelessWidget {
   const _InterruptedMarker();
 
@@ -2966,7 +3202,15 @@ class _QueuedBubble extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  Text(message.text, style: TextStyle(color: muted)),
+                  if (message.text.isNotEmpty)
+                    Text(message.text, style: TextStyle(color: muted)),
+                  if (message.attachments.isNotEmpty)
+                    Text(
+                      message.attachments.length == 1
+                          ? '1 attachment'
+                          : '${message.attachments.length} attachments',
+                      style: TextStyle(color: muted, fontSize: 13),
+                    ),
                   const SizedBox(height: 4),
                   Row(
                     mainAxisSize: MainAxisSize.min,

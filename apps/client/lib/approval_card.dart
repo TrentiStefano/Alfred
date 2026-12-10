@@ -5,6 +5,8 @@ import 'package:phosphor_icons/phosphor_icons.dart';
 
 import 'agent_appearance.dart';
 import 'alfred_theme.dart';
+import 'attachment_opener.dart';
+import 'attachments.dart';
 import 'ws_protocol.dart';
 
 /// A Thread's waiting Tool call: what will run, with Approve and Reject.
@@ -22,9 +24,16 @@ class ApprovalCard extends StatelessWidget {
     required this.onAnswer,
     this.canAllowFromNowOn = false,
     this.agent,
+    this.attachmentClient,
+    this.attachmentOpener = openAttachmentFile,
   });
 
   final Approval approval;
+
+  /// Fetches the photos of [Approval.attachments]; without it they are not
+  /// shown.
+  final AttachmentClient? attachmentClient;
+  final AttachmentOpener attachmentOpener;
 
   /// How the requesting Agent looks to the Profile, when it is known: the card
   /// names it so and shows its avatar in its ink, so a Subagent's call is
@@ -192,6 +201,15 @@ class ApprovalCard extends StatelessWidget {
                 ),
               ),
             ),
+            if (attachmentClient case final AttachmentClient attachments
+                when approval.attachments.isNotEmpty) ...<Widget>[
+              const SizedBox(height: 12),
+              MessageAttachments(
+                client: attachments,
+                attachments: approval.attachments,
+                opener: attachmentOpener,
+              ),
+            ],
             const SizedBox(height: 12),
             Wrap(
               spacing: 8,

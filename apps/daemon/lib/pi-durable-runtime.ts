@@ -30,6 +30,7 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import {
   DEFAULT_MAIN_THREAD_ID,
   type AgentActivity,
+  type AttachmentRef,
   type DeltaEvent,
   type Interruption,
   type QueuedMessage,
@@ -61,12 +62,14 @@ import {
   interruptionNote,
   interruptionOf,
   type InterruptionRecord,
+  createdAttachmentsOfEntry,
   projectEntry,
   projectLiveGeneration,
   projectQueued,
   projectRunFailure,
 } from "./pi-projection.ts";
 import { sanitizeErrorMessage } from "./sanitize-error.ts";
+import { MODEL_CANNOT_SEE_IMAGES, type AttachmentStore } from "./attachments.ts";
 import type { AgentEnvironment } from "./environment.ts";
 import { createSearxngConnector } from "./searxng.ts";
 import { createShoppingListTools } from "./shopping-list-tools.ts";
@@ -88,6 +91,7 @@ import {
   type DelegationOutcome,
 } from "./delegation.ts";
 import { createHandoffTool } from "./handoff-tool.ts";
+import { createAttachmentTools } from "./attachment-tools.ts";
 import { agentActivity } from "./activity.ts";
 
 const ENTRY_SCAN_PAGE_SIZE = 256;
@@ -149,6 +153,8 @@ export interface PiDurableAgentRuntimeOptions {
   shoppingLists?: { store: ProfileStore; profileId: string };
   /** Park gated Tool calls for this Profile's Approval, and, with `notes`, give the Agent the fake demo Tools. */
   approvals?: { store: ApprovalStore; notes?: DemoNoteStore; profileId: string };
+  /** The Profile's Attachments, which the Agent lists and reads with its built-in Tools. */
+  attachments?: { store: AttachmentStore; profileId: string };
 }
 
 interface NativeProviderRegistry {
@@ -203,8 +209,11 @@ function mapEntriesToMessages(
   const messages: ThreadMessage[] = [];
   let lastTerminalAssistantEntryId: number | undefined;
   let lastCreatedAt: string | undefined;
+  /** Attachments the Agent created since its last reply, which its next reply shows. */
+  let created: AttachmentRef[] = [];
 
   for (const entry of entries) {
+    created.push(...(createdAttachmentsOfEntry(entry) ?? []));
     const projected = projectEntry(entry);
     if (projected === undefined || projected.kind === "interruption") {
       continue;
@@ -217,6 +226,7 @@ function mapEntriesToMessages(
         text: projected.text,
         status: "complete",
         ...(projected.requestId !== undefined ? { requestId: projected.requestId } : {}),
+        ...(projected.attachments !== undefined ? { attachments: projected.attachments } : {}),
         createdAt: projected.createdAt,
       });
     } else if (projected.kind === "handoff") {
@@ -235,8 +245,10 @@ function mapEntriesToMessages(
         role: "agent",
         text: projected.text,
         status: projected.status,
+        ...(projected.status === "complete" && created.length > 0 ? { attachments: created } : {}),
         createdAt: projected.createdAt,
       });
+      if (projected.status === "complete") created = [];
     }
   }
 
@@ -423,10 +435,40 @@ export async function createPiDurableAgentRuntime(
   if (searxng !== undefined) {
     registry.install(searxng.extension);
   }
+  if (options.attachments !== undefined) {
+    registry.install(
+      createAttachmentTools(
+        options.attachments.store,
+        options.attachments.profileId,
+        { agentId, isMain: agentId === MAIN_AGENT_ID },
+        () => modelSeesImages(),
+        environment !== undefined,
+        (conversationId) => threadOf(conversationId) ?? mainThreadId,
+      ),
+    );
+  }
   // Only a Main Agent suggests a Handoff, to any of its Profile's Subagents.
   const handoffTargets = agentId === MAIN_AGENT_ID ? (options.agent?.subagents ?? []) : [];
   if (handoffTargets.length > 0) {
-    registry.install(createHandoffTool(handoffTargets));
+    const attachmentOptions = options.attachments;
+    registry.install(
+      createHandoffTool(
+        handoffTargets,
+        attachmentOptions === undefined
+          ? undefined
+          : {
+              canRead: (id) =>
+                attachmentOptions.store.readFor(
+                  attachmentOptions.profileId,
+                  { agentId, isMain: true },
+                  id,
+                ) !== undefined,
+              grant: (subagentId, ids) => {
+                attachmentOptions.store.grant(attachmentOptions.profileId, subagentId, ids);
+              },
+            },
+      ),
+    );
   }
   if (options.approvals !== undefined) {
     const { store, notes, profileId } = options.approvals;
@@ -438,12 +480,27 @@ export async function createPiDurableAgentRuntime(
         origin,
         threadOf,
         tools: GATED_TOOLS,
+        ...(options.attachments !== undefined ? { attachments: options.attachments.store } : {}),
       }),
     );
   }
   const delegation = options.agent?.delegation;
   if (agentId === MAIN_AGENT_ID && delegation !== undefined && delegation.subagents.length > 0) {
-    registry.install(createDelegateTool(delegation, mainThreadId));
+    const attachmentOptions = options.attachments;
+    registry.install(
+      createDelegateTool(
+        delegation,
+        mainThreadId,
+        attachmentOptions === undefined
+          ? undefined
+          : (id) =>
+              attachmentOptions.store.readFor(
+                attachmentOptions.profileId,
+                { agentId, isMain: true },
+                id,
+              ) !== undefined,
+      ),
+    );
   }
   const harness = await Harness.open(
     storage,
@@ -468,6 +525,19 @@ export async function createPiDurableAgentRuntime(
     model: configuredModel ?? null,
   };
   await conversation.configure(agentChange, BACKGROUND_CONTEXT);
+
+  /** Whether the Agent's model takes images; an unknown model is left to fail its run as before. */
+  function modelSeesImages(): boolean {
+    if (configuredModel === undefined) return true;
+    const model = currentModels
+      .getModels()
+      .find(
+        (candidate) =>
+          candidate.provider === configuredModel.provider &&
+          candidate.id === configuredModel.modelId,
+      );
+    return model === undefined || model.input.includes("image");
+  }
 
   /** One Thread this runtime serves: a conversation of its Harness, projected into Thread terms. */
   /** The interruption as the protocol carries it, without the sentence only the Agent is told. */
@@ -526,10 +596,13 @@ export async function createPiDurableAgentRuntime(
     let activeGeneration: ActiveGenerationState | undefined;
     let lastEmittedFailureTaskId: string | undefined;
     let cachedActivity = activityOf(cachedLive);
+    /** Attachments the Agent created since its last reply, which its next reply shows. */
+    let createdAttachments: AttachmentRef[] = [];
 
     // Seed state from persisted transcript before starting the live watcher.
     for (const entry of cachedEntries) {
       lastProcessedEntryId = Math.max(lastProcessedEntryId, entry.id);
+      createdAttachments.push(...(createdAttachmentsOfEntry(entry) ?? []));
       const projected = projectEntry(entry);
       if (projected === undefined || projected.kind === "interruption") {
         continue;
@@ -537,6 +610,7 @@ export async function createPiDurableAgentRuntime(
       lastCreatedAt = projected.createdAt;
       if (projected.kind === "agent") {
         lastTerminalAssistantEntryId = projected.entryId;
+        if (projected.status === "complete") createdAttachments = [];
       }
     }
     const seededGeneration = projectLiveGeneration(cachedLive);
@@ -589,6 +663,7 @@ export async function createPiDurableAgentRuntime(
         }
         lastProcessedEntryId = entry.id;
 
+        createdAttachments.push(...(createdAttachmentsOfEntry(entry) ?? []));
         const projected = projectEntry(entry);
         if (projected === undefined) {
           continue;
@@ -606,6 +681,7 @@ export async function createPiDurableAgentRuntime(
             role: "owner",
             text: projected.text,
             ...(projected.requestId !== undefined ? { requestId: projected.requestId } : {}),
+            ...(projected.attachments !== undefined ? { attachments: projected.attachments } : {}),
             createdAt: projected.createdAt,
           });
           emitDelta({
@@ -653,7 +729,19 @@ export async function createPiDurableAgentRuntime(
           const remaining = projected.text.startsWith(alreadyEmitted)
             ? projected.text.slice(alreadyEmitted.length)
             : projected.text;
-          if (remaining.length > 0) {
+          if (createdAttachments.length > 0) {
+            // A turn_start carries the Attachments, and a repeated one restarts the message with
+            // its whole text, so this one is the message as it will stay.
+            emitDelta({
+              kind: "turn_start",
+              messageId,
+              role: "agent",
+              text: projected.text,
+              attachments: createdAttachments,
+              createdAt: projected.createdAt,
+            });
+            createdAttachments = [];
+          } else if (remaining.length > 0) {
             emitDelta({
               kind: "text_delta",
               messageId,
@@ -1049,9 +1137,17 @@ export async function createPiDurableAgentRuntime(
       }
 
       await ensureModelsLoaded();
+      const attachments = input.attachments;
+      if (attachments?.hasImages === true && !modelSeesImages()) {
+        throw new AgentRuntimeError("attachment_refused", MODEL_CANNOT_SEE_IMAGES, {
+          threadId: input.threadId,
+          requestId: input.requestId,
+        });
+      }
 
       const interrupted = await unheardReply();
       const note = interrupted === undefined ? undefined : interruptionNote(interrupted);
+      const said = note === undefined ? input.text : `${note}\n\n${input.text}`;
       const admission = await conversation.commit(async (tx) => {
         const existing = await tx.submissionByRequest(conversation.id, input.requestId);
         if (existing !== undefined) {
@@ -1068,19 +1164,22 @@ export async function createPiDurableAgentRuntime(
         const submissionId = await conversation.admit(tx, {
           type: "input",
           content:
-            note === undefined
-              ? input.text
-              : `${note}
-
-${input.text}`,
+            attachments === undefined
+              ? said
+              : [
+                  ...(said.trim().length > 0 ? [{ type: "text" as const, text: said }] : []),
+                  ...attachments.content,
+                ],
           requestId: input.requestId,
           entry: {
             kind: ALFRED_OWNER_ENTRY_KIND,
-            // The Thread shows what the Owner said; the note is only for the Agent.
+            // The Thread shows what the Owner said and sent; the note is only for the Agent.
             data:
-              note === undefined
-                ? { requestId: input.requestId }
-                : { requestId: input.requestId, text: input.text },
+              attachments !== undefined
+                ? { requestId: input.requestId, text: input.text, attachments: attachments.refs }
+                : note === undefined
+                  ? { requestId: input.requestId }
+                  : { requestId: input.requestId, text: input.text },
           },
         });
         return { submissionId, deduplicated: false };
@@ -1145,11 +1244,27 @@ ${input.text}`,
             requestId: request.requestId,
           });
         }
+        const carried = request.attachments;
+        if (carried?.hasImages === true && !modelSeesImages()) {
+          throw new AgentRuntimeError("attachment_refused", MODEL_CANNOT_SEE_IMAGES, {
+            threadId: request.threadId,
+            requestId: request.requestId,
+          });
+        }
         return delegated.admit(tx, {
           type: "input",
-          content: question,
+          content:
+            carried === undefined
+              ? question
+              : [{ type: "text" as const, text: question }, ...carried.content],
           requestId: request.requestId,
-          entry: { kind: ALFRED_DELEGATION_ENTRY_KIND, data: { requestId: request.requestId } },
+          entry: {
+            kind: ALFRED_DELEGATION_ENTRY_KIND,
+            data:
+              carried === undefined
+                ? { requestId: request.requestId }
+                : { requestId: request.requestId, text: question, attachments: carried.refs },
+          },
         });
       }, BACKGROUND_CONTEXT);
       const submission = await harness.submission(submissionId, BACKGROUND_CONTEXT);

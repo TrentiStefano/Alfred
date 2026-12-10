@@ -17,6 +17,7 @@ import {
   type AgentEnvironment,
   type ProfileAgent,
 } from "./index.ts";
+import type { AttachmentStore } from "./lib/attachments.ts";
 import { SEARXNG_SEARCH_TOOL } from "./lib/tool-catalog.ts";
 import { watchHostDrainControl } from "./lib/host-drain-control.ts";
 
@@ -94,6 +95,7 @@ function createAgentRuntime(
   store: ReturnType<typeof openProfiles>,
   agent: ProfileAgent,
   environment: AgentEnvironment | undefined,
+  attachments: AttachmentStore,
 ) {
   const { modules } = agent.definition;
   return createPiDurableAgentRuntime({
@@ -107,6 +109,7 @@ function createAgentRuntime(
       profileId,
     },
     ...(environment === undefined ? {} : { environment }),
+    attachments: { store: attachments, profileId },
   });
 }
 

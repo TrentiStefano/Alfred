@@ -167,3 +167,22 @@ export {
   type Interruption,
   type VoiceInterruptRequest,
 } from "./lib/voice.ts";
+export {
+  AttachmentIdSchema,
+  AttachmentKindSchema,
+  AttachmentListSchema,
+  AttachmentRefSchema,
+  AttachmentRefusalCodeSchema,
+  AttachmentRefusalSchema,
+  AttachmentSchema,
+  AttachmentSourceSchema,
+  MAX_ATTACHMENTS_PER_MESSAGE,
+  MAX_ATTACHMENT_BYTES,
+  type Attachment,
+  type AttachmentKind,
+  type AttachmentList,
+  type AttachmentRef,
+  type AttachmentRefusal,
+  type AttachmentRefusalCode,
+  type AttachmentSource,
+} from "./lib/attachment.ts";

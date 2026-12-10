@@ -9,11 +9,14 @@ import {
   type ThreadSnapshot,
 } from "@alfred/protocol";
 import type { DelegatedAnswer, DelegationOutcome } from "./delegation.ts";
+import type { MessageAttachments } from "./attachments.ts";
 
 export interface SubmitInput {
   threadId: string;
   requestId: string;
   text: string;
+  /** Attachments sent with the message, already read from the Profile's store. */
+  attachments?: MessageAttachments;
 }
 
 export interface SubmitResult {
@@ -41,6 +44,8 @@ export interface DelegatedQuestion {
   requestId: string;
   /** Absent to rejoin a question already admitted with `requestId`, such as after a restart. */
   question?: string;
+  /** Attachments that go with the question into the Subagent's first message and Thread. */
+  attachments?: MessageAttachments;
 }
 
 /** A Profile's answer to one of its pending Approvals, as it was shown (`digest`). */

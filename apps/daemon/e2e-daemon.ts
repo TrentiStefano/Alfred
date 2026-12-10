@@ -19,6 +19,7 @@ import {
   startDaemonServer,
   type AgentRuntime,
 } from "./index.ts";
+import { openAttachments } from "./lib/attachments.ts";
 
 interface ControlledStream {
   stream: AssistantMessageEventStream;
@@ -296,7 +297,7 @@ const provider = createProvider({
       provider: PROVIDER_ID,
       baseUrl: "http://127.0.0.1:0",
       reasoning: false,
-      input: ["text"],
+      input: ["text", "image"],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: 16_384,
       maxTokens: 1024,
@@ -329,6 +330,7 @@ async function serveMainAgent(sqlitePath: string) {
 
   const store =
     process.env.ALFRED_E2E_SIGN_IN === "true" ? openProfiles(`${sqlitePath}.profiles`) : undefined;
+  const attachments = openAttachments(dirname(sqlitePath));
 
   const innerRuntime = await createPiDurableAgentRuntime({
     sqlitePath,
@@ -380,6 +382,7 @@ async function serveMainAgent(sqlitePath: string) {
       : {
           profiles: {
             store,
+            attachments,
             runtimeFor: (profileId, agentId = "main") =>
               profileId === "owner" && agentId === "main"
                 ? Promise.resolve(agentRuntime)
@@ -390,6 +393,7 @@ async function serveMainAgent(sqlitePath: string) {
             agentOfThread: (_profileId, threadId) =>
               threadId === DEFAULT_MAIN_THREAD_ID ? { agent: mainAgent } : undefined,
             close: () => {
+              attachments.close();
               store.close();
               return Promise.resolve();
             },
@@ -434,9 +438,10 @@ You are the fixture's Main Agent.
   );
   const profiles = openProfileRuntimes(
     dir,
-    (agentSqlitePath, profileId, store, agent) =>
+    (agentSqlitePath, profileId, store, agent, _environment, attachments) =>
       createPiDurableAgentRuntime({
         sqlitePath: agentSqlitePath,
+        attachments: { store: attachments, profileId },
         agent,
         models,
         retry,

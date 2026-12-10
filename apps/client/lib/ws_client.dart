@@ -27,11 +27,22 @@ class PendingSubmission {
     required this.threadId,
     required this.requestId,
     required this.text,
+    this.attachments = const <AttachmentRef>[],
   });
 
   final String threadId;
   final String requestId;
   final String text;
+  final List<AttachmentRef> attachments;
+}
+
+/// A message the daemon refused because of its Attachments, handed back so
+/// the Chat composer can restore it with the reason.
+class RefusedSubmission {
+  const RefusedSubmission({required this.submission, required this.reason});
+
+  final PendingSubmission submission;
+  final String reason;
 }
 
 Duration _defaultReconnectDelay(int attempt) {
@@ -404,6 +415,7 @@ class AlfredWsClient extends ChangeNotifier {
           text: start.text ?? '',
           status: ThreadMessageStatus.streaming,
           requestId: start.requestId,
+          attachments: start.attachments,
           createdAt: start.createdAt,
         );
         if (existingIndex >= 0) {
@@ -428,6 +440,7 @@ class AlfredWsClient extends ChangeNotifier {
             text: '${existing.text}$delta',
             status: ThreadMessageStatus.streaming,
             requestId: existing.requestId,
+            attachments: existing.attachments,
             createdAt: existing.createdAt,
           );
         } else {
@@ -456,6 +469,7 @@ class AlfredWsClient extends ChangeNotifier {
             text: existing.text,
             status: ThreadMessageStatus.complete,
             requestId: existing.requestId,
+            attachments: existing.attachments,
             createdAt: existing.createdAt,
           );
         }
@@ -486,6 +500,7 @@ class AlfredWsClient extends ChangeNotifier {
             text: existing.text.isEmpty ? message : existing.text,
             status: status,
             requestId: existing.requestId,
+            attachments: existing.attachments,
             createdAt: existing.createdAt,
           );
         } else {
@@ -552,6 +567,14 @@ class AlfredWsClient extends ChangeNotifier {
         _allowAutoReconnect = false;
         _cancelReconnectTimer();
       }
+    } else if (message.code == ProtocolErrorCode.attachmentRefused &&
+        _pendingSubmission != null &&
+        _pendingSubmission!.requestId == message.requestId) {
+      // Nothing was sent: the Chat composer gets the message back to fix.
+      _refusedSubmission = RefusedSubmission(
+        submission: _pendingSubmission!,
+        reason: formatted,
+      );
     } else {
       // e.g. runtime_error / unknown_thread on a live, handshaked socket: a turn problem.
       _turnErrorMessage = formatted;
@@ -742,10 +765,26 @@ class AlfredWsClient extends ChangeNotifier {
     );
   }
 
-  /// Sends an Owner prompt on the active Thread with a unique `requestId`.
-  String? submitPrompt(String text) {
+  /// The last message refused for its Attachments, once: reading it clears it.
+  RefusedSubmission? takeRefusedSubmission() {
+    final RefusedSubmission? refused = _refusedSubmission;
+    _refusedSubmission = null;
+    return refused;
+  }
+
+  RefusedSubmission? _refusedSubmission;
+
+  /// Sends an Owner prompt on the active Thread with a unique `requestId`,
+  /// with any [attachments] already uploaded to the Profile's store. The text
+  /// may be blank when there are attachments.
+  String? submitPrompt(
+    String text, {
+    List<AttachmentRef> attachments = const <AttachmentRef>[],
+  }) {
     final WebSocketChannel? channel = _channel;
-    if (!canSubmit || channel == null || text.trim().isEmpty) {
+    if (!canSubmit ||
+        channel == null ||
+        (text.trim().isEmpty && attachments.isEmpty)) {
       return null;
     }
     final String requestId = _requestIdGenerator();
@@ -754,13 +793,18 @@ class AlfredWsClient extends ChangeNotifier {
       threadId: threadId,
       requestId: requestId,
       text: text,
+      attachments: <String>[
+        for (final AttachmentRef attachment in attachments) attachment.id,
+      ],
     );
     _errorMessage = null;
     _turnErrorMessage = null;
+    _refusedSubmission = null;
     _pendingSubmission = PendingSubmission(
       threadId: threadId,
       requestId: requestId,
       text: text,
+      attachments: attachments,
     );
     channel.sink.add(jsonEncode(submit.toJson()));
     notifyListeners();

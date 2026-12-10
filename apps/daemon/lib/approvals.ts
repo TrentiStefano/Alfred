@@ -5,10 +5,12 @@ import type {
   ApprovalDecision,
   ApprovalRisk,
   ApprovalStatus,
+  AttachmentRef,
   ProtocolErrorCode,
 } from "@alfred/protocol";
 import { MAIN_AGENT_ID, OWNER_ID, type AgentOrigin } from "./agent-config.ts";
 import { SHOPPING_BATCH_TOOL } from "./tool-catalog.ts";
+import type { PinnedAttachment } from "./approval-attachments.ts";
 import { delegatedFromOf } from "./delegation.ts";
 import {
   RISK_ORDER,
@@ -61,12 +63,23 @@ export interface ShownCall {
   toolLabel: string;
   risk: ApprovalRisk;
   arguments: Record<string, Json>;
+  /** The Attachments the arguments refer to; the Approval is pinned to their content. */
+  attachments?: PinnedAttachment[];
 }
 
-/** SHA-256 of what the Profile is shown, ignoring the order of argument keys. */
+/**
+ * SHA-256 of what the Profile is shown, ignoring the order of argument keys. It includes the
+ * content hash of each Attachment the call refers to, so a changed or removed file changes it.
+ */
 export function approvalDigest(shown: ShownCall): string {
+  const pinned = (shown.attachments ?? []).map((attachment) => ({
+    id: attachment.ref.id,
+    removed: attachment.ref.removed === true,
+    sha256: attachment.sha256,
+  }));
   const value = canonical({
     arguments: shown.arguments,
+    ...(pinned.length > 0 ? { attachments: pinned } : {}),
     risk: shown.risk,
     tool: shown.tool,
     toolLabel: shown.toolLabel,
@@ -140,6 +153,7 @@ interface Row {
   tool_label: string;
   risk: ApprovalRisk;
   arguments: string;
+  attachments: string | null;
   digest: string;
   status: ApprovalStatus;
   note: string | null;
@@ -161,6 +175,9 @@ function toApproval(row: Row): Approval {
     toolLabel: row.tool_label,
     risk: row.risk,
     arguments: JSON.parse(row.arguments) as Record<string, Json>,
+    ...(row.attachments !== null
+      ? { attachments: JSON.parse(row.attachments) as AttachmentRef[] }
+      : {}),
     digest: row.digest,
     status: row.status,
     ...(row.note !== null ? { note: row.note } : {}),
@@ -281,6 +298,7 @@ export function createApprovalStore(
     db.exec("ALTER TABLE approvals ADD COLUMN source TEXT NOT NULL DEFAULT 'tool_call'");
   }
   if (!columns.has("source_ref")) db.exec("ALTER TABLE approvals ADD COLUMN source_ref TEXT");
+  if (!columns.has("attachments")) db.exec("ALTER TABLE approvals ADD COLUMN attachments TEXT");
   if (!columns.has("reminded_at")) db.exec("ALTER TABLE approvals ADD COLUMN reminded_at TEXT");
   if (!columns.has("decider_id")) {
     db.exec("ALTER TABLE approvals ADD COLUMN decider_id TEXT");
@@ -332,8 +350,9 @@ export function createApprovalStore(
       .prepare(
         `INSERT OR IGNORE INTO approvals
            (id, call_key, profile_id, decider_id, task_id, agent_id, agent_name, thread_id, tool,
-            tool_label, risk, arguments, digest, status, created_at, expires_at, source, source_ref)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
+            tool_label, risk, arguments, digest, status, created_at, expires_at, source, source_ref,
+            attachments)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)`,
       )
       .run(
         `apv-${randomUUID()}`,
@@ -353,6 +372,9 @@ export function createApprovalStore(
         new Date(created + APPROVAL_LIFETIME_MS).toISOString(),
         record.source,
         record.sourceRef,
+        record.attachments === undefined || record.attachments.length === 0
+          ? null
+          : JSON.stringify(record.attachments.map((attachment) => attachment.ref)),
       );
     const row = byCallKey(record.callKey) as Row;
     return { approval: toApproval(row), created: inserted.changes > 0 };

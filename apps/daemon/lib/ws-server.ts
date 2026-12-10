@@ -12,12 +12,19 @@ import {
   isSupportedProtocolVersion,
   parseClientMessage,
   type ApprovalDecisionMessage,
+  type AttachmentRef,
   type ClientMessage,
   type DaemonMessage,
   type RuleChange,
+  type ThreadSnapshot,
 } from "@alfred/protocol";
 import { AgentRuntimeError, type AgentRuntime, type ThreadDeltaEvent } from "./agent-runtime.ts";
 import { answerApproval as answerProfileApproval } from "./approval-answers.ts";
+import {
+  AttachmentRefusalError,
+  type AttachmentStore,
+  type MessageAttachments,
+} from "./attachments.ts";
 import { OWNER_ID } from "./agent-config.ts";
 import { ApprovalRefusal } from "./approvals.ts";
 import type { AgentListing, ProfileAccess } from "./profiles.ts";
@@ -36,6 +43,8 @@ interface ConnectionState {
   sessionToken: string;
   /** The signed-in Profile, once the handshake authenticated it. */
   profileId: string | undefined;
+  /** The Agent whose Thread this connection follows, once the handshake found it. */
+  agent: AgentListing | undefined;
   /** Whether the Thread snapshot went out, so later messages may follow it. */
   live: boolean;
 }
@@ -44,6 +53,34 @@ function sendMessage(socket: WebSocket, message: DaemonMessage): void {
   if (socket.readyState === WebSocket.OPEN) {
     socket.send(JSON.stringify(message));
   }
+}
+
+/** A Thread snapshot whose Attachments, removed since they were sent, say so. */
+function withRemovedFlags(
+  thread: ThreadSnapshot,
+  profileId: string | undefined,
+  store: AttachmentStore | undefined,
+): ThreadSnapshot {
+  if (profileId === undefined || store === undefined) return thread;
+  const flag = (refs: AttachmentRef[] | undefined): AttachmentRef[] | undefined =>
+    refs?.map((ref) =>
+      store.get(profileId, ref.id)?.removed === true ? { ...ref, removed: true } : ref,
+    );
+  return {
+    ...thread,
+    messages: thread.messages.map((message) => {
+      const attachments = flag(message.attachments);
+      return attachments === undefined ? message : { ...message, attachments };
+    }),
+    ...(thread.queued === undefined
+      ? {}
+      : {
+          queued: thread.queued.map((message) => {
+            const attachments = flag(message.attachments);
+            return attachments === undefined ? message : { ...message, attachments };
+          }),
+        }),
+  };
 }
 
 function parseJsonClientMessage(raw: string): ClientMessage {
@@ -216,6 +253,7 @@ export function attachWebSocketServer(
         const found = profiles.agentOfThread(account.id, threadId);
         agent = found?.agent;
         delegatedFrom = found?.delegatedFrom;
+        conn.agent = agent;
         if (agent === undefined) {
           sendMessage(
             conn.socket,
@@ -259,7 +297,7 @@ export function attachWebSocketServer(
       };
       snapshotSeq = subscription.seq;
       subscribed = true;
-      const thread = subscription.snapshot;
+      const thread = withRemovedFlags(subscription.snapshot, account?.id, profiles?.attachments);
       const appearance =
         account === undefined || agent === undefined
           ? undefined
@@ -327,11 +365,28 @@ export function attachWebSocketServer(
 
     conn.submittingCount += 1;
     try {
+      let attachments: MessageAttachments | undefined;
+      if (message.attachments !== undefined) {
+        if (profiles?.attachments === undefined || conn.profileId === undefined) {
+          throw new AttachmentRefusalError("not_found", "Attachments aren't available here.");
+        }
+        attachments = profiles.attachments.forMessage(conn.profileId, message.attachments);
+      }
       const result = await conn.runtime.submit({
         threadId: message.threadId,
         requestId: message.requestId,
         text: message.text,
+        ...(attachments !== undefined ? { attachments } : {}),
       });
+      // Sent in a Subagent's Thread, and accepted: from now on that Subagent may read them too.
+      if (
+        message.attachments !== undefined &&
+        profiles?.attachments !== undefined &&
+        conn.profileId !== undefined &&
+        conn.agent?.kind === "sub"
+      ) {
+        profiles.attachments.grant(conn.profileId, conn.agent.id, message.attachments);
+      }
       if (!authorized(conn)) return;
       sendMessage(
         conn.socket,
@@ -344,6 +399,18 @@ export function attachWebSocketServer(
       );
     } catch (error) {
       if (!authorized(conn)) return;
+      if (error instanceof AttachmentRefusalError) {
+        sendMessage(
+          conn.socket,
+          createErrorMessage({
+            code: "attachment_refused",
+            message: error.message,
+            threadId: message.threadId,
+            requestId: message.requestId,
+          }),
+        );
+        return;
+      }
       if (error instanceof AgentRuntimeError) {
         sendMessage(
           conn.socket,
@@ -383,6 +450,7 @@ export function attachWebSocketServer(
       runtime,
       sessionToken: "",
       profileId: undefined,
+      agent: undefined,
       live: false,
     };
     connections.add(conn);

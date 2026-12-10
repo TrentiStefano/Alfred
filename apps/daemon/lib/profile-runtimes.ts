@@ -5,6 +5,7 @@ import {
   MAIN_AGENT_ID,
   agentSqlitePath,
   openAgentDefinitions,
+  profileDir,
   type AgentDefinitionsOptions,
   type ProfileAgent,
 } from "./agent-config.ts";
@@ -15,6 +16,8 @@ import {
   type Delegation,
 } from "./delegation.ts";
 import { environmentSpec, type AgentEnvironment, type EnvironmentHost } from "./environment.ts";
+import { syncAttachmentMount } from "./attachment-mount.ts";
+import { openAttachments, type AttachmentReader, type AttachmentStore } from "./attachments.ts";
 import {
   openProfiles,
   type AgentListing,
@@ -71,13 +74,28 @@ export function openProfileRuntimes(
     agent: RuntimeAgent,
     /** The Agent's own Environment, when it has Connectors the daemon installs. */
     environment: AgentEnvironment | undefined,
+    /** Every Profile's Attachments; the Agent reaches only its own Profile's. */
+    attachments: AttachmentStore,
   ) => Promise<AgentRuntime>,
   options: ProfileRuntimesOptions = {},
 ): ProfileAccess {
   const definitions = openAgentDefinitions(dataDir, options);
   const store = openProfiles(join(dataDir, "profiles.sqlite"), options);
+  const attachments = openAttachments(
+    dataDir,
+    options.now === undefined ? {} : { now: options.now },
+  );
   const runtimes = new Map<string, Promise<AgentRuntime>>();
   const environments = new Map<string, AgentEnvironment>();
+  /** Each open Environment's Attachments folder, kept to what its Agent may read. */
+  const mounts = new Map<string, { profileId: string; dir: string; reader: AttachmentReader }>();
+  const stopSyncing = attachments.onChange((changed) => {
+    for (const mount of mounts.values()) {
+      if (mount.profileId === changed) {
+        syncAttachmentMount(mount.dir, attachments, mount.profileId, mount.reader);
+      }
+    }
+  });
   const enabledConnectors = options.enabledConnectors ?? [];
 
   /** A new Environment for an Agent with installed Connectors; two Agents never share one. */
@@ -86,13 +104,23 @@ export function openProfileRuntimes(
       enabledConnectors.includes(name),
     );
     if (connectors.length === 0 || options.environments === undefined) return undefined;
-    return options.environments.open(environmentSpec(profileId, agent.id, connectors));
+    const mount = {
+      dir: join(profileDir(dataDir, profileId), "environments", agent.id, "attachments"),
+      reader: { agentId: agent.id, isMain: agent.kind === "main" },
+    };
+    syncAttachmentMount(mount.dir, attachments, profileId, mount.reader);
+    mounts.set(`${profileId}/${agent.id}`, { profileId, ...mount });
+    return options.environments.open({
+      ...environmentSpec(profileId, agent.id, connectors),
+      attachmentsDir: mount.dir,
+    });
   }
 
   /** Close the Environment of the Agent at `key`, if it has one. */
   async function closeEnvironment(key: string): Promise<void> {
     const environment = environments.get(key);
     environments.delete(key);
+    mounts.delete(key);
     await environment?.close();
   }
 
@@ -119,10 +147,14 @@ export function openProfileRuntimes(
         if (runtime.delegate === undefined) {
           throw new Error(`${target.name} cannot take delegated questions.`);
         }
+        const ids = request.attachments ?? [];
+        // The Subagent may read what it is asked about, from now on.
+        if (ids.length > 0) attachments.grant(profileId, target.id, ids);
         const { settled } = await runtime.delegate({
           threadId: delegatedThreadId(target.id, request.fromThreadId),
           requestId: request.requestId,
           ...(request.question !== undefined ? { question: request.question } : {}),
+          ...(ids.length > 0 ? { attachments: attachments.forMessage(profileId, ids) } : {}),
         });
         // A wait cut short by a shutdown signals nothing: the call stays parked for the next start.
         void settled
@@ -162,6 +194,7 @@ export function openProfileRuntimes(
         store,
         agent.kind === "main" ? { ...agent, delegation: delegationOf(profileId, agents) } : agent,
         environment,
+        attachments,
       );
     } catch (error) {
       void closeEnvironment(key).catch(() => undefined);
@@ -194,6 +227,7 @@ export function openProfileRuntimes(
 
   return {
     store,
+    attachments,
     runtimeFor,
     agentsOf,
     agentOfThread: (profileId, threadId) => {
@@ -225,6 +259,8 @@ export function openProfileRuntimes(
         );
         await Promise.all([...environments.keys()].map((key) => closeEnvironment(key)));
       } finally {
+        stopSyncing();
+        attachments.close();
         store.close();
       }
     },

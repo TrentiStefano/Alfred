@@ -189,6 +189,9 @@ describe("WebSocket wire protocol contract", () => {
     expect(parseDaemonMessage(validFixture.daemon.deltaApprovalRejected)).toEqual(
       validFixture.daemon.deltaApprovalRejected,
     );
+    expect(parseDaemonMessage(validFixture.daemon.deltaApprovalWithAttachments)).toEqual(
+      validFixture.daemon.deltaApprovalWithAttachments,
+    );
     expect(parseDaemonMessage(validFixture.daemon.deltaApprovalRouted)).toEqual(
       validFixture.daemon.deltaApprovalRouted,
     );
@@ -299,6 +302,29 @@ describe("WebSocket wire protocol contract", () => {
           createdAt: "2026-04-16T09:30:04.000Z",
         },
       }),
+    );
+  });
+
+  it("parses messages with Attachments, including Attachments alone and removed ones", () => {
+    expect(parseClientMessage(validFixture.client.submitWithAttachments)).toEqual(
+      createSubmitMessage({
+        threadId: "main",
+        requestId: "req-att-1",
+        text: "What does this receipt say?",
+        attachments: ["att_photo0001"],
+      }),
+    );
+    expect(parseClientMessage(validFixture.client.submitAttachmentsOnly)).toEqual(
+      validFixture.client.submitAttachmentsOnly,
+    );
+    expect(parseDaemonMessage(validFixture.daemon.snapshotWithAttachments)).toEqual(
+      validFixture.daemon.snapshotWithAttachments,
+    );
+    expect(parseDaemonMessage(validFixture.daemon.deltaTurnStartOwnerWithAttachments)).toEqual(
+      validFixture.daemon.deltaTurnStartOwnerWithAttachments,
+    );
+    expect(parseDaemonMessage(validFixture.daemon.errorAttachmentRefused)).toEqual(
+      validFixture.daemon.errorAttachmentRefused,
     );
   });
 
