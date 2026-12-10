@@ -16,6 +16,7 @@ import 'approval_card.dart';
 import 'approvals_screen.dart';
 import 'attachment_picker.dart';
 import 'attachments.dart';
+import 'attachments_screen.dart';
 import 'desktop_menu_bar.dart';
 import 'desktop_shell.dart';
 import 'dictation_settings.dart';
@@ -128,6 +129,7 @@ class _ThreadScreenState extends State<ThreadScreen>
   final GlobalKey<ScaffoldState> _threadScaffoldKey =
       GlobalKey<ScaffoldState>();
   bool _showPermissions = false;
+  bool _showAttachments = false;
 
   /// Counts requests to show Settings on the desktop, such as to open
   /// Permissions from a link.
@@ -560,6 +562,21 @@ class _ThreadScreenState extends State<ThreadScreen>
     });
   }
 
+  /// Opens Attachments on top of the phone's Settings page.
+  void _openAttachmentsPage() {
+    final AttachmentClient? client = _attachments?.client;
+    if (client == null) return;
+    unawaited(
+      pushPhonePage<void>(
+        context,
+        (BuildContext page) => AttachmentsScreen(
+          client: client,
+          onBack: () => unawaited(Navigator.of(page).maybePop()),
+        ),
+      ),
+    );
+  }
+
   Widget _permissionsPage(
     ProfileClient profiles,
     String token, {
@@ -658,6 +675,7 @@ class _ThreadScreenState extends State<ThreadScreen>
                   Navigator.of(context).pop();
                   _openPermissions();
                 },
+          onAttachments: _attachments == null ? null : _openAttachmentsPage,
         ),
       ),
     );
@@ -1230,6 +1248,15 @@ class _ThreadScreenState extends State<ThreadScreen>
                 onBack: () => setState(() => _showPermissions = false),
               )
             : null;
+        final AttachmentClient? attachmentsClient = _attachments?.client;
+        final Widget? attachmentsPage =
+            _showAttachments && attachmentsClient != null
+            ? AttachmentsScreen(
+                key: ValueKey<String>('attachments-$token'),
+                client: attachmentsClient,
+                onBack: () => setState(() => _showAttachments = false),
+              )
+            : null;
         if (!wide && menuPlatform == null) {
           return threadView;
         }
@@ -1261,6 +1288,7 @@ class _ThreadScreenState extends State<ThreadScreen>
           settingsRequest: _settingsRequest,
           settings:
               permissionsPage ??
+              attachmentsPage ??
               HealthCheckScreen(
                 daemonBaseUri: widget.daemonBaseUri,
                 notifications: _notifications,
@@ -1275,6 +1303,9 @@ class _ThreadScreenState extends State<ThreadScreen>
                 onPermissions: _profiles == null
                     ? null
                     : () => setState(() => _showPermissions = true),
+                onAttachments: _attachments == null
+                    ? null
+                    : () => setState(() => _showAttachments = true),
               ),
         );
       },

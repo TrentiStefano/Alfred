@@ -81,6 +81,39 @@ class AttachmentClient {
     return ref;
   }
 
+  /// The Profile's Attachments, newest first, as Settings lists them.
+  Future<List<StoredAttachment>> list() async {
+    final http.Response response = await _http.get(
+      _uri('/auth/attachments'),
+      headers: <String, String>{'authorization': 'Bearer $token'},
+    );
+    if (response.statusCode != 200) {
+      throw const AttachmentUploadException(
+        'Alfred couldn\'t load your attachments.',
+      );
+    }
+    final Map<String, Object?> body =
+        jsonDecode(response.body) as Map<String, Object?>;
+    return <StoredAttachment>[
+      for (final Object? record in body['attachments']! as List<Object?>)
+        StoredAttachment.fromJson(record! as Map<String, Object?>),
+    ];
+  }
+
+  /// Removes an Attachment for good: its bytes are deleted on the daemon.
+  Future<void> remove(String id) async {
+    final http.Response response = await _http.delete(
+      _uri('/auth/attachments/$id'),
+      headers: <String, String>{'authorization': 'Bearer $token'},
+    );
+    if (response.statusCode != 204 && response.statusCode != 404) {
+      throw const AttachmentUploadException(
+        'Alfred couldn\'t remove this attachment.',
+      );
+    }
+    unawaited(_bytes.remove(id));
+  }
+
   static const Set<String> _refFields = <String>{
     'id',
     'name',
@@ -102,6 +135,32 @@ class AttachmentClient {
     }
     return response.bodyBytes;
   });
+}
+
+/// An Attachment as Settings lists it: what a message shows, plus when it was
+/// kept and the Thread it came from.
+class StoredAttachment {
+  const StoredAttachment({
+    required this.ref,
+    required this.createdAt,
+    this.threadId,
+  });
+
+  factory StoredAttachment.fromJson(Map<String, Object?> json) {
+    final Map<String, Object?> refFields = Map<String, Object?>.of(json)
+      ..removeWhere(
+        (String key, _) => !AttachmentClient._refFields.contains(key),
+      );
+    return StoredAttachment(
+      ref: AttachmentRef.fromJsonObject(refFields, 'attachment'),
+      createdAt: DateTime.parse(json['createdAt']! as String),
+      threadId: json['threadId'] as String?,
+    );
+  }
+
+  final AttachmentRef ref;
+  final DateTime createdAt;
+  final String? threadId;
 }
 
 /// One photo or file waiting in the Chat composer: uploading, then ready.
