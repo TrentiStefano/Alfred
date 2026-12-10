@@ -3,6 +3,7 @@ import 'package:flutter/semantics.dart';
 import 'package:flutter/widgets.dart';
 
 import 'app.dart';
+import 'browser_history.dart';
 import 'daemon_config.dart';
 import 'profile_client.dart';
 
@@ -20,6 +21,7 @@ bool forcesSemanticsAtStartup({
 }) => isWeb && platform != TargetPlatform.iOS;
 
 void main() {
+  disableBrowserHistory();
   WidgetsFlutterBinding.ensureInitialized();
   if (forcesSemanticsAtStartup(
     isWeb: kIsWeb,
