@@ -558,12 +558,13 @@ class _ThreadScreenState extends State<ThreadScreen>
     attachments.add(files);
   }
 
-  Widget? _attachButton({required bool enabled}) {
+  Widget? _attachButton({required bool enabled, required bool phone}) {
     final ComposerAttachments? attachments = _attachments;
     if (attachments == null) return null;
     return AttachButton(
       picker: _attachmentPicker,
       enabled: enabled && !attachments.isFull,
+      offerCamera: phone,
       onPicked: _addAttachments,
     );
   }
@@ -1745,7 +1746,7 @@ class _ThreadScreenState extends State<ThreadScreen>
     final ColorScheme colors = Theme.of(context).colorScheme;
     final bool showVoice = voice != null && voice.enabled;
     final bool showPrimary = morphToStop || _hasPending;
-    final Widget? attach = _attachButton(enabled: canSubmit);
+    final Widget? attach = _attachButton(enabled: canSubmit, phone: true);
     final bool iosWebSelection =
         widget.webOverrideForTest &&
         Theme.of(context).platform == TargetPlatform.iOS;
@@ -1897,7 +1898,7 @@ class _ThreadScreenState extends State<ThreadScreen>
     final bool canStop = _client.canStop;
     final bool morphToStop = canStop && !_hasPending;
     final bool showStopPill = canStop && _hasPending;
-    final Widget? attach = _attachButton(enabled: canSubmit);
+    final Widget? attach = _attachButton(enabled: canSubmit, phone: false);
     return SafeArea(
       top: false,
       child: Padding(

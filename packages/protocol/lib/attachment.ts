@@ -41,7 +41,7 @@ export type Attachment = z.infer<typeof AttachmentSchema>;
 export const AttachmentListSchema = z.strictObject({ attachments: z.array(AttachmentSchema) });
 export type AttachmentList = z.infer<typeof AttachmentListSchema>;
 
-/** Why the daemon refused an upload or a message with Attachments. */
+/** Why the daemon refused a new Attachment, or a message with Attachments. */
 export const AttachmentRefusalCodeSchema = z.enum([
   "too_large",
   "unsupported_type",

@@ -510,6 +510,35 @@ it("lets an Agent create an Attachment from a file in its Environment", async ()
   expect(reply?.attachments?.map((ref) => ref.name)).toEqual(["report.csv"]);
 });
 
+it("keeps an Environment file of any type as an Attachment, though Alfred can't read it", async () => {
+  let read: ToolResultMessage | undefined;
+  const environments = fakeEnvironments({ "/work/site.zip": Buffer.from([0x50, 0x4b, 3, 4]) });
+  const daemon = await startDaemon({
+    environments: environments.host,
+    main: [
+      call("attachment_create", { path: "/work/site.zip" }, "c1"),
+      async () => {
+        const [zip] = await daemon.list();
+        return call("attachment_read", { id: zip?.id ?? "" }, "r1");
+      },
+      (context) => {
+        read = lastToolResult(context);
+        return fauxAssistantMessage("Zipped.");
+      },
+    ],
+  });
+
+  await daemon.send("Zip the site", "req-1", "Zipped.");
+
+  const stored = await daemon.list();
+  expect(stored.map((a) => [a.name, a.kind, a.mediaType])).toEqual([
+    ["site.zip", "file", "application/octet-stream"],
+  ]);
+  expect(textOf(read as ToolResultMessage)).toBe(
+    `[Attachment ${stored[0]?.id ?? ""}: site.zip]\n[Alfred can't read this kind of file; it is kept as it is.]`,
+  );
+});
+
 it("refuses to create an Attachment from a bad name, or from a path without an Environment", async () => {
   const seen: ToolResultMessage[] = [];
   const daemon = await startDaemon({

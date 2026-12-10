@@ -10,6 +10,7 @@ import { profileHttp } from "./profile-http.ts";
 import type { ProfileAccess } from "./profiles.ts";
 import { agentsHttp, isAgentsPath } from "./agents-http.ts";
 import { attachmentsHttp, isAttachmentsPath } from "./attachments-http.ts";
+import { CORS_HEADERS, sendJson } from "./http-json.ts";
 import { startApprovalExpiry } from "./approval-answers.ts";
 import { webAppHandler } from "./web-app.ts";
 import { pushHttp, type PushEndpointPolicy } from "./push-http.ts";
@@ -39,21 +40,6 @@ export interface DaemonServer {
   drainWork(): Promise<void>;
   resumeWork(): void;
   close(): Promise<void>;
-}
-
-const CORS_HEADERS = {
-  "access-control-allow-origin": "*",
-  "access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
-  "access-control-allow-headers": "authorization, content-type",
-} as const;
-
-function sendJson(res: ServerResponse, status: number, payload: unknown): void {
-  res.writeHead(status, {
-    ...CORS_HEADERS,
-    "cache-control": "no-store",
-    "content-type": "application/json; charset=utf-8",
-  });
-  res.end(JSON.stringify(payload));
 }
 
 /** Handles the daemon's own routes. Returns false when the request is not one of them. */

@@ -183,7 +183,8 @@ Future<(_Channel, _FakePicker, _Daemon)> _pump(
 }) async {
   _viewport(tester, phone ? const Size(390, 844) : const Size(1280, 800));
   final _Channel channel = _Channel();
-  final _FakePicker picker = _FakePicker(canUseCamera: phone);
+  // A camera-capable picker, as in a web build: the layout alone decides whether "Take photo" shows.
+  final _FakePicker picker = _FakePicker(canUseCamera: true);
   final _Daemon daemon = _Daemon();
   int requests = 0;
   await tester.pumpWidget(

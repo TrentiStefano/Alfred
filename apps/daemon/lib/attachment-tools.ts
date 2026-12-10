@@ -138,6 +138,8 @@ export function createAttachmentTools(
       const failure = (message: string) => ({ output: text(message), isError: true });
       let name: string;
       let bytes: Buffer;
+      // A file from the Environment may be of any type; text must be of a readable one.
+      let anyType = false;
       if (args.path !== undefined) {
         if (api.env === undefined) {
           return failure("You have no Environment to read a file from; give a name and text.");
@@ -146,6 +148,7 @@ export function createAttachmentTools(
         if (!file.ok) return failure(`Could not read ${args.path}: ${file.error.message}`);
         name = posix.basename(args.path);
         bytes = Buffer.from(file.value);
+        anyType = true;
       } else if (args.name !== undefined && args.text !== undefined) {
         if (!TEXT_NAME.test(args.name)) {
           return failure(
@@ -165,6 +168,7 @@ export function createAttachmentTools(
           bytes,
           source: "agent",
           agentId: reader.agentId,
+          anyType,
           ...(threadId !== undefined ? { threadId } : {}),
         });
         const ref = toRef(stored);

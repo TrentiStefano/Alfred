@@ -226,7 +226,7 @@ final class ClientSubmitMessage extends ClientMessage {
   /// May be blank when the message carries [attachments].
   final String text;
 
-  /// Ids of Attachments uploaded to the Profile's store, sent with this message.
+  /// Ids of Attachments already in the Profile's store, sent with this message.
   final List<String> attachments;
 
   static ClientSubmitMessage fromJsonObject(Object? decoded) {

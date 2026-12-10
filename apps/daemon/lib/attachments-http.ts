@@ -10,6 +10,7 @@ import {
   type AttachmentStore,
   type StoredAttachment,
 } from "./attachments.ts";
+import { CORS_HEADERS, sendJson } from "./http-json.ts";
 import { bearerToken } from "./profile-http.ts";
 import type { ProfileStore } from "./profiles.ts";
 
@@ -25,15 +26,6 @@ function shown(attachment: StoredAttachment): Attachment {
   return AttachmentSchema.parse(Object.fromEntries(fields));
 }
 
-function sendJson(res: ServerResponse, status: number, payload: unknown): void {
-  res.writeHead(status, {
-    "access-control-allow-origin": "*",
-    "cache-control": "no-store",
-    "content-type": "application/json; charset=utf-8",
-  });
-  res.end(JSON.stringify(payload));
-}
-
 /** The request body, or `undefined` once it passes `maxBytes`. */
 async function readBody(req: IncomingMessage, maxBytes: number): Promise<Buffer | undefined> {
   const chunks: Buffer[] = [];
@@ -47,7 +39,7 @@ async function readBody(req: IncomingMessage, maxBytes: number): Promise<Buffer 
 }
 
 /**
- * `/auth/attachments`: the signed-in Profile uploads a photo or file (`POST`, raw bytes, `?name=`
+ * `/auth/attachments`: the signed-in Profile adds a photo or file (`POST`, raw bytes, `?name=`
  * and optional `?threadId=`), lists its Attachments, and fetches one's bytes. A Profile reaches
  * only its own Attachments: another Profile's id answers 404, the Owner's included.
  */
@@ -102,7 +94,7 @@ export function attachmentsHttp(store: ProfileStore, attachments: AttachmentStor
         sendJson(res, 404, { error: "not_found" });
         return;
       }
-      res.writeHead(204, { "access-control-allow-origin": "*", "cache-control": "no-store" });
+      res.writeHead(204, { ...CORS_HEADERS, "cache-control": "no-store" });
       res.end();
       return;
     }
@@ -113,9 +105,10 @@ export function attachmentsHttp(store: ProfileStore, attachments: AttachmentStor
       return;
     }
     res.writeHead(200, {
-      "access-control-allow-origin": "*",
-      // The bytes behind an id never change, so devices may keep them.
-      "cache-control": "private, max-age=31536000, immutable",
+      ...CORS_HEADERS,
+      // Not kept by the browser: once the Profile removes an Attachment, its bytes must be gone.
+      // The app keeps the photos it shows in memory instead.
+      "cache-control": "no-store",
       "content-type": attachment.mediaType,
       "content-length": String(data.length),
       "content-disposition": `inline; filename*=UTF-8''${encodeURIComponent(attachment.name)}`,

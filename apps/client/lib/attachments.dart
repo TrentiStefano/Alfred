@@ -303,11 +303,15 @@ class AttachButton extends StatelessWidget {
     required this.picker,
     required this.onPicked,
     this.enabled = true,
+    this.offerCamera = true,
   });
 
   final AttachmentPicker picker;
   final ValueChanged<List<PickedFile>> onPicked;
   final bool enabled;
+
+  /// Whether "Take photo" is offered: on a phone, not on the Desktop layout.
+  final bool offerCamera;
 
   Future<void> _pick(AttachmentSource source) async {
     final List<PickedFile> files = await picker.pick(source);
@@ -326,7 +330,7 @@ class AttachButton extends StatelessWidget {
       ),
       onSelected: (AttachmentSource source) => unawaited(_pick(source)),
       itemBuilder: (BuildContext context) => <PopupMenuEntry<AttachmentSource>>[
-        if (picker.canUseCamera)
+        if (offerCamera && picker.canUseCamera)
           const PopupMenuItem<AttachmentSource>(
             value: AttachmentSource.camera,
             child: ListTile(

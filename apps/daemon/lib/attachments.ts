@@ -46,6 +46,11 @@ export interface NewAttachment {
   source: AttachmentSource;
   agentId?: string;
   threadId?: string;
+  /**
+   * Keep a file Alfred can't read as it is, instead of refusing it: an Agent's file from its
+   * Environment may be of any type.
+   */
+  anyType?: boolean;
 }
 
 /** What one message's Attachments add to the model's turn, and what the Thread shows of them. */
@@ -222,9 +227,13 @@ export function openAttachments(dataDir: string, options: AttachmentStoreOptions
       row?.truncated === 1
         ? `\n[The text was cut at ${MAX_ATTACHMENT_TEXT_CHARS.toLocaleString("en-US")} characters.]`
         : "";
+    const header = `[Attachment ${attachment.id}: ${attachment.name}]`;
     return {
       type: "text",
-      text: `[Attachment ${attachment.id}: ${attachment.name}]\n${row?.text ?? ""}${note}`,
+      text:
+        row?.text === null || row?.text === undefined
+          ? `${header}\n[Alfred can't read this kind of file; it is kept as it is.]`
+          : `${header}\n${row.text}${note}`,
     };
   }
 
@@ -266,13 +275,17 @@ export function openAttachments(dataDir: string, options: AttachmentStoreOptions
       let truncated = false;
       if (photoType === undefined) {
         const file = await readFile(input.name, input.bytes);
-        if (file === "no_text") throw new AttachmentRefusalError("no_text", PDF_WITHOUT_TEXT);
-        if (file === "unsupported_type") {
+        if (typeof file !== "string") {
+          mediaType = file.mediaType;
+          text = file.text;
+          truncated = file.truncated;
+        } else if (input.anyType === true) {
+          mediaType = "application/octet-stream";
+        } else if (file === "no_text") {
+          throw new AttachmentRefusalError("no_text", PDF_WITHOUT_TEXT);
+        } else {
           throw new AttachmentRefusalError("unsupported_type", CANNOT_READ_FILE);
         }
-        mediaType = file.mediaType;
-        text = file.text;
-        truncated = file.truncated;
       }
       if (mediaType === undefined) {
         throw new AttachmentRefusalError("unsupported_type", CANNOT_READ_FILE);
@@ -418,7 +431,7 @@ export function openAttachments(dataDir: string, options: AttachmentStoreOptions
       const changed =
         db
           .prepare(
-            "UPDATE attachments SET removed = 1 WHERE profile_id = ? AND id = ? AND removed = 0",
+            "UPDATE attachments SET removed = 1, text = NULL WHERE profile_id = ? AND id = ? AND removed = 0",
           )
           .run(profileId, id).changes === 1;
       if (changed) rmSync(bytesPath(profileId, id), { force: true });

@@ -371,10 +371,6 @@ export function attachWebSocketServer(
           throw new AttachmentRefusalError("not_found", "Attachments aren't available here.");
         }
         attachments = profiles.attachments.forMessage(conn.profileId, message.attachments);
-        // Sent in a Subagent's Thread: from now on that Subagent may read them too.
-        if (conn.agent?.kind === "sub") {
-          profiles.attachments.grant(conn.profileId, conn.agent.id, message.attachments);
-        }
       }
       const result = await conn.runtime.submit({
         threadId: message.threadId,
@@ -382,6 +378,15 @@ export function attachWebSocketServer(
         text: message.text,
         ...(attachments !== undefined ? { attachments } : {}),
       });
+      // Sent in a Subagent's Thread, and accepted: from now on that Subagent may read them too.
+      if (
+        message.attachments !== undefined &&
+        profiles?.attachments !== undefined &&
+        conn.profileId !== undefined &&
+        conn.agent?.kind === "sub"
+      ) {
+        profiles.attachments.grant(conn.profileId, conn.agent.id, message.attachments);
+      }
       if (!authorized(conn)) return;
       sendMessage(
         conn.socket,

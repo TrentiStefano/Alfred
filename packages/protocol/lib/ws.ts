@@ -66,7 +66,7 @@ export const SubmitMessageSchema = z
     requestId: z.string().min(1),
     /** May be empty when the message carries Attachments. */
     text: z.string(),
-    /** Attachments uploaded to the Profile's store, sent with this message. */
+    /** Attachments already in the Profile's store, sent with this message. */
     attachments: z
       .array(AttachmentIdSchema)
       .min(1)
