@@ -1,5 +1,8 @@
 import 'dart:async';
 
+import 'package:cupertino_ui/cupertino_ui.dart'
+    show CupertinoTextSelectionControls;
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 import 'package:phosphor_icons/phosphor_icons.dart';
@@ -53,6 +56,7 @@ class ThreadScreen extends StatefulWidget {
     this.voiceAudio,
     this.permissionsRequests,
     this.desktopUpdateSettings,
+    this.webOverrideForTest = kIsWeb,
   });
 
   final Uri daemonBaseUri;
@@ -82,6 +86,7 @@ class ThreadScreen extends StatefulWidget {
   /// List settings, asks to open the Permissions page.
   final Listenable? permissionsRequests;
   final Widget? desktopUpdateSettings;
+  final bool webOverrideForTest;
 
   @override
   State<ThreadScreen> createState() => _ThreadScreenState();
@@ -1576,9 +1581,37 @@ class _ThreadScreenState extends State<ThreadScreen>
     final ColorScheme colors = Theme.of(context).colorScheme;
     final bool showVoice = voice != null && voice.enabled;
     final bool showPrimary = morphToStop || _hasDraft;
+    final bool iosWebSelection =
+        widget.webOverrideForTest &&
+        Theme.of(context).platform == TargetPlatform.iOS;
+    final Widget field = TextField(
+      controller: _composerController,
+      enabled: canSubmit,
+      minLines: 1,
+      maxLines: 6,
+      textInputAction: TextInputAction.send,
+      onSubmitted: (String _) => _handleSubmit(),
+      selectionControls: iosWebSelection
+          ? _IosWebNativeSelectionControls()
+          : null,
+      contextMenuBuilder: iosWebSelection
+          ? (BuildContext _, EditableTextState _) => const SizedBox.shrink()
+          : _defaultComposerContextMenu,
+      decoration: InputDecoration(
+        hintText: 'Message $agentName...',
+        hintMaxLines: 1,
+        filled: false,
+        border: InputBorder.none,
+        enabledBorder: InputBorder.none,
+        focusedBorder: InputBorder.none,
+        disabledBorder: InputBorder.none,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 12),
+      ),
+    );
     return FloatingSurface(
       borderRadius: BorderRadius.circular(26),
       color: colors.surfaceContainerHighest,
+      webOpacity: 1.0,
       child: Theme(
         data: Theme.of(context).copyWith(
           iconButtonTheme: IconButtonThemeData(
@@ -1594,27 +1627,14 @@ class _ThreadScreenState extends State<ThreadScreen>
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: <Widget>[
                   Expanded(
-                    child: TextField(
-                      controller: _composerController,
-                      enabled: canSubmit,
-                      minLines: 1,
-                      maxLines: 6,
-                      textInputAction: TextInputAction.send,
-                      onSubmitted: (String _) => _handleSubmit(),
-                      decoration: InputDecoration(
-                        hintText: 'Message $agentName...',
-                        hintMaxLines: 1,
-                        filled: false,
-                        border: InputBorder.none,
-                        enabledBorder: InputBorder.none,
-                        focusedBorder: InputBorder.none,
-                        disabledBorder: InputBorder.none,
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 4,
-                          vertical: 12,
-                        ),
-                      ),
-                    ),
+                    child: iosWebSelection
+                        ? TextSelectionTheme(
+                            data: const TextSelectionThemeData(
+                              selectionColor: Colors.transparent,
+                            ),
+                            child: field,
+                          )
+                        : field,
                   ),
                   if (showVoice)
                     _SlideOnToggle(
@@ -1720,6 +1740,7 @@ class _ThreadScreenState extends State<ThreadScreen>
               FloatingSurface(
                 borderRadius: BorderRadius.circular(AlfredRadii.sheet),
                 color: colors.surfaceContainerHighest,
+                webOpacity: 1.0,
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(14, 6, 8, 8),
                   child: Column(
@@ -3022,6 +3043,25 @@ class _DelegatedNote extends StatelessWidget {
     );
   }
 }
+
+/// Suppresses Flutter's duplicate Cupertino selection handles on iOS Web
+/// so the browser's native `<textarea>` selection handles and menu stand alone.
+class _IosWebNativeSelectionControls extends CupertinoTextSelectionControls {
+  @override
+  Widget buildHandle(
+    BuildContext context,
+    TextSelectionHandleType type,
+    double textLineHeight, [
+    VoidCallback? onTap,
+  ]) => const SizedBox.shrink();
+}
+
+Widget _defaultComposerContextMenu(
+  BuildContext context,
+  EditableTextState editableTextState,
+) => AdaptiveTextSelectionToolbar.editableText(
+  editableTextState: editableTextState,
+);
 
 /// The phone header's backdrop: the scaffold background at the very top,
 /// behind the status bar, fading to transparent below the header so the
