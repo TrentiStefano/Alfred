@@ -4,6 +4,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 
 import 'agent_appearance.dart';
+import 'triggers.dart';
 import 'ws_protocol.dart' show RuleChange;
 
 abstract interface class ProfileSessionStorage {
@@ -705,6 +706,63 @@ class ProfileClient {
         .toList(growable: false);
   }
 
+  Future<List<Trigger>> loadTriggers(String token) async {
+    final Map<String, Object?> result =
+        await _request('/auth/triggers', token: token) as Map<String, Object?>;
+    return (result['triggers']! as List<Object?>)
+        .map(Trigger.fromJson)
+        .toList(growable: false);
+  }
+
+  /// Adds a daily Trigger. Throws [ProfileRequestFailure] with code
+  /// `invalid_request` or `unknown_agent` when the daemon refuses it.
+  Future<Trigger> createTrigger(
+    String token, {
+    required String name,
+    required String agentId,
+    required String instructions,
+    required String time,
+  }) async => Trigger.fromJson(
+    await _request(
+      '/auth/triggers',
+      token: token,
+      success: 201,
+      body: <String, Object?>{
+        'name': name,
+        'agentId': agentId,
+        'instructions': instructions,
+        'schedule': <String, Object?>{'kind': 'daily', 'time': time},
+      },
+    ),
+  );
+
+  /// Deletes a Trigger; its Thread is kept.
+  Future<void> deleteTrigger(String token, String id) async {
+    await _request('/auth/triggers/$id', token: token, method: 'DELETE');
+  }
+
+  /// Starts a run at once.
+  Future<TriggerRun> runTrigger(String token, String id) async =>
+      TriggerRun.fromJson(
+        await _request(
+          '/auth/triggers/$id/run',
+          token: token,
+          body: <String, Object?>{},
+          success: 202,
+        ),
+      );
+
+  /// A Trigger's runs, newest first.
+  Future<List<TriggerRun>> loadTriggerRuns(String token, String id) async {
+    final Map<String, Object?> result = await _request(
+      '/auth/triggers/$id/runs',
+      token: token,
+    ) as Map<String, Object?>;
+    return (result['runs']! as List<Object?>)
+        .map(TriggerRun.fromJson)
+        .toList(growable: false);
+  }
+
   Future<AgentAppearance?> loadAgentAppearance(String token) async {
     final Object? result = await _request(
       _appearancePath('main'),
@@ -752,6 +810,7 @@ class ProfileClient {
     String? token,
     Map<String, Object?>? body,
     String? method,
+    int success = 200,
   }) async {
     final Uri uri = baseUri.resolve(path);
     final Map<String, String> headers = <String, String>{
@@ -767,7 +826,7 @@ class ProfileClient {
         .send(request)
         .then(http.Response.fromStream)
         .timeout(const Duration(seconds: 10));
-    if (response.statusCode != 200) {
+    if (response.statusCode != success) {
       throw ProfileRequestFailure(
         response.statusCode,
         _errorCode(response.body),

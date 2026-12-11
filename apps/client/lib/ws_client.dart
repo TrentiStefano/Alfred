@@ -415,6 +415,7 @@ class AlfredWsClient extends ChangeNotifier {
           text: start.text ?? '',
           status: ThreadMessageStatus.streaming,
           requestId: start.requestId,
+          triggerRun: start.triggerRun,
           attachments: start.attachments,
           createdAt: start.createdAt,
         );
@@ -440,6 +441,7 @@ class AlfredWsClient extends ChangeNotifier {
             text: '${existing.text}$delta',
             status: ThreadMessageStatus.streaming,
             requestId: existing.requestId,
+            triggerRun: existing.triggerRun,
             attachments: existing.attachments,
             createdAt: existing.createdAt,
           );
@@ -469,6 +471,7 @@ class AlfredWsClient extends ChangeNotifier {
             text: existing.text,
             status: ThreadMessageStatus.complete,
             requestId: existing.requestId,
+            triggerRun: existing.triggerRun,
             attachments: existing.attachments,
             createdAt: existing.createdAt,
           );
@@ -500,6 +503,7 @@ class AlfredWsClient extends ChangeNotifier {
             text: existing.text.isEmpty ? message : existing.text,
             status: status,
             requestId: existing.requestId,
+            triggerRun: existing.triggerRun,
             attachments: existing.attachments,
             createdAt: existing.createdAt,
           );
@@ -751,6 +755,7 @@ class AlfredWsClient extends ChangeNotifier {
       _handshaked &&
       !_fatalProtocolError &&
       _thread?.kind != ThreadKind.delegated &&
+      _thread?.kind != ThreadKind.trigger &&
       (_thread?.activity != null ||
           _status == ThreadConnectionStatus.streaming);
 

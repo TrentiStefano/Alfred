@@ -7,6 +7,7 @@ import {
   type ProtocolErrorCode,
   type ThreadMessage,
   type ThreadSnapshot,
+  type TriggerRunCard,
 } from "@alfred/protocol";
 import type { DelegatedAnswer, DelegationOutcome } from "./delegation.ts";
 import type { MessageAttachments } from "./attachments.ts";
@@ -47,6 +48,18 @@ export interface DelegatedQuestion {
   /** Attachments that go with the question into the Subagent's first message and Thread. */
   attachments?: MessageAttachments;
 }
+
+/** A run of a Trigger, for the Agent to work on in the Trigger's Thread with nobody present. */
+export interface TriggerRunInput {
+  threadId: string;
+  /** The run id: admitting it again finds the same run, such as after a restart. */
+  requestId: string;
+  /** Absent to rejoin a run already admitted with `requestId`. */
+  run?: { card: TriggerRunCard; instructions: string };
+}
+
+/** How a Trigger run ended. */
+export type TriggerRunOutcome = { ok: true } | { ok: false; reason: string };
 
 /** A Profile's answer to one of its pending Approvals, as it was shown (`digest`). */
 export type ApprovalAnswer = Omit<ApprovalDecisionMessage, "type">;
@@ -90,6 +103,11 @@ export interface AgentRuntime {
    * parked calls are cancelled with their Approvals. Resolves once the Thread is idle.
    */
   stop?(threadId: string): Promise<void>;
+  /**
+   * Admit a Trigger run into the Trigger's Thread, once per `requestId`. Resolves once admitted;
+   * `settled` resolves with how the run ended.
+   */
+  runTrigger?(input: TriggerRunInput): Promise<{ settled: Promise<TriggerRunOutcome> }>;
   /** A Main Agent: wake its parked `delegate` call (`taskId`) with the outcome. */
   settleDelegation?(taskId: number, outcome: DelegationOutcome): Promise<void>;
   close?(): Promise<void>;

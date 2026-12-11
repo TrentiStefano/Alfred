@@ -7,6 +7,9 @@ import { promisify } from "node:util";
 import { createApprovalStore, shoppingBatchCallKey, type ApprovalStore } from "./approvals.ts";
 import { createDemoNoteStore } from "./demo-note-tool.ts";
 import { createPushSubscriptionStore } from "./push-notifications.ts";
+import { createTriggerStore } from "./triggers.ts";
+import type { TriggerScheduler } from "./trigger-scheduler.ts";
+import type { ConnectorClock } from "./remote-connectors.ts";
 import {
   AgentAppearanceSchema,
   DEFAULT_MAIN_AGENT_NAME,
@@ -211,6 +214,7 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
     ),
     demoNotes: createDemoNoteStore(db),
     pushSubscriptions: createPushSubscriptionStore(db, digest),
+    triggers: createTriggerStore(db),
 
     async bootstrap(username: string, password: string): Promise<boolean> {
       ProfileCredentialsSchema.parse({ username, password });
@@ -1130,12 +1134,18 @@ export interface AgentListing {
 export interface ThreadAgent {
   agent: AgentListing;
   delegatedFrom?: string;
+  /** Set for a Trigger's Thread, which is read-only. */
+  trigger?: true;
 }
 
 export interface ProfileAccess {
   store: ProfileStore;
   /** Every Profile's photos and files; without it, messages can't carry Attachments. */
   attachments?: AttachmentStore;
+  /** Runs each Profile's Triggers on their schedules, and with Run now. */
+  triggers?: TriggerScheduler;
+  /** The clock Triggers run by, for the times their runs and changes are stamped with. */
+  triggerClock?: ConnectorClock;
   /** The runtime of one Agent of the Profile: its Main Agent unless `agentId` names a Subagent. */
   runtimeFor(profileId: string, agentId?: string): Promise<AgentRuntime>;
   /** The Profile's Agents, Main Agent first. A Profile never sees another Profile's Agents. */

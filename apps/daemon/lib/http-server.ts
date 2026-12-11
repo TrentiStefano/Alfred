@@ -15,6 +15,7 @@ import { startApprovalExpiry } from "./approval-answers.ts";
 import { webAppHandler } from "./web-app.ts";
 import { pushHttp, type PushEndpointPolicy } from "./push-http.ts";
 import { connectorsHttp, isConnectorsPath } from "./connectors-http.ts";
+import { isTriggersPath, triggersHttp } from "./triggers-http.ts";
 import { permissionsHttp } from "./permissions-http.ts";
 import { createWorkAdmission } from "./work-admission.ts";
 import { hostUpdateHttp } from "./host-update-http.ts";
@@ -87,6 +88,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   const permissions =
     options.profiles === undefined ? undefined : permissionsHttp(options.profiles);
   const connectors = options.profiles === undefined ? undefined : connectorsHttp(options.profiles);
+  const triggers = options.profiles === undefined ? undefined : triggersHttp(options.profiles);
   const hostReleaseChecker =
     options.profiles === undefined
       ? undefined
@@ -179,6 +181,14 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       });
       return;
     }
+    if (triggers !== undefined && isTriggersPath(path)) {
+      void triggers(req, path, (status, payload) => {
+        sendJson(res, status, payload);
+      }).catch(() => {
+        sendFailure(res);
+      });
+      return;
+    }
     if (attachments !== undefined && isAttachmentsPath(path)) {
       void attachments(req, res).catch(() => {
         sendFailure(res);
@@ -237,6 +247,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           );
         });
 
+  // Triggers start once the server takes work, and their runs are admitted like any other.
+  options.profiles?.triggers?.start(admission);
+
   const address = server.address() as AddressInfo;
   const hostUpdateInterval =
     hostReleaseChecker === undefined
@@ -262,6 +275,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     close: async () => {
       clearInterval(hostUpdateInterval);
       stopExpiry?.();
+      options.profiles?.triggers?.stop();
       await Promise.all([wsServer.close(), voice?.close()]);
       server.closeIdleConnections();
       await new Promise<void>((resolve, reject) => {

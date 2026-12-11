@@ -30,6 +30,9 @@ import type { ConnectorAdmin } from "./connectors-config.ts";
 import type { ConnectorAttachments } from "./paperless-tools.ts";
 import type { ConnectorAccess, ConnectorExtension, RemoteConnectors } from "./remote-connectors.ts";
 import { SEARXNG_SEARCH_TOOL, agentHasTool, type ToolCatalog } from "./tool-catalog.ts";
+import { REAL_CLOCK, type ConnectorClock } from "./remote-connectors.ts";
+import { createTriggerScheduler } from "./trigger-scheduler.ts";
+import { hostTimeZone } from "./trigger-schedule.ts";
 
 export interface ProfileRuntimesOptions extends ProfileStoreOptions, AgentDefinitionsOptions {
   /**
@@ -41,6 +44,8 @@ export interface ProfileRuntimesOptions extends ProfileStoreOptions, AgentDefini
   remoteConnectors?: RemoteConnectors;
   /** Writes the Owner's Connector changes (Settings → Connectors); without it they are refused. */
   connectorAdmin?: ConnectorAdmin;
+  /** The clock and time zone Triggers run by; the real clock and the host's time zone by default. */
+  triggers?: { clock?: ConnectorClock; timeZone?: string };
 }
 
 /**
@@ -340,9 +345,25 @@ export function openProfileRuntimes(
     },
   };
 
+  const triggers = createTriggerScheduler({
+    store: store.triggers,
+    runtimeFor,
+    hasAgent: (profileId, agentId) => agentsOf(profileId).some((agent) => agent.id === agentId),
+    clock: options.triggers?.clock ?? REAL_CLOCK,
+    timeZone: options.triggers?.timeZone ?? hostTimeZone(),
+    onError: (error) => {
+      process.stderr.write(
+        `alfred-daemon could not run a Trigger: ${error instanceof Error ? error.message : String(error)}
+`,
+      );
+    },
+  });
+
   return {
     store,
     attachments,
+    triggers,
+    triggerClock: options.triggers?.clock ?? REAL_CLOCK,
     connectors: connectorsView,
     subagentsNaming: (id) => definitions.subagentsNaming(id),
     ...(options.connectorAdmin === undefined ? {} : { connectorAdmin: options.connectorAdmin }),
@@ -350,6 +371,11 @@ export function openProfileRuntimes(
     agentsOf,
     agentOfThread: (profileId, threadId) => {
       const agents = agentsOf(profileId);
+      const trigger = store.triggers.byThread(profileId, threadId);
+      if (trigger !== undefined) {
+        const agent = agents.find((candidate) => candidate.id === trigger.agentId);
+        return agent === undefined ? undefined : { agent, trigger: true };
+      }
       const agent = agents.find(
         (candidate) => candidate.threadId === threadId || candidate.delegatedThreadId === threadId,
       );
@@ -368,6 +394,7 @@ export function openProfileRuntimes(
       }
     },
     close: async () => {
+      triggers.stop();
       try {
         await Promise.all(
           [...runtimes.values()].map(async (pending) => {
