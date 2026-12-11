@@ -37,14 +37,32 @@ export const RemoteConnectorConfigSchema = z.strictObject({
 });
 export type RemoteConnectorConfig = z.infer<typeof RemoteConnectorConfigSchema>;
 
-/** The whole Connector configuration file: every remote Connector, each id once. */
+/** The built-in Connector's name, which no remote Connector may take. */
+export const BUILT_IN_CONNECTOR_NAMES: readonly string[] = ["SearXNG"];
+
+/** A Connector name as compared for uniqueness: trimmed, without regard to case. */
+export function connectorNameKey(name: string): string {
+  return name.trim().toLowerCase();
+}
+
+/** The whole Connector configuration file: every remote Connector, each id and name once. */
 export const ConnectorsFileSchema = z
   .strictObject({
     connectors: z.array(RemoteConnectorConfigSchema).default([]),
   })
   .superRefine((file, context) => {
     const seen = new Set<string>();
+    const names = new Set(BUILT_IN_CONNECTOR_NAMES.map(connectorNameKey));
     for (const [index, connector] of file.connectors.entries()) {
+      const nameKey = connectorNameKey(connector.name);
+      if (names.has(nameKey)) {
+        context.addIssue({
+          code: "custom",
+          path: ["connectors", index, "name"],
+          message: `The Connector name "${connector.name}" is used twice.`,
+        });
+      }
+      names.add(nameKey);
       if (seen.has(connector.id)) {
         context.addIssue({
           code: "custom",

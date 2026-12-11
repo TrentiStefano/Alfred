@@ -137,6 +137,13 @@ export interface PiDurableAgentRuntimeOptions {
     delegation?: Delegation;
     /** The remote Connectors' Tools the Agent may use; their results reach it as untrusted data. */
     connectorTools?: readonly ConnectorExtension[];
+    /**
+     * The Connector extensions the Agent may have now, and a way to hear when they change: a
+     * runtime built before a Connector came back, or before its server listed a new Tool, picks the
+     * change up for its next request. Without them, `connectorTools` is all the runtime gets.
+     */
+    currentConnectorTools?: () => readonly ConnectorExtension[];
+    onConnectorToolsChange?: (listener: () => void) => () => void;
     connectorAttachmentTools?: (attachments: ConnectorAttachments) => readonly ConnectorExtension[];
   };
   threadId?: string;
@@ -448,31 +455,52 @@ export async function createPiDurableAgentRuntime(
     registry.install(searxng.extension);
   }
   const connectorTools = options.agent?.connectorTools ?? [];
-  for (const extension of connectorTools) registry.install(extension);
+  /** The Connector extensions installed now, by name, so a change can replace and remove them. */
+  const installedConnectorExtensions = new Map<string, ConnectorExtension>();
+  let connectorAttachmentHost: ConnectorAttachments | undefined;
+  function syncConnectorExtensions(): void {
+    const wanted = [
+      ...(options.agent?.currentConnectorTools?.() ?? connectorTools),
+      ...(connectorAttachmentHost === undefined
+        ? []
+        : (options.agent?.connectorAttachmentTools?.(connectorAttachmentHost) ?? [])),
+    ];
+    const names = new Set(wanted.map((extension) => extension.name));
+    for (const [name, extension] of [...installedConnectorExtensions]) {
+      if (names.has(name)) continue;
+      registry.uninstall(extension);
+      installedConnectorExtensions.delete(name);
+    }
+    for (const extension of wanted) {
+      registry.install(extension);
+      installedConnectorExtensions.set(extension.name, extension);
+    }
+  }
+  syncConnectorExtensions();
+  const stopConnectorChanges = options.agent?.onConnectorToolsChange?.(syncConnectorExtensions);
   if (options.attachments !== undefined) {
     const { store, profileId } = options.attachments;
     const reader = { agentId, isMain: agentId === MAIN_AGENT_ID };
-    const attachmentTools = options.agent?.connectorAttachmentTools?.({
+    connectorAttachmentHost = {
       read: (id) => {
         const file = store.fileFor(profileId, reader, id);
         return file === undefined ? undefined : { name: file.attachment.name, bytes: file.bytes };
       },
-      create: async (conversationId, name, bytes) => {
+      create: async (conversationId, name, bytes, mediaTypeHint) => {
         const threadId = threadOf(conversationId) ?? mainThreadId;
         return toRef(
           await store.add(profileId, {
             name,
-            mediaType: "application/octet-stream",
+            mediaType: mediaTypeHint,
             bytes,
             source: "agent",
             agentId,
-            anyType: true,
             threadId,
           }),
         );
       },
-    });
-    for (const extension of attachmentTools ?? []) registry.install(extension);
+    };
+    syncConnectorExtensions();
 
     registry.install(
       createAttachmentTools(
@@ -559,7 +587,10 @@ export async function createPiDurableAgentRuntime(
     options.model ?? resolveModelRef(options.modelSpec ?? agentDef.model, currentModels);
 
   const agentChange: AgentChange = {
-    instructions: withConnectorInstructions(agentDef.instructions, connectorTools.length > 0),
+    instructions: withConnectorInstructions(
+      agentDef.instructions,
+      connectorTools.length > 0 || options.agent?.onConnectorToolsChange !== undefined,
+    ),
     model: configuredModel ?? null,
   };
   await conversation.configure(agentChange, BACKGROUND_CONTEXT);
@@ -1393,6 +1424,7 @@ export async function createPiDurableAgentRuntime(
     close(): Promise<void> {
       closePromise ??= (async () => {
         unsubscribeApprovals?.();
+        stopConnectorChanges?.();
         changeListeners.clear();
         for (const pending of views.values()) {
           const view = await pending.catch(() => undefined);

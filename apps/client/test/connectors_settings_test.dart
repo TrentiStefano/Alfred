@@ -508,6 +508,31 @@ void main() {
       );
     });
 
+    testWidgets('explains a name already in use on $layout', (
+      WidgetTester tester,
+    ) async {
+      final _FakeDaemon daemon = _FakeDaemon()..saveError = 'name_in_use';
+      await _openConnectors(tester, daemon, layout);
+
+      await tester.tap(find.byKey(const ValueKey<String>('connector-add')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('connector-name')),
+        'SearXNG',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('connector-url')),
+        'http://docs.example.invalid/mcp',
+      );
+      await tester.tap(find.byKey(const ValueKey<String>('connector-save')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Another Connector already has this name.'),
+        findsOneWidget,
+      );
+    });
+
     testWidgets('removes a Connector only after confirmation on $layout', (
       WidgetTester tester,
     ) async {

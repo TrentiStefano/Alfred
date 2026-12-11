@@ -364,6 +364,15 @@ export function openAgentDefinitions(dataDir: string, options: AgentDefinitionsO
   }
 
   return {
+    /** The names of the Subagents, of any Profile, whose definitions name the Connector `id`. */
+    subagentsNaming(connectorId: string): string[] {
+      return [...subagents.values()].flatMap((defined) =>
+        defined
+          .filter(({ definition }) => definition.remoteConnectors?.includes(connectorId) === true)
+          .map(({ definition }) => definition.name),
+      );
+    },
+
     /** The Profile's Main Agent first, then its Subagents by id. */
     agentsOf(profileId: string): ProfileAgent[] {
       const main = mainAgent(profileId);

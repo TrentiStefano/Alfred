@@ -59,7 +59,8 @@ PAPERLESS_MCP_BUILD_CONTEXT=/path/to/Alfred/docker/paperless-mcp
    holds the token only), or let Settings → Connectors write it when you add the Connector.
 2. In Settings → Connectors choose Add: id `paperless`, name `Paperless`, URL
    `http://127.0.0.1:8765/mcp`, the token, and the Profiles that may use it (none means the Owner
-   only). Use Test connection first. Or add the entry to `connectors.yaml`.
+   only). Use Test connection first. Names must be unique, and the Profiles must exist. (Editing
+   `connectors.yaml` by hand works too; the daemon applies a valid file without a restart.)
 3. On the Permissions page choose Accept suggested levels for Paperless: `read` for searching,
    listing and reading, `write` for creating and editing (including tags), uploading and notes, and
    `destructive` for deleting, merging, rotating, removing pages or custom field values, sharing and

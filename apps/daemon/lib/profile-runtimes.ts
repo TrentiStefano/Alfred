@@ -83,6 +83,9 @@ function accessOf(
 export type RuntimeAgent = ProfileAgent & {
   delegation?: Delegation;
   connectorTools?: readonly ConnectorExtension[];
+  /** What the Agent may have now and when that changes, for runtimes built before a change. */
+  currentConnectorTools?: () => readonly ConnectorExtension[];
+  onConnectorToolsChange?: (listener: () => void) => () => void;
   /**
    * The Tools Connectors add for Attachments (filing one into Paperless, fetching a document as
    * one): built by the runtime, which knows its Attachments and Threads.
@@ -250,6 +253,12 @@ export function openProfileRuntimes(
                 connectorTools: options.remoteConnectors.extensionsFor(
                   accessOf(profileId, agent, (id) => store.usernameOf(id)),
                 ),
+                currentConnectorTools: () =>
+                  options.remoteConnectors?.extensionsFor(
+                    accessOf(profileId, agent, (id) => store.usernameOf(id)),
+                  ) ?? [],
+                onConnectorToolsChange: (listener: () => void) =>
+                  options.remoteConnectors?.onToolsChange(listener) ?? (() => undefined),
                 connectorAttachmentTools: (host: ConnectorAttachments) =>
                   options.remoteConnectors?.attachmentExtensionsFor(
                     accessOf(profileId, agent, (id) => store.usernameOf(id)),
@@ -335,6 +344,7 @@ export function openProfileRuntimes(
     store,
     attachments,
     connectors: connectorsView,
+    subagentsNaming: (id) => definitions.subagentsNaming(id),
     ...(options.connectorAdmin === undefined ? {} : { connectorAdmin: options.connectorAdmin }),
     runtimeFor,
     agentsOf,

@@ -34,6 +34,17 @@ const ARCHIVE_TOOLS: FakeMcpTool[] = [
   { name: "delete_document" },
 ];
 const CALENDAR_TOOLS: FakeMcpTool[] = [{ name: "list_events" }];
+const CLERK = [
+  "---",
+  "name: Clerk",
+  "description: Files things.",
+  "model: example/model",
+  "connectors: [archive]",
+  "---",
+  "",
+  "You are Clerk.",
+  "",
+].join("\n");
 
 describe("Settings → Connectors: add, edit, remove and test", () => {
   const dirs: string[] = [];
@@ -77,7 +88,7 @@ describe("Settings → Connectors: add, edit, remove and test", () => {
     return `http://127.0.0.1:${String(port)}/mcp`;
   }
 
-  async function startDaemon(initialYaml?: string) {
+  async function startDaemon(initialYaml?: string, subagents: Record<string, string> = {}) {
     const dir = mkdtempSync(join(tmpdir(), "alfred-connector-admin-"));
     dirs.push(dir);
     const secretsDir = join(dir, "secrets");
@@ -85,6 +96,10 @@ describe("Settings → Connectors: add, edit, remove and test", () => {
     const secrets = openFileSecretStore(secretsDir);
     const configPath = join(dir, "connectors.yaml");
     if (initialYaml !== undefined) writeFileSync(configPath, initialYaml);
+    mkdirSync(join(dir, "agents"), { recursive: true });
+    for (const [id, text] of Object.entries(subagents)) {
+      writeFileSync(join(dir, "agents", `${id}.md`), text);
+    }
 
     const faux = fauxProvider({ tokensPerSecond: 10_000 });
     const models = createModels();
@@ -224,7 +239,7 @@ describe("Settings → Connectors: add, edit, remove and test", () => {
     expect((await daemon.call("GET", "/auth/connectors")).text).not.toContain(TOKEN);
   });
 
-  it("keeps the other entries and gives a second Connector with the same name its own id", async () => {
+  it("keeps the other entries and refuses a second Connector with a name already in use", async () => {
     const archive = await fakeServer(ARCHIVE_TOOLS);
     const calendar = await fakeServer(CALENDAR_TOOLS);
     const daemon = await startDaemon(
@@ -237,18 +252,30 @@ describe("Settings → Connectors: add, edit, remove and test", () => {
         "",
       ].join("\n"),
     );
+    await daemon.member();
 
     const first = await daemon.call("POST", "/auth/connectors", {
       name: "Archive",
       url: archive.url,
       profiles: ["example-member"],
     });
-    const second = await daemon.call("POST", "/auth/connectors", {
+    const same = await daemon.call("POST", "/auth/connectors", {
       name: "Archive",
       url: archive.url,
     });
+    const otherCase = await daemon.call("POST", "/auth/connectors", {
+      name: " example CALENDAR ",
+      url: archive.url,
+    });
+    const builtIn = await daemon.call("POST", "/auth/connectors", {
+      name: "searxng",
+      url: archive.url,
+    });
     expect(JSON.parse(first.text)).toMatchObject({ id: "archive", profiles: ["example-member"] });
-    expect(JSON.parse(second.text)).toMatchObject({ id: "archive-2" });
+    for (const refused of [same, otherCase, builtIn]) {
+      expect(refused.status).toBe(409);
+      expect(JSON.parse(refused.text)).toEqual({ error: "name_in_use" });
+    }
     expect(daemon.yaml().connectors).toEqual([
       {
         id: "calendar",
@@ -257,9 +284,93 @@ describe("Settings → Connectors: add, edit, remove and test", () => {
         profiles: ["example-member"],
       },
       { id: "archive", name: "Archive", url: archive.url, profiles: ["example-member"] },
-      { id: "archive-2", name: "Archive", url: archive.url },
     ]);
     expect(await daemon.listed("calendar")).toMatchObject({ status: "connected", toolCount: 1 });
+  });
+
+  it("refuses to rename a Connector to a name another one has, and a file with duplicate names", async () => {
+    const archive = await fakeServer(ARCHIVE_TOOLS);
+    const daemon = await startDaemon(
+      [
+        "connectors:",
+        "  - id: archive",
+        "    name: Archive",
+        `    url: ${archive.url}`,
+        "  - id: calendar",
+        "    name: Calendar",
+        `    url: ${archive.url}`,
+        "",
+      ].join("\n"),
+    );
+
+    const clash = await daemon.call("PUT", "/auth/connectors/calendar", { name: "archive" });
+    expect(clash.status).toBe(409);
+    expect(JSON.parse(clash.text)).toEqual({ error: "name_in_use" });
+    const same = await daemon.call("PUT", "/auth/connectors/calendar", { name: "Calendar" });
+    expect(same.status).toBe(200);
+
+    writeFileSync(
+      daemon.configPath,
+      [
+        "connectors:",
+        "  - id: archive",
+        "    name: Same",
+        `    url: ${archive.url}`,
+        "  - id: calendar",
+        "    name: Same",
+        `    url: ${archive.url}`,
+        "",
+      ].join("\n"),
+    );
+    const refused = await daemon.call("PUT", "/auth/connectors/calendar", { name: "Other" });
+    expect(refused.status).toBe(409);
+    expect(JSON.parse(refused.text)).toEqual({ error: "config_invalid" });
+  });
+
+  it("refuses Profiles that don't exist, on create and on update", async () => {
+    const archive = await fakeServer(ARCHIVE_TOOLS);
+    const daemon = await startDaemon();
+    await daemon.member();
+
+    const created = await daemon.call("POST", "/auth/connectors", {
+      name: "Archive",
+      url: archive.url,
+      profiles: ["example-member", "nobody-here"],
+    });
+    expect(created.status).toBe(400);
+    expect(JSON.parse(created.text)).toEqual({ error: "unknown_profile", profile: "nobody-here" });
+    expect(existsSync(daemon.configPath)).toBe(false);
+
+    await daemon.call("POST", "/auth/connectors", {
+      name: "Archive",
+      url: archive.url,
+      profiles: ["example-member"],
+    });
+    const updated = await daemon.call("PUT", "/auth/connectors/archive", {
+      profiles: ["typo-member"],
+    });
+    expect(updated.status).toBe(400);
+    expect(JSON.parse(updated.text)).toEqual({ error: "unknown_profile", profile: "typo-member" });
+    expect(daemon.yaml().connectors).toEqual([
+      { id: "archive", name: "Archive", url: archive.url, profiles: ["example-member"] },
+    ]);
+  });
+
+  it("refuses to remove a Connector a Subagent's definition names, naming the Subagent", async () => {
+    const archive = await fakeServer(ARCHIVE_TOOLS);
+    const daemon = await startDaemon(
+      ["connectors:", "  - id: archive", "    name: Archive", `    url: ${archive.url}`, ""].join(
+        "\n",
+      ),
+      {
+        clerk: CLERK,
+      },
+    );
+
+    const refused = await daemon.call("DELETE", "/auth/connectors/archive");
+    expect(refused.status).toBe(409);
+    expect(JSON.parse(refused.text)).toEqual({ error: "in_use_by_agents", agents: ["Clerk"] });
+    expect(daemon.yaml().connectors).toHaveLength(1);
   });
 
   it("refuses an invalid Connector, an invalid file, and an unknown id", async () => {
@@ -297,6 +408,7 @@ describe("Settings → Connectors: add, edit, remove and test", () => {
     const archive = await fakeServer(ARCHIVE_TOOLS, TOKEN);
     const moved = await fakeServer(CALENDAR_TOOLS, TOKEN);
     const daemon = await startDaemon();
+    await daemon.member();
     await daemon.call("POST", "/auth/connectors", {
       name: "Example archive",
       url: archive.url,

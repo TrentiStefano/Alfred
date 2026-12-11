@@ -293,6 +293,24 @@ describe("Connector outages", () => {
       push,
       listing,
       permission,
+      /**
+       * As a daemon restart finds the Connector: its server is down and nothing about its Tools
+       * is known, while the rules stored for them stay.
+       */
+      async restartConnectors() {
+        await connectors.close();
+        catalog.setConnectorTools("Example archive", []);
+        catalog.setConnectorUnavailable("Example archive", null);
+        const fresh = createRemoteConnectors({
+          configPath,
+          secrets: openFileSecretStore(join(dir, "secrets")),
+          catalog,
+          clock,
+        });
+        closers.push(() => fresh.close());
+        await fresh.start();
+        return fresh.states()[0] ?? { status: "missing" };
+      },
       /** Let the Agent search without asking, then resolve with what its call returned. */
       async classify() {
         await request("/auth/permissions/rules", {
@@ -356,6 +374,31 @@ describe("Connector outages", () => {
     expect(await daemon.permission("archive_search_documents")).toMatchObject({
       available: false,
       unavailableReason: "Example archive isn't accepting Alfred's token.",
+    });
+  });
+
+  it("gives a runtime built during an outage the Connector's Tools once it is back", async () => {
+    const daemon = await startDaemon({ calls: 1, down: true });
+    expect(await daemon.listing()).toMatchObject({ status: "unreachable", toolCount: 0 });
+
+    await daemon.archive.start();
+    daemon.clock.advance(5_000);
+    await until(async () => ((await daemon.listing())?.status === "connected" ? true : undefined));
+    await daemon.classify();
+
+    expect(await daemon.ask()).toContain('Ran search_documents with {"query":"receipt"}');
+  });
+
+  it("shows why the stored rules of a Connector that never answered since start are unavailable", async () => {
+    const daemon = await startDaemon({ calls: 0 });
+    await daemon.classify();
+    await daemon.archive.stop();
+    const restarted = await daemon.restartConnectors();
+
+    expect(restarted.status).toBe("unreachable");
+    expect(await daemon.permission("archive_search_documents")).toMatchObject({
+      available: false,
+      unavailableReason: "Example archive can't be reached right now.",
     });
   });
 

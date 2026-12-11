@@ -2,7 +2,9 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { SecretStore } from "@alfred/plugin-sdk";
 import {
+  BUILT_IN_CONNECTOR_NAMES,
   ConnectorsFileSchema,
+  connectorNameKey,
   type ConnectorCreateRequest,
   type ConnectorTestRequest,
   type ConnectorTestResult,
@@ -16,7 +18,16 @@ import type { RemoteConnectors } from "./remote-connectors.ts";
 
 /** How a change to `connectors.yaml` ended: it was applied to this Connector, or refused. */
 export type ConnectorChange =
-  { ok: true; id: string } | { ok: false; status: 400 | 404 | 409; error: string };
+  | { ok: true; id: string }
+  | { ok: false; status: 400 | 404 | 409; error: string; detail?: Record<string, unknown> };
+
+/** What the daemon knows that a change to the Connectors must agree with. */
+export interface ConnectorDirectory {
+  /** The usernames of every Profile. */
+  usernames(): readonly string[];
+  /** The names of the Subagents whose definitions name the Connector `id`. */
+  subagentsNaming(id: string): readonly string[];
+}
 
 export interface ConnectorAdminOptions {
   /** The Connector configuration file the Owner's changes are written to. */
@@ -30,9 +41,13 @@ export interface ConnectorAdminOptions {
 
 /** The Owner's changes to the Connectors, written to `connectors.yaml` and the SecretStore. */
 export interface ConnectorAdmin {
-  create(request: ConnectorCreateRequest): Promise<ConnectorChange>;
-  update(id: string, request: ConnectorUpdateRequest): Promise<ConnectorChange>;
-  remove(id: string): Promise<ConnectorChange>;
+  create(request: ConnectorCreateRequest, directory: ConnectorDirectory): Promise<ConnectorChange>;
+  update(
+    id: string,
+    request: ConnectorUpdateRequest,
+    directory: ConnectorDirectory,
+  ): Promise<ConnectorChange>;
+  remove(id: string, directory: ConnectorDirectory): Promise<ConnectorChange>;
   /** Try a draft without saving anything. */
   test(request: ConnectorTestRequest): Promise<ConnectorTestResult>;
 }
@@ -91,14 +106,39 @@ export function createConnectorAdmin(options: ConnectorAdminOptions): ConnectorA
     return secret === undefined ? undefined : options.secrets.read(secret);
   }
 
+  /** The first of `profiles` that is no Profile's username, as a refusal. */
+  function unknownProfile(
+    profiles: readonly string[] | undefined,
+    directory: ConnectorDirectory,
+  ): ConnectorChange | undefined {
+    const known = new Set(directory.usernames());
+    const missing = profiles?.find((username) => !known.has(username));
+    return missing === undefined
+      ? undefined
+      : { ok: false, status: 400, error: "unknown_profile", detail: { profile: missing } };
+  }
+
+  /** Whether another Connector, or the built-in one, already has `name`. */
+  function nameTaken(name: string, entries: readonly RemoteConnectorConfig[], exceptId?: string) {
+    const key = connectorNameKey(name);
+    return (
+      BUILT_IN_CONNECTOR_NAMES.some((builtIn) => connectorNameKey(builtIn) === key) ||
+      entries.some((entry) => entry.id !== exceptId && connectorNameKey(entry.name) === key)
+    );
+  }
+
+  const nameInUse = { ok: false, status: 409, error: "name_in_use" } as const;
   const invalidFile = { ok: false, status: 409, error: "config_invalid" } as const;
   const notFound = { ok: false, status: 404, error: "not_found" } as const;
 
   return {
-    create: (request) =>
+    create: (request, directory) =>
       serialized(async () => {
         const file = load();
         if (file === undefined) return invalidFile;
+        const unknown = unknownProfile(request.profiles, directory);
+        if (unknown !== undefined) return unknown;
+        if (nameTaken(request.name, file.entries)) return nameInUse;
         const taken = new Set(file.entries.map((entry) => entry.id));
         if (request.id !== undefined && taken.has(request.id)) {
           return { ok: false, status: 409, error: "id_in_use" };
@@ -122,13 +162,18 @@ export function createConnectorAdmin(options: ConnectorAdminOptions): ConnectorA
         return { ok: true, id };
       }),
 
-    update: (id, request) =>
+    update: (id, request, directory) =>
       serialized(async () => {
         const file = load();
         if (file === undefined) return invalidFile;
         const index = file.entries.findIndex((entry) => entry.id === id);
         const current = file.entries[index];
         if (current === undefined) return notFound;
+        const unknown = unknownProfile(request.profiles, directory);
+        if (unknown !== undefined) return unknown;
+        if (request.name !== undefined && nameTaken(request.name, file.entries, id)) {
+          return nameInUse;
+        }
         const set = (key: string, value: unknown) => {
           file.doc.setIn(["connectors", index, key], value);
         };
@@ -149,13 +194,18 @@ export function createConnectorAdmin(options: ConnectorAdminOptions): ConnectorA
         return { ok: true, id };
       }),
 
-    remove: (id) =>
+    remove: (id, directory) =>
       serialized(async () => {
         const file = load();
         if (file === undefined) return invalidFile;
         const index = file.entries.findIndex((entry) => entry.id === id);
         const current = file.entries[index];
         if (current === undefined) return notFound;
+        // A Subagent definition naming a removed Connector would stop the daemon from starting.
+        const agents = directory.subagentsNaming(id);
+        if (agents.length > 0) {
+          return { ok: false, status: 409, error: "in_use_by_agents", detail: { agents } };
+        }
         file.doc.deleteIn(["connectors", index]);
         save(file.doc);
         await options.connectors.reload();

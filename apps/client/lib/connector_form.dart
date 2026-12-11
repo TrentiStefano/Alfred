@@ -127,6 +127,8 @@ class _ConnectorFormState extends State<ConnectorForm> {
           'config_invalid' =>
             'connectors.yaml is not valid. Fix the file first.',
           'invalid_connector' => 'Check the name and the URL.',
+          'name_in_use' => 'Another Connector already has this name.',
+          'unknown_profile' => 'One of the Profiles does not exist.',
           _ => 'Could not save the Connector.',
         };
       });

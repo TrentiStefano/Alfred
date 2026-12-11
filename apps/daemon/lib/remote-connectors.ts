@@ -11,7 +11,11 @@ import {
 } from "@earendil-works/pi-mcp";
 import { unsafe, type Schema } from "@earendil-works/pi-schema";
 import type { RiskLevel, SecretStore } from "@alfred/plugin-sdk";
-import { ConnectorsFileSchema, type RemoteConnectorConfig } from "@alfred/protocol";
+import {
+  ConnectorsFileSchema,
+  type ConnectorStatus,
+  type RemoteConnectorConfig,
+} from "@alfred/protocol";
 import { parse as parseYaml } from "yaml";
 import { sanitizeErrorMessage } from "./sanitize-error.ts";
 import {
@@ -107,7 +111,7 @@ export interface RemoteConnectorsOptions {
 }
 
 /** How a Connector stands now: its server answered, did not answer, or refused the token. */
-export type RemoteConnectorStatus = "connected" | "unreachable" | "token_rejected";
+export type RemoteConnectorStatus = Exclude<ConnectorStatus, "not_enabled">;
 
 /** A Connector's status changed, or the Connector left the configuration. */
 export interface ConnectorStatusChange {
@@ -132,6 +136,11 @@ function rejectsToken(error: unknown): boolean {
     current = current.cause;
   }
   return false;
+}
+
+/** How a failure leaves a Connector: its server refused the token, or could not be reached. */
+function statusAfter(error: unknown): Exclude<RemoteConnectorStatus, "connected"> {
+  return rejectsToken(error) ? "token_rejected" : "unreachable";
 }
 
 function describeConfigError(error: unknown): string {
@@ -183,6 +192,8 @@ interface Entry {
   announced?: RemoteConnectorStatus;
   /** The pending reconnect (while down) or health check (while connected). */
   timer?: unknown;
+  /** What Agents were last told this Connector offers: its configuration and Tool names. */
+  offered?: string;
 }
 
 /**
@@ -194,6 +205,7 @@ interface Entry {
 export function createRemoteConnectors(options: RemoteConnectorsOptions) {
   const entries = new Map<string, Entry>();
   const listeners = new Set<(change: ConnectorStatusChange) => void>();
+  const toolListeners = new Set<() => void>();
   const clock = options.clock ?? REAL_CLOCK;
   const retryInitialMs = options.retry?.initialMs ?? DEFAULT_RETRY_INITIAL_MS;
   const retryMaxMs = options.retry?.maxMs ?? DEFAULT_RETRY_MAX_MS;
@@ -276,6 +288,23 @@ export function createRemoteConnectors(options: RemoteConnectorsOptions) {
     return [...fromServer, ...own];
   }
 
+  /** Tell the Agents' runtimes that the Tools they may have from Connectors changed. */
+  function announceTools(): void {
+    for (const listener of [...toolListeners]) listener();
+  }
+
+  /** Announce a Connector's Tools when what it offers differs from what was last announced. */
+  function noteOffered(entry: Entry): void {
+    const offered = JSON.stringify([
+      entry.config,
+      entry.serverName,
+      entry.tools.map((t) => t.name),
+    ]);
+    if (entry.offered === offered) return;
+    entry.offered = offered;
+    announceTools();
+  }
+
   function announce(change: ConnectorStatusChange): void {
     for (const listener of [...listeners]) listener(change);
   }
@@ -294,7 +323,7 @@ export function createRemoteConnectors(options: RemoteConnectorsOptions) {
 
   /** Mark a Connector whose server failed: its Tools stay listed but unusable. */
   function markDown(entry: Entry, error: unknown): void {
-    entry.status = rejectsToken(error) ? "token_rejected" : "unreachable";
+    entry.status = statusAfter(error);
     const client = entry.client;
     delete entry.client;
     if (client !== undefined) void client.close().catch(() => undefined);
@@ -311,14 +340,17 @@ export function createRemoteConnectors(options: RemoteConnectorsOptions) {
       entry.failures = 0;
       options.catalog.setConnectorTools(config.name, catalogToolsOf(entry));
       options.catalog.setConnectorUnavailable(config.name, null);
+      options.catalog.setConnectorSilent(config.id, null);
     } else if (entry.tools.length === 0) {
       options.catalog.setConnectorTools(config.name, []);
+      options.catalog.setConnectorSilent(config.id, outageMessage(config.name, entry.status));
     } else {
       options.catalog.setConnectorUnavailable(
         config.name,
         outageMessage(config.name, entry.status),
       );
     }
+    noteOffered(entry);
     if (entry.announced !== entry.status) {
       entry.announced = entry.status;
       announce({ id: config.id, name: config.name, status: entry.status });
@@ -388,24 +420,29 @@ export function createRemoteConnectors(options: RemoteConnectorsOptions) {
    */
   async function callTool(
     config: RemoteConnectorConfig,
+    access: ConnectorAccess,
     toolName: string,
     args: Record<string, unknown>,
   ) {
-    // The Connector as it is now: a runtime built before an outage works again after it.
+    // The Connector as it is now: a runtime built before an outage works again after it, and one
+    // built before the Owner changed who may use the Connector, or removed it, stops working.
     const entry = entries.get(config.id);
-    const client = entry?.client;
-    if (entry === undefined || client === undefined) {
-      throw new Error(outageMessage(config.name, entry?.status ?? "unreachable"));
+    if (entry === undefined || !allowed(entry.config, access)) {
+      throw new Error(`${config.name} isn't available to you.`);
+    }
+    if (!entry.tools.some((tool) => tool.name === toolName)) {
+      throw new Error(`${config.name} no longer offers this Tool.`);
+    }
+    const client = entry.client;
+    if (client === undefined) {
+      throw new Error(outageMessage(config.name, entry.status));
     }
     let result;
     try {
       result = await client.callTool(toolName, args);
     } catch (error) {
       callFailed(entry, client, error);
-      throw new Error(
-        outageMessage(config.name, rejectsToken(error) ? "token_rejected" : "unreachable"),
-        { cause: error },
-      );
+      throw new Error(outageMessage(config.name, statusAfter(error)), { cause: error });
     }
     const content = toLlmContent(result);
     const text = content
@@ -421,6 +458,7 @@ export function createRemoteConnectors(options: RemoteConnectorsOptions) {
   function extensionOf(
     config: RemoteConnectorConfig,
     tools: readonly McpTool[],
+    access: ConnectorAccess,
   ): ConnectorExtension {
     const registrations = tools.map(
       (tool) =>
@@ -430,7 +468,7 @@ export function createRemoteConnectors(options: RemoteConnectorsOptions) {
           parameters: unsafe<Record<string, unknown>>(normalizeMcpInputSchema(tool.inputSchema)),
           replay: "unsafe",
           execute: async (args: Record<string, unknown>) => {
-            const { text, images } = await callTool(config, tool.name, args);
+            const { text, images } = await callTool(config, access, tool.name, args);
             return {
               output: [
                 { type: "text" as const, text: untrustedData(config.name, text) },
@@ -467,6 +505,7 @@ export function createRemoteConnectors(options: RemoteConnectorsOptions) {
       options.catalog.setConnectorTools(entry.config.name, []);
       options.catalog.setConnectorUnavailable(entry.config.name, null);
     }
+    if (!entries.has(entry.config.id)) options.catalog.setConnectorSilent(entry.config.id, null);
     const client = entry.client;
     delete entry.client;
     await client?.close().catch(() => undefined);
@@ -489,6 +528,7 @@ export function createRemoteConnectors(options: RemoteConnectorsOptions) {
       entries.delete(id);
       await dropEntry(entry);
       announce({ id, name: entry.config.name, status: "removed" });
+      announceTools();
     }
     await Promise.all(
       next.map(async (config) => {
@@ -587,9 +627,19 @@ export function createRemoteConnectors(options: RemoteConnectorsOptions) {
       return () => listeners.delete(listener);
     },
 
+    /**
+     * Hear when what the Connectors offer Agents changes: a Connector's Tools or configuration
+     * changed, or it was added or removed. Runtimes already built use it to pick up the change.
+     * Returns a function that stops listening.
+     */
+    onToolsChange(listener: () => void): () => void {
+      toolListeners.add(listener);
+      return () => toolListeners.delete(listener);
+    },
+
     /** The Pi extensions giving an Agent its remote Connectors' Tools. */
     extensionsFor(access: ConnectorAccess): ConnectorExtension[] {
-      return usableBy(access).map((entry) => extensionOf(entry.config, entry.tools));
+      return usableBy(access).map((entry) => extensionOf(entry.config, entry.tools, access));
     },
 
     /**
@@ -606,7 +656,7 @@ export function createRemoteConnectors(options: RemoteConnectorsOptions) {
           config,
           entry.serverName,
           entry.tools.map((tool) => tool.name),
-          async (tool, args) => (await callTool(config, tool, args)).text,
+          async (tool, args) => (await callTool(config, access, tool, args)).text,
           attachments,
           (tool) => connectorToolName(config.id, tool),
           (text) => untrustedData(config.name, text),
