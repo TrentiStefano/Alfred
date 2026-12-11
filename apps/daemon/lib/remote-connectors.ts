@@ -9,10 +9,11 @@ import {
   type Tool as McpTool,
 } from "@earendil-works/pi-mcp";
 import { unsafe, type Schema } from "@earendil-works/pi-schema";
-import type { SecretStore } from "@alfred/plugin-sdk";
+import type { RiskLevel, SecretStore } from "@alfred/plugin-sdk";
 import { ConnectorsFileSchema, type RemoteConnectorConfig } from "@alfred/protocol";
 import { parse as parseYaml } from "yaml";
 import { sanitizeErrorMessage } from "./sanitize-error.ts";
+import { KNOWN_SERVERS, suggestRisk, type KnownServers } from "./suggested-risk.ts";
 import type { CatalogTool, ToolCatalog } from "./tool-catalog.ts";
 
 /** What every Agent with a remote Connector is told about the data its Tools return. */
@@ -58,6 +59,8 @@ export interface RemoteConnectorsOptions {
   fetch?: McpFetch;
   /** How long one request to an MCP server may take. */
   requestTimeoutMs?: number;
+  /** Suggested Risk levels of the MCP servers Alfred knows; tests may replace them. */
+  knownServers?: KnownServers;
 }
 
 /** Who asks for a Connector's Tools: an Agent of a Profile. */
@@ -78,6 +81,8 @@ interface ConnectedConnector {
   config: RemoteConnectorConfig;
   client: McpClient;
   tools: readonly McpTool[];
+  /** The name the server announced when connecting. */
+  serverName: string | undefined;
 }
 
 /**
@@ -112,7 +117,21 @@ export function createRemoteConnectors(options: RemoteConnectorsOptions) {
     });
     await client.connect(transport);
     const tools = await client.listTools();
-    return { config, client, tools };
+    return { config, client, tools, serverName: client.serverInfo?.name };
+  }
+
+  /** The Risk level to suggest for `tool`: the known server's table, else the server's hints. */
+  function suggestion(
+    connector: ConnectedConnector,
+    tool: McpTool,
+  ): { suggestedRisk: RiskLevel } | Record<string, never> {
+    const suggested = suggestRisk(
+      connector.serverName,
+      tool.name,
+      tool.annotations,
+      options.knownServers ?? KNOWN_SERVERS,
+    );
+    return suggested === undefined ? {} : { suggestedRisk: suggested };
   }
 
   function catalogToolsOf(connector: ConnectedConnector): CatalogTool[] {
@@ -126,6 +145,7 @@ export function createRemoteConnectors(options: RemoteConnectorsOptions) {
         // A Tool nobody classified is `destructive` (ADR 0006).
         risk: "destructive",
         source: { kind: "connector", name: config.name },
+        ...suggestion(connector, tool),
       };
     });
   }

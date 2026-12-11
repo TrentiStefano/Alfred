@@ -9,6 +9,11 @@ export interface CatalogTool {
   readonly activityLabel: string;
   readonly risk: RiskLevel;
   readonly source: ToolSource;
+  /**
+   * For a remote Connector's Tool: the Risk level Alfred suggests, from its known server's table
+   * or the server's hints. It never applies by itself: the Tool is `destructive` until classified.
+   */
+  readonly suggestedRisk?: RiskLevel;
 }
 
 const NOTES_DEMO: ToolSource = { kind: "module", name: "Notes demo" };
@@ -115,6 +120,8 @@ export interface ToolCatalog {
    * Connector's while it is enabled, a remote Connector's while it is registered.
    */
   isInstalled(name: string): boolean;
+  /** Whether `name` is a Tool a remote Connector registers now, which the Owner must classify. */
+  isRemote(name: string): boolean;
   /** Replace the Tools a remote Connector registers, by its source name; `[]` removes them. */
   setConnectorTools(connector: string, tools: readonly CatalogTool[]): void;
   /** Hear every change to the registered Tools; returns a function that stops listening. */
@@ -141,6 +148,7 @@ export function createToolCatalog(enabledConnectors: readonly string[] = []): To
     get: (name) => byName.get(name),
     gated,
     isGoverned: (name) => gated(name) !== undefined || name === SHOPPING_BATCH_TOOL.name,
+    isRemote: (name) => remote.has(name),
     isInstalled(name) {
       const tool = byName.get(name);
       if (tool === undefined) return false;

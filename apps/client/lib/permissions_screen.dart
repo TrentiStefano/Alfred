@@ -65,6 +65,9 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
   /// Tools with a change on its way to the daemon.
   final Set<String> _saving = <String>{};
 
+  /// Connectors whose suggested levels are being accepted.
+  final Set<String> _accepting = <String>{};
+
   @override
   void initState() {
     super.initState();
@@ -155,6 +158,35 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
     }
   }
 
+  /// Sets the suggested levels of a Connector's unclassified Tools as baselines.
+  Future<void> _acceptSuggestions(String connector) async {
+    setState(() => _accepting.add(connector));
+    try {
+      final List<ToolRules> changed = await widget.profiles
+          .acceptSuggestedLevels(widget.token, connector);
+      if (!mounted) return;
+      setState(() {
+        _tools = <ToolRules>[
+          for (final ToolRules rules in _tools ?? const <ToolRules>[])
+            changed.firstWhere(
+              (ToolRules updated) => updated.tool == rules.tool,
+              orElse: () => rules,
+            ),
+        ];
+      });
+    } on ProfileRequestFailure catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(_refusalText(error.code))));
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(_refusalText(null))));
+    } finally {
+      if (mounted) setState(() => _accepting.remove(connector));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -216,6 +248,22 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
               style: Theme.of(context).textTheme.titleMedium,
             ),
           ),
+          if (widget.owner && group.suggestionCount > 0)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: OutlinedButton(
+                  key: ValueKey<String>('accept-suggestions-${group.name}'),
+                  onPressed: _accepting.contains(group.name)
+                      ? null
+                      : () => unawaited(_acceptSuggestions(group.name)),
+                  child: Text(
+                    'Accept suggested levels (${group.suggestionCount})',
+                  ),
+                ),
+              ),
+            ),
           for (final ToolRules rules in group.tools)
             _ToolRulesCard(
               key: ValueKey<String>('tool-rules-${rules.tool}'),
@@ -390,6 +438,13 @@ class _ToolGroup {
 
   final String name;
   final List<ToolRules> tools = <ToolRules>[];
+
+  /// How many of its Tools are unclassified and have a suggested level.
+  int get suggestionCount => tools
+      .where(
+        (ToolRules rules) => rules.unclassified && rules.suggestedRisk != null,
+      )
+      .length;
 }
 
 /// Tools by their Module or Connector, in the daemon's order. Tools Alfred no
@@ -468,6 +523,11 @@ class _ToolRulesCard extends StatelessWidget {
             Row(
               children: <Widget>[
                 Expanded(child: Text(rules.label, style: text.titleSmall)),
+                if (rules.unclassified)
+                  const Chip(
+                    label: Text('Unclassified'),
+                    visualDensity: VisualDensity.compact,
+                  ),
                 if (!rules.available)
                   const Chip(
                     label: Text('Not available'),
@@ -482,6 +542,13 @@ class _ToolRulesCard extends StatelessWidget {
                   : 'Built-in Risk level: $builtIn',
               style: text.bodySmall,
             ),
+            if (rules.unclassified)
+              Text(
+                rules.suggestedRisk == null
+                    ? 'Destructive until you set a Risk level.'
+                    : 'Suggested: ${rules.suggestedRisk}',
+                style: text.bodySmall,
+              ),
             if (rules.available)
               Text(_agentsText(rules.agents), style: text.bodySmall),
             if (!rules.governed)

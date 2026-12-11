@@ -108,6 +108,66 @@ class _FakeRules {
   /// The requests that dismissed that notice, by path.
   final List<String> regrantDismissals = <String>[];
 
+  /// Whether the daemon has a remote Connector, "Example archive", whose Tools
+  /// the Owner has yet to classify.
+  bool archive = false;
+
+  /// The archive Tools' baselines by name, once accepted or set.
+  final Map<String, String> archiveBaselines = <String, String>{};
+
+  /// The connectors named in accept-suggestions requests.
+  final List<String> acceptedConnectors = <String>[];
+
+  /// Whether the archive's Tool "Merge documents" has left its server.
+  bool mergeGone = false;
+
+  Map<String, Object?> _archiveTool(
+    String name,
+    String label, {
+    String? suggested,
+    bool available = true,
+  }) {
+    final String? baseline = archiveBaselines[name];
+    return <String, Object?>{
+      'tool': name,
+      'label': label,
+      'available': available,
+      'governed': true,
+      'builtInRisk': 'destructive',
+      'source': <String, Object?>{
+        'kind': 'connector',
+        'name': 'Example archive',
+      },
+      'unclassified': baseline == null,
+      if (baseline == null && suggested != null) 'suggestedRisk': suggested,
+      'baseline': baseline,
+      'ownerExplicit': false,
+      'effectiveRisk': baseline ?? 'destructive',
+      'ownRisk': null,
+      'profileRisks': <Object?>[],
+      'standingAllowed': false,
+      'standingApproval': false,
+      if (owner) 'standingApprovals': <String>[],
+      'agents': <Object?>[],
+    };
+  }
+
+  List<Map<String, Object?>> get _archiveTools => <Map<String, Object?>>[
+    _archiveTool(
+      'archive_search_documents',
+      'Search documents',
+      suggested: 'read',
+    ),
+    _archiveTool('archive_tag_document', 'Tag document', suggested: 'write'),
+    _archiveTool('archive_mystery_action', 'Mystery action'),
+    if (mergeGone)
+      _archiveTool(
+        'archive_merge_documents',
+        'Merge documents',
+        available: false,
+      ),
+  ];
+
   Map<String, Object?> get _deleteNote => <String, Object?>{
     'tool': 'alfred_delete_note',
     'label': 'Delete a note',
@@ -243,6 +303,7 @@ class _FakeRules {
               _deleteNote,
               _findLists,
               _search,
+              if (archive) ..._archiveTools,
               _retired,
             ],
             'regrantNotice': regrantNotice,
@@ -324,6 +385,30 @@ class _FakeRules {
         }
         return http.Response(
           jsonEncode(<String, Object?>{'tool': _saveNote}),
+          200,
+        );
+      case '/auth/permissions/accept-suggestions':
+        final Map<String, Object?> body =
+            jsonDecode(request.body) as Map<String, Object?>;
+        if (!owner) {
+          return http.Response('{"error":"rule_owner_only"}', 403);
+        }
+        acceptedConnectors.add(body['connector']! as String);
+        final List<String> accepted = <String>[
+          for (final Map<String, Object?> tool in _archiveTools)
+            if (tool['suggestedRisk'] case final String risk)
+              () {
+                archiveBaselines[tool['tool']! as String] = risk;
+                return tool['tool']! as String;
+              }(),
+        ];
+        return http.Response(
+          jsonEncode(<String, Object?>{
+            'tools': <Object?>[
+              for (final Map<String, Object?> tool in _archiveTools)
+                if (accepted.contains(tool['tool'])) tool,
+            ],
+          }),
           200,
         );
       case '/auth/permissions/history':
@@ -411,6 +496,118 @@ Finder _toolCard(String label) =>
     find.ancestor(of: find.text(label), matching: find.byType(Card));
 
 void main() {
+  for (final MapEntry<String, Size> viewport in _viewports.entries) {
+    testWidgets(
+      'the Owner sees unclassified Connector Tools with suggestions and accepts them on ${viewport.key}',
+      (WidgetTester tester) async {
+        final _FakeRules rules = _FakeRules(owner: true)
+          ..archive = true
+          ..mergeGone = true
+          ..archiveBaselines['archive_merge_documents'] = 'write';
+        await _pumpSignedIn(tester, rules, viewport.value);
+        await _openPermissions(tester, viewport.key);
+        await _scrollTo(tester, 'Search documents');
+
+        expect(
+          find.descendant(
+            of: _toolCard('Search documents'),
+            matching: find.text('Unclassified'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: _toolCard('Search documents'),
+            matching: find.text('Suggested: read'),
+          ),
+          findsOneWidget,
+        );
+        await _scrollTo(tester, 'Mystery action');
+        expect(
+          find.descendant(
+            of: _toolCard('Mystery action'),
+            matching: find.text('Unclassified'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: _toolCard('Mystery action'),
+            matching: find.textContaining('Suggested:'),
+          ),
+          findsNothing,
+        );
+        await _scrollTo(tester, 'Merge documents');
+        expect(
+          find.descendant(
+            of: _toolCard('Merge documents'),
+            matching: find.text('Not available'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: _toolCard('Merge documents'),
+            matching: find.text('Unclassified'),
+          ),
+          findsNothing,
+        );
+
+        final Finder accept = find.byKey(
+          const ValueKey<String>('accept-suggestions-Example archive'),
+        );
+        await tester.scrollUntilVisible(
+          accept,
+          -200,
+          scrollable: find.byType(Scrollable).last,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(accept);
+        await tester.pumpAndSettle();
+
+        expect(rules.acceptedConnectors, <String>['Example archive']);
+        await _scrollTo(tester, 'Search documents');
+        expect(
+          find.descendant(
+            of: _toolCard('Search documents'),
+            matching: find.text('Unclassified'),
+          ),
+          findsNothing,
+        );
+        await _scrollTo(tester, 'Mystery action');
+        expect(
+          find.descendant(
+            of: _toolCard('Mystery action'),
+            matching: find.text('Unclassified'),
+          ),
+          findsOneWidget,
+        );
+        expect(accept, findsNothing);
+      },
+    );
+  }
+
+  testWidgets('a Profile does not get Accept suggested levels', (
+    WidgetTester tester,
+  ) async {
+    final _FakeRules rules = _FakeRules(owner: false)..archive = true;
+    await _pumpSignedIn(tester, rules, _viewports['desktop']!);
+    await _openPermissions(tester, 'desktop');
+    await _scrollTo(tester, 'Search documents');
+
+    expect(
+      find.byKey(const ValueKey<String>('accept-suggestions-Example archive')),
+      findsNothing,
+    );
+    expect(
+      find.descendant(
+        of: _toolCard('Search documents'),
+        matching: find.text('Unclassified'),
+      ),
+      findsOneWidget,
+    );
+  });
+
   for (final MapEntry<String, Size> viewport in _viewports.entries) {
     testWidgets(
       'the Owner sees every Tool by source and changes its rules on ${viewport.key}',
