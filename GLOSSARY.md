@@ -93,8 +93,12 @@ The consequence Alfred assigns to a Tool call: `read` (observes only), `write` (
 _Avoid_: permission, scope
 
 **Trigger**:
-An inbound event from a Connector or a schedule that starts work without the owner asking.
-_Avoid_: hook, event, job
+Work a **Profile** sets up for one of its **Agents** to start without anyone asking: on a schedule, on an event from a **Connector**, or on an event in Alfred itself such as a new **Attachment**. Each Trigger has its own **Thread**, where its runs go.
+_Avoid_: hook, job, automation, routine
+
+**Follow-up**:
+A one-time continuation an **Agent** schedules in its own **Thread**, such as a reminder for tomorrow. It needs no **Approval**; what the Agent does when it continues is gated as usual.
+_Avoid_: reminder, commitment, callback
 
 ### Human in the loop
 
@@ -103,9 +107,9 @@ A `write` or `destructive` **Tool** call, or a **Module** change such as a **Sho
 _Avoid_: confirmation, permission request
 
 **Standing Approval**:
-A scoped **Approval** granted in advance so matching **Tool** calls can run automatically. The **Owner** decides where a **Profile** may grant Standing Approval and where a change needs the Owner's explicit Approval. It covers one **Tool** for one **Profile**, optionally limited to one **Agent** and to argument conditions, and covers unattended runs only when it says so. It never covers a `destructive` call. It lasts until it is revoked or reaches an optional expiry. Every call it lets through stays attributable to it, even after it is revoked.
+A scoped **Approval** granted in advance so matching **Tool** calls can run automatically. The **Owner** decides where a **Profile** may grant Standing Approval and where a change needs the Owner's explicit Approval. It covers one **Tool** for one **Profile**, optionally limited to one **Agent** and to argument conditions, and covers unattended runs (those a **Trigger** or **Follow-up** started) only when it says so. It never covers a `destructive` call. It lasts until it is revoked or reaches an optional expiry. Every call it lets through stays attributable to it, even after it is revoked.
 _Avoid_: whitelist, auto-approve, rule
 
 **Briefing**:
-A scheduled digest Alfred assembles from several Connectors and pushes to the owner's phone.
+A **Trigger** that pushes its reply to the **Profile**'s phone, such as a morning summary of the calendar, to-dos and new documents.
 _Avoid_: report, summary, digest

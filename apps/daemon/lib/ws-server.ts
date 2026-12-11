@@ -248,11 +248,14 @@ export function attachWebSocketServer(
       let agent: AgentListing | undefined;
       // A delegated Thread: the Main Agent Thread whose questions it holds.
       let delegatedFrom: string | undefined;
+      // A Trigger's Thread, which shows its runs and takes no messages.
+      let trigger: true | undefined;
       if (profiles !== undefined && account !== undefined) {
         conn.profileId = account.id;
         const found = profiles.agentOfThread(account.id, threadId);
         agent = found?.agent;
         delegatedFrom = found?.delegatedFrom;
+        trigger = found?.trigger;
         conn.agent = agent;
         if (agent === undefined) {
           sendMessage(
@@ -311,9 +314,11 @@ export function attachWebSocketServer(
             agentName: appearance?.name ?? thread.agentName,
             ...(agent === undefined
               ? {}
-              : delegatedFrom !== undefined
-                ? { agentId: agent.id, kind: "delegated", delegatedFrom }
-                : { agentId: agent.id, kind: agent.kind === "main" ? "main" : "direct" }),
+              : trigger === true
+                ? { agentId: agent.id, kind: "trigger" }
+                : delegatedFrom !== undefined
+                  ? { agentId: agent.id, kind: "delegated", delegatedFrom }
+                  : { agentId: agent.id, kind: agent.kind === "main" ? "main" : "direct" }),
           },
         }),
       );

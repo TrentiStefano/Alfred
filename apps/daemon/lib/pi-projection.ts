@@ -14,6 +14,8 @@ import {
 import {
   AttachmentRefSchema,
   InterruptionSchema,
+  TriggerRunCardSchema,
+  type TriggerRunCard,
   type AttachmentRef,
   type HandoffSuggestion,
   type Interruption,
@@ -29,6 +31,8 @@ export const ALFRED_OWNER_ENTRY_KIND = "alfred.owner";
 
 /** Entry kind of a question the Main Agent delegated, in a Subagent's delegated Thread. */
 export const ALFRED_DELEGATION_ENTRY_KIND = "alfred.delegation";
+/** The input that starts a Trigger run: its data carries the run card and the instructions shown. */
+export const ALFRED_TRIGGER_RUN_ENTRY_KIND = "alfred.trigger-run";
 
 /**
  * Entry kind of where the Profile stopped listening to a spoken reply. It carries data only, so it
@@ -75,6 +79,8 @@ export type ProjectedEntry =
       text: string;
       requestId?: string;
       attachments?: AttachmentRef[];
+      /** Set when the entry starts a Trigger run. */
+      triggerRun?: TriggerRunCard;
       createdAt: string;
     }
   | {
@@ -163,6 +169,13 @@ function shownOwnerText(data: EntryRecord["data"]): string | undefined {
   return typeof data.text === "string" ? data.text : undefined;
 }
 
+/** The run card a Trigger run's first entry carries. */
+function triggerRunOf(data: EntryRecord["data"]): TriggerRunCard | undefined {
+  if (typeof data !== "object" || data === null || Array.isArray(data)) return undefined;
+  const parsed = TriggerRunCardSchema.safeParse(data.triggerRun);
+  return parsed.success ? parsed.data : undefined;
+}
+
 /** The Attachments an Owner entry's data says were sent with it. */
 export function attachmentsOf(data: EntryRecord["data"]): AttachmentRef[] | undefined {
   if (typeof data !== "object" || data === null || Array.isArray(data)) return undefined;
@@ -195,6 +208,7 @@ export function projectEntry(entry: EntryRecord): ProjectedEntry | undefined {
   if (
     entry.kind === ALFRED_OWNER_ENTRY_KIND ||
     entry.kind === ALFRED_DELEGATION_ENTRY_KIND ||
+    entry.kind === ALFRED_TRIGGER_RUN_ENTRY_KIND ||
     UserEntry.is(entry)
   ) {
     const ownerMsg = entry.model?.[0];
@@ -203,6 +217,7 @@ export function projectEntry(entry: EntryRecord): ProjectedEntry | undefined {
     }
     const requestId = extractRequestId(entry.data);
     const attachments = attachmentsOf(entry.data);
+    const triggerRun = triggerRunOf(entry.data);
     return {
       kind: "owner",
       entryId: entry.id,
@@ -210,6 +225,7 @@ export function projectEntry(entry: EntryRecord): ProjectedEntry | undefined {
       text: shownOwnerText(entry.data) ?? extractOwnerText(ownerMsg.content),
       ...(requestId !== undefined ? { requestId } : {}),
       ...(attachments !== undefined ? { attachments } : {}),
+      ...(triggerRun !== undefined ? { triggerRun } : {}),
       createdAt: new Date(ownerMsg.timestamp).toISOString(),
     };
   }

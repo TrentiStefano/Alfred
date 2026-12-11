@@ -67,7 +67,7 @@ export interface ConnectorClock {
   clearTimeout(handle: unknown): void;
 }
 
-const REAL_CLOCK: ConnectorClock = {
+export const REAL_CLOCK: ConnectorClock = {
   now: () => Date.now(),
   setTimeout: (run, ms) => {
     const handle = setTimeout(run, ms);

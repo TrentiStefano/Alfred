@@ -37,6 +37,7 @@ import {
   type ThreadMessage,
   type ThreadSnapshot,
   type ThreadStatus,
+  type TriggerRunCard,
 } from "@alfred/protocol";
 import {
   MAIN_AGENT_ID,
@@ -54,11 +55,15 @@ import {
   type SubmitResult,
   type ThreadDeltaEvent,
   type ThreadSubscription,
+  type TriggerRunInput,
+  type TriggerRunOutcome,
 } from "./agent-runtime.ts";
+import { isTriggerThread } from "./triggers.ts";
 import {
   ALFRED_DELEGATION_ENTRY_KIND,
   ALFRED_INTERRUPTION_ENTRY_KIND,
   ALFRED_OWNER_ENTRY_KIND,
+  ALFRED_TRIGGER_RUN_ENTRY_KIND,
   interruptionNote,
   interruptionOf,
   type InterruptionRecord,
@@ -180,6 +185,18 @@ interface NativeProviderRegistry {
   registerNativeProvider(provider: Provider): void;
 }
 
+/** What the Agent is asked at the start of a Trigger run, when nobody is in the conversation. */
+function triggerRunPrompt(card: TriggerRunCard, instructions: string): string {
+  const why = card.reason === "scheduled" ? "on its schedule" : "because it was asked to run now";
+  return [
+    `The Trigger "${card.triggerName}" started this run ${why}.`,
+    "Nobody is reading along right now, so don't ask questions: do the work and end with your result.",
+    "",
+    "Instructions:",
+    instructions,
+  ].join("\n");
+}
+
 function isModelRuntime(models: Models): models is Models & NativeProviderRegistry {
   return (
     "registerNativeProvider" in models &&
@@ -246,6 +263,7 @@ function mapEntriesToMessages(
         status: "complete",
         ...(projected.requestId !== undefined ? { requestId: projected.requestId } : {}),
         ...(projected.attachments !== undefined ? { attachments: projected.attachments } : {}),
+        ...(projected.triggerRun !== undefined ? { triggerRun: projected.triggerRun } : {}),
         createdAt: projected.createdAt,
       });
     } else if (projected.kind === "handoff") {
@@ -752,6 +770,7 @@ export async function createPiDurableAgentRuntime(
             text: projected.text,
             ...(projected.requestId !== undefined ? { requestId: projected.requestId } : {}),
             ...(projected.attachments !== undefined ? { attachments: projected.attachments } : {}),
+            ...(projected.triggerRun !== undefined ? { triggerRun: projected.triggerRun } : {}),
             createdAt: projected.createdAt,
           });
           emitDelta({
@@ -1002,8 +1021,9 @@ export async function createPiDurableAgentRuntime(
   const delegatedPrefix = delegatedThreadId(agentId, "");
 
   /**
-   * The view of a delegated Thread: its conversation is created on first use and recorded with the
-   * Thread id in the same commit, so the Thread and its context outlive restarts.
+   * The view of a Thread beside the main one (a delegated Thread, or a Trigger's Thread): its
+   * conversation is created on first use and recorded with the Thread id in the same commit, so the
+   * Thread and its context outlive restarts. `DelegatedThreads` keeps every such Thread.
    */
   function delegatedView(threadId: string): Promise<ThreadView> {
     const existing = views.get(threadId);
@@ -1040,6 +1060,7 @@ export async function createPiDurableAgentRuntime(
     if (agentId !== MAIN_AGENT_ID && threadId.startsWith(delegatedPrefix)) {
       return delegatedView(threadId);
     }
+    if (isTriggerThread(threadId)) return delegatedView(threadId);
     return Promise.reject(
       new AgentRuntimeError("unknown_thread", `Unknown thread "${threadId}".`, {
         threadId,
@@ -1048,8 +1069,8 @@ export async function createPiDurableAgentRuntime(
     );
   }
 
-  // A Subagent's delegated Threads resume with it, so their work counts for `waitForIdle`.
-  if (agentId !== MAIN_AGENT_ID) {
+  // Delegated and Trigger Threads resume with the Agent, so their work counts for `waitForIdle`.
+  {
     const recorded = await harness.snapshot(DelegatedThreads, BACKGROUND_CONTEXT);
     for (const threadId of Object.keys(recorded?.threads ?? {})) await delegatedView(threadId);
   }
@@ -1346,6 +1367,57 @@ export async function createPiDurableAgentRuntime(
       }
       return {
         settled: submission.wait(BACKGROUND_CONTEXT).then((record) => answerOf(delegated, record)),
+      };
+    },
+
+    async runTrigger(input: TriggerRunInput): Promise<{ settled: Promise<TriggerRunOutcome> }> {
+      if (!isTriggerThread(input.threadId)) {
+        throw new AgentRuntimeError(
+          "unknown_thread",
+          `Unknown Trigger thread "${input.threadId}".`,
+          {
+            threadId: input.threadId,
+            requestId: input.requestId,
+          },
+        );
+      }
+      await ensureModelsLoaded();
+      const thread = (await delegatedView(input.threadId)).conversation;
+      const run = input.run;
+      // The run id makes the run idempotent: admitting it again finds the same submission.
+      const submissionId = await thread.commit(async (tx) => {
+        const existing = await tx.submissionByRequest(thread.id, input.requestId);
+        if (existing !== undefined) return existing.id;
+        if (run === undefined) {
+          throw new AgentRuntimeError("runtime_error", "The Trigger run was lost.", {
+            threadId: input.threadId,
+            requestId: input.requestId,
+          });
+        }
+        return thread.admit(tx, {
+          type: "input",
+          content: triggerRunPrompt(run.card, run.instructions),
+          requestId: input.requestId,
+          entry: {
+            kind: ALFRED_TRIGGER_RUN_ENTRY_KIND,
+            data: { requestId: input.requestId, text: run.instructions, triggerRun: run.card },
+          },
+        });
+      }, BACKGROUND_CONTEXT);
+      const submission = await harness.submission(submissionId, BACKGROUND_CONTEXT);
+      if (submission === undefined) {
+        throw new AgentRuntimeError("runtime_error", "The Trigger run was lost.", {
+          threadId: input.threadId,
+          requestId: input.requestId,
+        });
+      }
+      return {
+        settled: submission
+          .wait(BACKGROUND_CONTEXT)
+          .then(async (record): Promise<TriggerRunOutcome> => {
+            const answer = await answerOf(thread, record);
+            return answer.status === "failed" ? { ok: false, reason: answer.reason } : { ok: true };
+          }),
       };
     },
 
