@@ -491,11 +491,18 @@ export function createRemoteConnectors(options: RemoteConnectorsOptions) {
     return profileMayUse && (access.only === undefined || access.only.includes(config.id));
   }
 
-  /** Entries an Agent may use, with the Tools their servers last listed (also while down). */
+  /**
+   * Entries an Agent may use, with the Tools their servers last listed (also while down), in the
+   * order of `connectors.yaml`: Connectors connect at the same time, so the order they answered in
+   * would give an Agent its Tools in a different order on each start.
+   */
   function usableBy(access: ConnectorAccess): Entry[] {
-    return [...entries.values()].filter(
-      (entry) => entry.tools.length > 0 && allowed(entry.config, access),
-    );
+    return configs.flatMap((config) => {
+      const entry = entries.get(config.id);
+      return entry !== undefined && entry.tools.length > 0 && allowed(entry.config, access)
+        ? [entry]
+        : [];
+    });
   }
 
   /** Stop using a Connector that was changed or removed. */
