@@ -15,6 +15,7 @@ import {
   type AgentAppearance,
   type AgentKind,
   type ApprovalRisk,
+  type ConnectorsList,
   type Profile,
   type ShoppingListAccess,
   type ShoppingListItem,
@@ -1141,5 +1142,13 @@ export interface ProfileAccess {
   /** Which of the Profile's Agents owns `threadId`, and which Thread it answers when delegated. */
   agentOfThread(profileId: string, threadId: string): ThreadAgent | undefined;
   waitForIdle?(): Promise<void>;
+  /** The Connectors page's view of every Connector; absent when the daemon has no Connectors. */
+  connectors?: ConnectorsView;
   close(): Promise<void>;
+}
+
+/** What the Owner's Connectors page reads. */
+export interface ConnectorsView {
+  /** Every Connector now, built-in ones first, with the error from the last read of the file. */
+  list(): ConnectorsList;
 }

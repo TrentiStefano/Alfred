@@ -11,3 +11,4 @@ We chose this over reaching remote servers from inside each Environment. Environ
 - Each remote MCP server runs in its own container, pinned by image digest after review, listening on 127.0.0.1, holding only its own System of record's credentials, and requiring a bearer token where it supports one.
 - Every Agent with remote Connectors shares the daemon's connection to them. Which Profiles and Agents may use a Connector is decided by its configuration and Agent definitions, not by container boundaries.
 - Connector results reach the Agent marked as untrusted outside data, and `write` and `destructive` calls still go through the Approval gate (ADR 0006).
+- The daemon watches `connectors.yaml` and applies a valid edit without a restart. An invalid file keeps the last valid set running and is reported on Settings → Connectors. Agents whose runtime is already built keep the Connector Tools they were given; runtimes built afterwards see the change.

@@ -299,7 +299,8 @@ describe("Connector Tool suggestions on the Permissions page", () => {
       { name: "search_documents", annotations: { readOnlyHint: true } },
       { name: "merge_documents", annotations: { destructiveHint: true } },
     ]);
-    await daemon.connectors.start();
+    // A server upgrade is picked up when the daemon reconnects to it.
+    await daemon.connectors.reload({ force: true });
 
     expect(await daemon.tool("archive_delete_document")).toMatchObject({
       available: false,

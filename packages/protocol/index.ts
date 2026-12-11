@@ -192,10 +192,16 @@ export {
 } from "./lib/attachment.ts";
 export {
   ConnectorIdSchema,
+  ConnectorListingSchema,
+  ConnectorStatusSchema,
   ConnectorUrlSchema,
   ConnectorsFileSchema,
+  ConnectorsListSchema,
   RemoteConnectorConfigSchema,
   SecretNameSchema,
+  type ConnectorListing,
+  type ConnectorStatus,
   type ConnectorsFile,
+  type ConnectorsList,
   type RemoteConnectorConfig,
 } from "./lib/connector.ts";

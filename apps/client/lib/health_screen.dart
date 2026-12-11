@@ -29,6 +29,7 @@ class HealthCheckScreen extends StatefulWidget {
     this.hostSettings,
     this.onPermissions,
     this.onAttachments,
+    this.onConnectors,
   });
 
   final Uri daemonBaseUri;
@@ -54,6 +55,9 @@ class HealthCheckScreen extends StatefulWidget {
 
   /// Opens the Attachments page, for a signed-in session.
   final VoidCallback? onAttachments;
+
+  /// Opens the Connectors page; only the Owner gets it.
+  final VoidCallback? onConnectors;
 
   @override
   State<HealthCheckScreen> createState() => _HealthCheckScreenState();
@@ -217,6 +221,24 @@ class _HealthCheckScreenState extends State<HealthCheckScreen> {
                       ),
                       trailing: const Icon(PhosphorIconsLight.caretRight),
                       onTap: widget.onAttachments,
+                    ),
+                  ),
+                ],
+                if (widget.onConnectors != null) ...<Widget>[
+                  const SizedBox(height: 12),
+                  Card(
+                    shape: cardShape,
+                    child: ListTile(
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(AlfredRadii.card),
+                      ),
+                      leading: const Icon(PhosphorIconsLight.plugsConnected),
+                      title: const Text('Connectors'),
+                      subtitle: const Text(
+                        'The systems Alfred reaches, and whether they answer.',
+                      ),
+                      trailing: const Icon(PhosphorIconsLight.caretRight),
+                      onTap: widget.onConnectors,
                     ),
                   ),
                 ],

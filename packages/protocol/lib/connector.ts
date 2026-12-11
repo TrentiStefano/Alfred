@@ -56,3 +56,46 @@ export const ConnectorsFileSchema = z
     }
   });
 export type ConnectorsFile = z.infer<typeof ConnectorsFileSchema>;
+
+/**
+ * Whether a Connector can be used now: `connected`, `unreachable` (the server did not answer) or
+ * `token_rejected` (it answered 401 or 403). `not_enabled` is for a built-in Connector the daemon
+ * does not install.
+ */
+export const ConnectorStatusSchema = z.enum([
+  "connected",
+  "unreachable",
+  "token_rejected",
+  "not_enabled",
+]);
+export type ConnectorStatus = z.infer<typeof ConnectorStatusSchema>;
+
+/**
+ * One Connector on the Settings → Connectors page. Never carries a secret: `hasSecret` only says
+ * whether one is set. A built-in Connector has no `url` and can't be edited.
+ */
+export const ConnectorListingSchema = z.strictObject({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  url: z.string().optional(),
+  status: ConnectorStatusSchema,
+  builtIn: z.boolean(),
+  toolCount: z.number().int().nonnegative(),
+  /** Tools with no Owner baseline Risk level yet; they are `destructive` until classified. */
+  unclassifiedCount: z.number().int().nonnegative(),
+  hasSecret: z.boolean(),
+  /** Usernames, besides the Owner, that may use it. */
+  profiles: z.array(z.string()),
+});
+export type ConnectorListing = z.infer<typeof ConnectorListingSchema>;
+
+/**
+ * `GET /auth/connectors`: every Connector, built-in ones first, and why the last change to
+ * `connectors.yaml` was not applied (`null` when the file is valid). While `configError` is set,
+ * the last valid set keeps running.
+ */
+export const ConnectorsListSchema = z.strictObject({
+  connectors: z.array(ConnectorListingSchema),
+  configError: z.string().nullable(),
+});
+export type ConnectorsList = z.infer<typeof ConnectorsListSchema>;

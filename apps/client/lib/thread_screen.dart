@@ -28,6 +28,7 @@ import 'health_screen.dart';
 import 'host_update_settings.dart';
 import 'interruption_markers.dart';
 import 'notifications.dart';
+import 'connectors_screen.dart';
 import 'permissions_screen.dart';
 import 'phone_route.dart';
 import 'push_bridge.dart';
@@ -146,6 +147,7 @@ class _ThreadScreenState extends State<ThreadScreen>
       GlobalKey<ScaffoldState>();
   bool _showPermissions = false;
   bool _showAttachments = false;
+  bool _showConnectors = false;
 
   /// Counts requests to show Settings on the desktop, such as to open
   /// Permissions from a link.
@@ -618,6 +620,28 @@ class _ThreadScreenState extends State<ThreadScreen>
     );
   }
 
+  /// Opens Connectors on top of the phone's Settings page.
+  void _openConnectorsPage() {
+    final ProfileClient? profiles = _profiles;
+    final String? token = widget.sessionToken;
+    if (profiles == null || token == null) return;
+    unawaited(
+      pushPhonePage<void>(
+        context,
+        (BuildContext page) => ConnectorsScreen(
+          profiles: profiles,
+          token: token,
+          onBack: () => unawaited(Navigator.of(page).maybePop()),
+          onOpenPermissions: () {
+            Navigator.of(page).pop();
+            Navigator.of(context).pop();
+            _openPermissions();
+          },
+        ),
+      ),
+    );
+  }
+
   Widget _permissionsPage(
     ProfileClient profiles,
     String token, {
@@ -720,10 +744,15 @@ class _ThreadScreenState extends State<ThreadScreen>
                   _openPermissions();
                 },
           onAttachments: _attachments == null ? null : _openAttachmentsPage,
+          onConnectors: _connectorsEntry() ? _openConnectorsPage : null,
         ),
       ),
     );
   }
+
+  /// Whether Settings offers the Connectors page: the Owner's, signed in.
+  bool _connectorsEntry() =>
+      widget.owner && _profiles != null && widget.sessionToken != null;
 
   Widget? _hostSettings() {
     final ProfileClient? profiles = _profiles;
@@ -1292,6 +1321,19 @@ class _ThreadScreenState extends State<ThreadScreen>
                 onBack: () => setState(() => _showPermissions = false),
               )
             : null;
+        final Widget? connectorsPage =
+            _showConnectors && token != null && profiles != null && widget.owner
+            ? ConnectorsScreen(
+                key: ValueKey<String>('connectors-$token'),
+                profiles: profiles,
+                token: token,
+                onBack: () => setState(() => _showConnectors = false),
+                onOpenPermissions: () => setState(() {
+                  _showConnectors = false;
+                  _showPermissions = true;
+                }),
+              )
+            : null;
         final AttachmentClient? attachmentsClient = _attachments?.client;
         final Widget? attachmentsPage =
             _showAttachments && attachmentsClient != null
@@ -1333,6 +1375,7 @@ class _ThreadScreenState extends State<ThreadScreen>
           settings:
               permissionsPage ??
               attachmentsPage ??
+              connectorsPage ??
               HealthCheckScreen(
                 daemonBaseUri: widget.daemonBaseUri,
                 notifications: _notifications,
@@ -1350,6 +1393,9 @@ class _ThreadScreenState extends State<ThreadScreen>
                 onAttachments: _attachments == null
                     ? null
                     : () => setState(() => _showAttachments = true),
+                onConnectors: _connectorsEntry()
+                    ? () => setState(() => _showConnectors = true)
+                    : null,
               ),
         );
       },

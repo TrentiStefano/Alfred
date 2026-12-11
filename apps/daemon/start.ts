@@ -148,6 +148,8 @@ async function serve() {
     configPath: connectorsPath,
     secrets: openFileSecretStore(secretsDir),
     catalog: toolCatalog,
+    // A valid edit of connectors.yaml applies without a restart.
+    watch: {},
   });
   // A Connector that can't be reached now registers no Tools; the daemon still starts.
   await remoteConnectors.start();
