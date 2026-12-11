@@ -1,3 +1,4 @@
+import type { ConnectorAdmin } from "./connectors-config.ts";
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
@@ -1144,6 +1145,8 @@ export interface ProfileAccess {
   waitForIdle?(): Promise<void>;
   /** The Connectors page's view of every Connector; absent when the daemon has no Connectors. */
   connectors?: ConnectorsView;
+  /** The Owner's changes to the Connectors; absent when the daemon is not set up to write them. */
+  connectorAdmin?: ConnectorAdmin;
   close(): Promise<void>;
 }
 

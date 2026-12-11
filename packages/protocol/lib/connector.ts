@@ -99,3 +99,56 @@ export const ConnectorsListSchema = z.strictObject({
   configError: z.string().nullable(),
 });
 export type ConnectorsList = z.infer<typeof ConnectorsListSchema>;
+
+/** What the Owner types for a token: sent once, stored as a secret, never returned. */
+const ConnectorTokenSchema = z.string().trim().min(1).max(4096);
+
+/**
+ * `POST /auth/connectors`: add a Connector. `id` is derived from the name when absent. Without a
+ * token the Connector is reached without a bearer token. `profiles` names the Profiles besides
+ * the Owner that may use it; by default none do.
+ */
+export const ConnectorCreateRequestSchema = z.strictObject({
+  id: ConnectorIdSchema.optional(),
+  name: RemoteConnectorConfigSchema.shape.name,
+  url: ConnectorUrlSchema,
+  token: ConnectorTokenSchema.optional(),
+  profiles: z.array(z.string().min(1)).default([]),
+});
+export type ConnectorCreateRequest = z.infer<typeof ConnectorCreateRequestSchema>;
+
+/**
+ * `PUT /auth/connectors/:id`: change a Connector. What is absent stays as it was; a token can only
+ * be replaced, never read back.
+ */
+export const ConnectorUpdateRequestSchema = z.strictObject({
+  name: RemoteConnectorConfigSchema.shape.name.optional(),
+  url: ConnectorUrlSchema.optional(),
+  token: ConnectorTokenSchema.optional(),
+  profiles: z.array(z.string().min(1)).optional(),
+});
+export type ConnectorUpdateRequest = z.infer<typeof ConnectorUpdateRequestSchema>;
+
+/**
+ * `POST /auth/connectors/test`: try a draft Connector without saving it. With `id` and no `token`,
+ * the token already stored for that Connector is used, so an edit can be tested.
+ */
+export const ConnectorTestRequestSchema = z.strictObject({
+  url: ConnectorUrlSchema,
+  token: ConnectorTokenSchema.optional(),
+  id: ConnectorIdSchema.optional(),
+});
+export type ConnectorTestRequest = z.infer<typeof ConnectorTestRequestSchema>;
+
+/**
+ * How a test connection ended: `ok` (an MCP server answered and listed its Tools), `unreachable`
+ * (nothing answered), `token_rejected` (the server answered 401 or 403) or `not_mcp` (something
+ * answered, but it is not an MCP server).
+ */
+export const ConnectorTestResultSchema = z.strictObject({
+  result: z.enum(["ok", "unreachable", "token_rejected", "not_mcp"]),
+  /** The server's Tool names; empty unless `ok`. */
+  tools: z.array(z.string()),
+  toolCount: z.number().int().nonnegative(),
+});
+export type ConnectorTestResult = z.infer<typeof ConnectorTestResultSchema>;
