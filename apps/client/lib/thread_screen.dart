@@ -941,6 +941,21 @@ class _ThreadScreenState extends State<ThreadScreen>
     );
   }
 
+  Future<void> _cancelFollowUp(FollowUp item) async {
+    final ProfileClient? profiles = _profiles;
+    final String? token = widget.sessionToken;
+    if (profiles == null || token == null) return;
+    try {
+      await profiles.cancelFollowUp(token, item.id);
+    } on Object {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not cancel the Follow-up.')),
+        );
+      }
+    }
+  }
+
   /// Opens [trigger]'s read-only Thread of its runs.
   void _openTrigger(Trigger trigger) {
     setState(() {
@@ -1311,6 +1326,12 @@ class _ThreadScreenState extends State<ThreadScreen>
             _ErrorBanner(
               message:
                   'Your answer was not accepted: ${_client.approvalErrorMessage!}',
+            ),
+          if (thread?.followUps case final List<FollowUp> pending
+              when pending.isNotEmpty)
+            PendingFollowUpsBar(
+              followUps: pending,
+              onCancel: (FollowUp item) => unawaited(_cancelFollowUp(item)),
             ),
           _buildWaiting(),
         ];

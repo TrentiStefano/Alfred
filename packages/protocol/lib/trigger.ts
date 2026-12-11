@@ -242,3 +242,16 @@ export const TriggerResultCardSchema = z.strictObject({
   text: z.string(),
 });
 export type TriggerResultCard = z.infer<typeof TriggerResultCardSchema>;
+/** A one-time Follow-up scheduled by an Agent in a Thread. */
+export const FollowUpSchema = z.strictObject({
+  id: z.string().min(1),
+  threadId: z.string().min(1),
+  agentId: AgentIdSchema,
+  dueAt: z.iso.datetime(),
+  note: z.string().trim().min(1).max(4000),
+  createdAt: z.iso.datetime(),
+});
+export type FollowUp = z.infer<typeof FollowUpSchema>;
+
+export const FollowUpsListSchema = z.strictObject({ followUps: z.array(FollowUpSchema) });
+export type FollowUpsList = z.infer<typeof FollowUpsListSchema>;

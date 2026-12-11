@@ -1269,6 +1269,72 @@ String _expectAgentId(Object? value, String context) {
   return agentId;
 }
 
+/// A one-time Follow-up scheduled by an Agent in a Thread.
+class FollowUp {
+  const FollowUp({
+    required this.id,
+    required this.threadId,
+    required this.agentId,
+    required this.dueAt,
+    required this.note,
+    required this.createdAt,
+  });
+
+  final String id;
+  final String threadId;
+  final String agentId;
+  final String dueAt;
+  final String note;
+  final String createdAt;
+
+  static FollowUp fromJsonObject(Object? decoded, String context) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{
+        'id',
+        'threadId',
+        'agentId',
+        'dueAt',
+        'note',
+        'createdAt',
+      },
+      context: context,
+    );
+    final String dueAt = _expectNonEmptyString(map['dueAt'], '$context.dueAt');
+    if (DateTime.tryParse(dueAt) == null) {
+      throw FormatException(
+        '$context.dueAt must be an ISO-8601 timestamp: $dueAt',
+      );
+    }
+    final String createdAt = _expectNonEmptyString(
+      map['createdAt'],
+      '$context.createdAt',
+    );
+    if (DateTime.tryParse(createdAt) == null) {
+      throw FormatException(
+        '$context.createdAt must be an ISO-8601 timestamp: $createdAt',
+      );
+    }
+    return FollowUp(
+      id: _expectNonEmptyString(map['id'], '$context.id'),
+      threadId: _expectNonEmptyString(map['threadId'], '$context.threadId'),
+      agentId: _expectAgentId(map['agentId'], '$context.agentId'),
+      dueAt: dueAt,
+      note: _expectNonEmptyString(map['note'], '$context.note'),
+      createdAt: createdAt,
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'id': id,
+    'threadId': threadId,
+    'agentId': agentId,
+    'dueAt': dueAt,
+    'note': note,
+    'createdAt': createdAt,
+  };
+}
+
 class ThreadSnapshot {
   const ThreadSnapshot({
     required this.id,
@@ -1282,6 +1348,7 @@ class ThreadSnapshot {
     this.delegatedFrom,
     this.activity,
     this.interruptions,
+    this.followUps,
   });
 
   final String id;
@@ -1311,6 +1378,9 @@ class ThreadSnapshot {
   /// Owner messages waiting for the Agent, oldest first; null when none.
   final List<QueuedMessage>? queued;
 
+  /// Pending Follow-ups scheduled in this Thread, soonest first.
+  final List<FollowUp>? followUps;
+
   static ThreadSnapshot fromJsonObject(Object? decoded) {
     final Map<String, Object?> map = _expectStrictObject(
       decoded,
@@ -1326,6 +1396,7 @@ class ThreadSnapshot {
         'queued',
         'activity',
         'interruptions',
+        'followUps',
       },
       context: 'ThreadSnapshot',
     );
@@ -1344,7 +1415,17 @@ class ThreadSnapshot {
         'ThreadSnapshot.interruptions must be a list.',
       );
     }
+    final Object? rawFollowUps = map['followUps'];
+    if (rawFollowUps != null && rawFollowUps is! List<Object?>) {
+      throw const FormatException('ThreadSnapshot.followUps must be a list.');
+    }
     return ThreadSnapshot(
+      followUps: (rawFollowUps as List<Object?>?)
+          ?.map(
+            (Object? item) =>
+                FollowUp.fromJsonObject(item, 'ThreadSnapshot.followUps'),
+          )
+          .toList(growable: false),
       interruptions: (rawInterruptions as List<Object?>?)
           ?.map(
             (Object? item) => Interruption.fromJsonObject(
@@ -1432,6 +1513,7 @@ sealed class DeltaEvent {
       'trigger_card' => DeltaTriggerCardEvent.fromJsonObject(map),
       'activity' => DeltaActivityEvent.fromJsonObject(map),
       'interrupted' => DeltaInterruptedEvent.fromJsonObject(map),
+      'follow_ups' => DeltaFollowUpsEvent.fromJsonObject(map),
       _ => throw FormatException('Unknown delta event kind: $kind'),
     };
   }
@@ -1867,6 +1949,41 @@ final class DeltaInterruptedEvent extends DeltaEvent {
       'interruption': interruption.toJson(),
     };
   }
+}
+
+/// Pending Follow-ups in this Thread changed (scheduled, ran, or cancelled).
+final class DeltaFollowUpsEvent extends DeltaEvent {
+  const DeltaFollowUpsEvent({required this.followUps});
+
+  final List<FollowUp> followUps;
+
+  static DeltaFollowUpsEvent fromJsonObject(Object? decoded) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{'kind', 'followUps'},
+      context: 'delta.follow_ups',
+    );
+    final Object? raw = map['followUps'];
+    if (raw is! List<Object?>) {
+      throw const FormatException('delta.follow_ups.followUps must be a list.');
+    }
+    return DeltaFollowUpsEvent(
+      followUps: raw
+          .map(
+            (Object? item) =>
+                FollowUp.fromJsonObject(item, 'delta.follow_ups.followUps'),
+          )
+          .toList(growable: false),
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+    'kind': 'follow_ups',
+    'followUps': followUps
+        .map((FollowUp f) => f.toJson())
+        .toList(growable: false),
+  };
 }
 
 sealed class DaemonMessage {

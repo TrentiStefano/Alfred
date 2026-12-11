@@ -123,6 +123,7 @@ function createAgentRuntime(
     },
     ...(environment === undefined ? {} : { environment }),
     attachments: { store: attachments, profileId },
+    followUps: { store: store.followUps, profileId },
   });
 }
 

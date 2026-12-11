@@ -51,6 +51,7 @@ import {
   AgentRuntimeError,
   type AgentRuntime,
   type DelegatedQuestion,
+  type FollowUpRunInput,
   type RecordInterruptionInput,
   type SubmitInput,
   type SubmitResult,
@@ -60,6 +61,8 @@ import {
   type TriggerRunOutcome,
 } from "./agent-runtime.ts";
 import { isTriggerThread } from "./triggers.ts";
+import { publicFollowUp, type FollowUpStore } from "./follow-ups.ts";
+import { createFollowUpTool } from "./follow-up-tool.ts";
 import {
   ALFRED_DELEGATION_ENTRY_KIND,
   ALFRED_INTERRUPTION_ENTRY_KIND,
@@ -185,6 +188,8 @@ export interface PiDurableAgentRuntimeOptions {
   triggerNotices?: (threadId: string, title: string, text: string | undefined) => boolean;
   /** The Profile's Attachments, which the Agent lists and reads with its built-in Tools. */
   attachments?: { store: AttachmentStore; profileId: string };
+  /** One-time Follow-ups, giving both Main Agents and Subagents the `follow_up` Tool. */
+  followUps?: { store: FollowUpStore; profileId: string; now?: () => number };
 }
 
 /** The Agent's instructions, with the rule for Connector results when it has remote Connectors. */
@@ -612,6 +617,18 @@ export async function createPiDurableAgentRuntime(
               },
             },
       ),
+    );
+  }
+  if (options.followUps !== undefined) {
+    registry.install(
+      createFollowUpTool({
+        store: options.followUps.store,
+        profileId: options.followUps.profileId,
+        agentId,
+        defaultThreadId: mainThreadId,
+        threadOf,
+        now: options.followUps.now ?? Date.now,
+      }),
     );
   }
   if (options.approvals !== undefined) {
@@ -1062,6 +1079,13 @@ export async function createPiDurableAgentRuntime(
         agentName: agentDef.name,
         status: deriveThreadStatus(cachedLive),
         messages: mapEntriesToMessages(cachedEntries, cachedLive, modelsInitError),
+        ...(options.followUps !== undefined
+          ? {
+              followUps: options.followUps.store
+                .pending(options.followUps.profileId, threadId)
+                .map(publicFollowUp),
+            }
+          : {}),
         ...(options.approvals !== undefined
           ? {
               approvals: options.approvals.store.waiting(options.approvals.profileId),
@@ -1158,6 +1182,17 @@ export async function createPiDurableAgentRuntime(
     const recorded = await harness.snapshot(DelegatedThreads, BACKGROUND_CONTEXT);
     for (const threadId of Object.keys(recorded?.threads ?? {})) await delegatedView(threadId);
   }
+
+  const unsubscribeFollowUps = options.followUps?.store.onChange((change) => {
+    const followUps = options.followUps;
+    if (followUps === undefined || change.profileId !== followUps.profileId) return;
+    const pendingView = views.get(change.threadId);
+    if (pendingView === undefined) return;
+    const items = followUps.store.pending(followUps.profileId, change.threadId).map(publicFollowUp);
+    void pendingView.then((view) => {
+      view.emit({ kind: "follow_ups", followUps: items });
+    });
+  });
 
   // Every device of this Profile sees each Approval change, from any Thread or Module, live.
   const unsubscribeApprovals = options.approvals?.store.subscribe(
@@ -1558,6 +1593,60 @@ export async function createPiDurableAgentRuntime(
       }, BACKGROUND_CONTEXT);
     },
 
+    async runFollowUp(input: FollowUpRunInput): Promise<{ settled: Promise<TriggerRunOutcome> }> {
+      await ensureModelsLoaded();
+      enterUnattended(input.threadId);
+      let settled: Promise<TriggerRunOutcome>;
+      try {
+        const thread =
+          input.threadId === mainThreadId
+            ? conversation
+            : (await delegatedView(input.threadId)).conversation;
+        const note = input.note;
+        const submissionId = await thread.commit(async (tx) => {
+          const existing = await tx.submissionByRequest(thread.id, input.requestId);
+          if (existing !== undefined) return existing.id;
+          if (note === undefined) {
+            throw new AgentRuntimeError("runtime_error", "The Follow-up note was lost.", {
+              threadId: input.threadId,
+              requestId: input.requestId,
+            });
+          }
+          return thread.admit(tx, {
+            type: "input",
+            content: `[Follow-up]\n${note}`,
+            requestId: input.requestId,
+            entry: {
+              kind: ALFRED_OWNER_ENTRY_KIND,
+              data: { requestId: input.requestId, text: note },
+            },
+          });
+        }, BACKGROUND_CONTEXT);
+        const submission = await harness.submission(submissionId, BACKGROUND_CONTEXT);
+        if (submission === undefined) {
+          throw new AgentRuntimeError("runtime_error", "The Follow-up was lost.", {
+            threadId: input.threadId,
+            requestId: input.requestId,
+          });
+        }
+        settled = submission
+          .wait(BACKGROUND_CONTEXT)
+          .then(async (record): Promise<TriggerRunOutcome> => {
+            const answer = await answerOf(thread, record);
+            return answer.status === "failed"
+              ? { ok: false, reason: answer.reason }
+              : { ok: true, reply: answer.answer };
+          })
+          .finally(() => {
+            leaveUnattended(input.threadId);
+          });
+      } catch (error) {
+        leaveUnattended(input.threadId);
+        throw error;
+      }
+      return { settled };
+    },
+
     async cancelDelegation(request: Omit<DelegatedQuestion, "question">): Promise<void> {
       if (agentId === MAIN_AGENT_ID || !request.threadId.startsWith(delegatedPrefix)) return;
       const delegated = (await delegatedView(request.threadId)).conversation;
@@ -1633,6 +1722,7 @@ export async function createPiDurableAgentRuntime(
     close(): Promise<void> {
       closePromise ??= (async () => {
         unsubscribeApprovals?.();
+        unsubscribeFollowUps?.();
         stopConnectorChanges?.();
         changeListeners.clear();
         for (const pending of views.values()) {
