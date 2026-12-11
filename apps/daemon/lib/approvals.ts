@@ -27,7 +27,7 @@ export const APPROVAL_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
 /** One reminder goes out this long before an unanswered Approval expires. */
 export const APPROVAL_REMINDER_LEAD_MS = 24 * 60 * 60 * 1000;
 
-type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
+export type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 
 function canonical(value: Json): Json {
   if (Array.isArray(value)) return value.map(canonical);

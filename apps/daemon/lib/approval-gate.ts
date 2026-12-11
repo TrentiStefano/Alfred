@@ -35,6 +35,15 @@ export interface ApprovalGateOptions {
   attachments?: AttachmentStore;
   /** Whether a call in `threadId` belongs to an unattended run (Trigger or Follow-up). */
   isUnattended?: (threadId: string, conversationId: string) => boolean;
+  /**
+   * Writes a call out for its Approval: the arguments to show, which are what the call will do
+   * (not necessarily what the Agent passed), or a plain reason the call can't run, which blocks it
+   * without asking. `undefined` shows the call's own arguments. Runs on every rerun of the gate.
+   */
+  present?: (
+    tool: string,
+    args: Record<string, unknown>,
+  ) => { arguments: Arguments } | { block: string } | undefined;
 }
 
 export function notApprovedText(note: string | undefined): string {
@@ -80,7 +89,9 @@ export function createApprovalGate(options: ApprovalGateOptions) {
           if (tool === undefined) return undefined;
           const { agentId } = options.origin;
           const callKey = callKeyOf(options.profileId, api.taskId, call.id, agentId);
-          const args = call.arguments as Arguments;
+          const presented = options.present?.(call.name, call.arguments);
+          if (presented !== undefined && "block" in presented) return { block: presented.block };
+          const args = presented?.arguments ?? (call.arguments as Arguments);
           const threadId =
             options.threadOf?.(String(api.conversationId)) ?? options.origin.threadId;
           const unattended = options.isUnattended?.(threadId, String(api.conversationId)) ?? false;

@@ -61,6 +61,8 @@ import {
   type TriggerRunOutcome,
 } from "./agent-runtime.ts";
 import { isTriggerThread } from "./triggers.ts";
+import type { TriggerManager } from "./trigger-manage.ts";
+import { createTriggerTools, presentTriggerCall } from "./trigger-tools.ts";
 import { publicFollowUp, type FollowUpStore } from "./follow-ups.ts";
 import { createFollowUpTool } from "./follow-up-tool.ts";
 import {
@@ -152,6 +154,11 @@ export interface PiDurableAgentRuntimeOptions {
   agent?: Pick<ProfileAgent, "id" | "threadId" | "definition" | "subagents"> & {
     /** A Main Agent's way to its Profile's Subagents; with it, the Agent gets the `delegate` Tool. */
     delegation?: Delegation;
+    /**
+     * A Main Agent's way to manage its Profile's Triggers; with it, the Agent has the `trigger_*`
+     * Tools in chat. A Subagent never gets them, and a Trigger's own runs don't either.
+     */
+    triggerManager?: TriggerManager;
     /** The remote Connectors' Tools the Agent may use; their results reach it as untrusted data. */
     connectorTools?: readonly ConnectorExtension[];
     /**
@@ -631,6 +638,12 @@ export async function createPiDurableAgentRuntime(
       }),
     );
   }
+  const triggerManager = agentId === MAIN_AGENT_ID ? options.agent?.triggerManager : undefined;
+  const triggerToolsExtension =
+    triggerManager === undefined || options.approvals === undefined
+      ? undefined
+      : createTriggerTools(triggerManager, options.approvals.profileId);
+  if (triggerToolsExtension !== undefined) registry.install(triggerToolsExtension);
   if (options.approvals !== undefined) {
     const { store, notes, profileId } = options.approvals;
     if (notes !== undefined) registry.install(createSaveNoteTool(notes, profileId, agentId));
@@ -642,6 +655,12 @@ export async function createPiDurableAgentRuntime(
         threadOf,
         isUnattended,
         tools: { get: (name) => store.catalog.gated(name) },
+        ...(triggerManager === undefined
+          ? {}
+          : {
+              present: (tool: string, args: Record<string, unknown>) =>
+                presentTriggerCall(triggerManager, profileId, tool, args),
+            }),
         ...(options.attachments !== undefined ? { attachments: options.attachments.store } : {}),
       }),
     );
@@ -699,6 +718,11 @@ export async function createPiDurableAgentRuntime(
     notifyExtension === undefined
       ? agentChange
       : { ...agentChange, extensions: { remove: [notifyExtension] } };
+  /** A Trigger's unattended runs never manage Triggers themselves. */
+  const triggerRunAgentChange: AgentChange =
+    triggerToolsExtension === undefined
+      ? agentChange
+      : { ...agentChange, extensions: { remove: [triggerToolsExtension] } };
   await conversation.configure(chatAgentChange, BACKGROUND_CONTEXT);
 
   /** Whether the Agent's model takes images; an unknown model is left to fail its run as before. */
@@ -1153,7 +1177,7 @@ export async function createPiDurableAgentRuntime(
         );
       }
       await delegated.configure(
-        isTriggerThread(threadId) ? agentChange : chatAgentChange,
+        isTriggerThread(threadId) ? triggerRunAgentChange : chatAgentChange,
         BACKGROUND_CONTEXT,
       );
       return openThreadView(delegated, threadId);
