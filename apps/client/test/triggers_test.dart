@@ -736,6 +736,114 @@ void main() {
       await tester.pumpAndSettle();
     }
 
+    Future<void> openAddForm(WidgetTester tester, _FakeDaemon daemon) async {
+      await _open(tester, daemon, layout);
+      await _openTriggers(tester, layout);
+      await tester.tap(find.byKey(const ValueKey<String>('trigger-add')));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> pickAlfred(WidgetTester tester) async {
+      await tester.ensureVisible(
+        find.byKey(const ValueKey<String>('trigger-agent')),
+      );
+      await tester.tap(find.byKey(const ValueKey<String>('trigger-agent')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Alfred').last);
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('the Morning Briefing template fills the form, on $layout', (
+      WidgetTester tester,
+    ) async {
+      final _FakeDaemon daemon = _FakeDaemon();
+      await openAddForm(tester, daemon);
+      expect(find.text('Start from a template'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('trigger-template-morning-briefing')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Every day at 07:30'), findsOneWidget);
+      expect(find.text('Every time it runs'), findsOneWidget);
+      expect(
+        tester
+            .widget<SwitchListTile>(
+              find.byKey(const ValueKey<String>('trigger-show-content')),
+            )
+            .value,
+        isFalse,
+      );
+
+      // Every field stays editable.
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('trigger-name')),
+        'Start of day',
+      );
+      await pickAlfred(tester);
+      await tester.ensureVisible(
+        find.byKey(const ValueKey<String>('trigger-save')),
+      );
+      await tester.tap(find.byKey(const ValueKey<String>('trigger-save')));
+      await tester.pumpAndSettle();
+
+      expect(daemon.created, hasLength(1));
+      final Map<String, Object?> request = daemon.created.single;
+      expect(request['name'], 'Start of day');
+      expect(request['agentId'], 'main');
+      expect(request['schedule'], <String, Object?>{
+        'kind': 'daily',
+        'time': '07:30',
+      });
+      expect(request['notify'], 'always');
+      expect(request['showContent'], false);
+      final String instructions = request['instructions']! as String;
+      expect(instructions, contains('calendar'));
+      expect(instructions, contains('to-dos'));
+      expect(instructions, contains('documents'));
+    });
+
+    testWidgets('the check-in template fills the form, on $layout', (
+      WidgetTester tester,
+    ) async {
+      final _FakeDaemon daemon = _FakeDaemon();
+      await openAddForm(tester, daemon);
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('trigger-template-check-in')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Every few hours'), findsOneWidget);
+      expect(find.text('4 hours'), findsOneWidget);
+      expect(find.text('Only when the Agent decides'), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('trigger-time')), findsNothing);
+
+      // The hours are editable.
+      await tester.ensureVisible(
+        find.byKey(const ValueKey<String>('trigger-every')),
+      );
+      await tester.tap(find.byKey(const ValueKey<String>('trigger-every')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('6 hours').last);
+      await tester.pumpAndSettle();
+      await pickAlfred(tester);
+      await tester.ensureVisible(
+        find.byKey(const ValueKey<String>('trigger-save')),
+      );
+      await tester.tap(find.byKey(const ValueKey<String>('trigger-save')));
+      await tester.pumpAndSettle();
+
+      final Map<String, Object?> request = daemon.created.single;
+      expect(request['name'], 'Check-in');
+      expect(request['schedule'], <String, Object?>{
+        'kind': 'hourly',
+        'every': 6,
+      });
+      expect(request['notify'], 'agent');
+      expect(request['showContent'], false);
+      expect(request['instructions'], contains('notify'));
+    });
+
     testWidgets('the form schedules chosen weekdays, on $layout', (
       WidgetTester tester,
     ) async {
@@ -1175,6 +1283,7 @@ void main() {
             },
             'every year on 4 Jul 08:00',
           ),
+          (<String, Object?>{'kind': 'hourly', 'every': 4}, 'every 4 hours'),
           (
             <String, Object?>{
               'kind': 'once',

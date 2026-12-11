@@ -414,6 +414,65 @@ describe("Trigger notifications", () => {
     expect(await daemon.quiet()).toBe(0);
   });
 
+  it("runs the Morning Briefing template: scheduled daily, pushed every time, content hidden", async () => {
+    const daemon = await startDaemon([fauxAssistantMessage("Two meetings today, one to-do due.")]);
+    // Exactly what the Add form sends for the template, with its defaults.
+    const trigger = await daemon.create({
+      instructions:
+        "Prepare my morning Briefing. Cover today's calendar events, my open to-dos that are due or need attention, and any new documents since the last Briefing.",
+      schedule: { kind: "daily", time: "07:30" },
+      notify: "always",
+      showContent: false,
+    });
+    expect(trigger).toMatchObject({
+      schedule: { kind: "daily", time: "07:30" },
+      notify: "always",
+      showContent: false,
+    });
+    await daemon.runAndFinish(trigger.id);
+    const [push] = await daemon.pushes();
+    expect(push?.message.title).toBe("Morning Briefing");
+    expect(push?.message.body).toBe("Morning Briefing is ready");
+    expect(push?.message.body).not.toContain("meetings");
+    expect(await daemon.quiet()).toBe(1);
+  });
+
+  it("runs the check-in template: every N hours, pushed only after the Agent calls notify", async () => {
+    const daemon = await startDaemon([
+      fauxAssistantMessage("Nothing needs attention."),
+      fauxAssistantMessage(
+        fauxToolCall("notify", { title: "Meeting soon", text: "A meeting starts in an hour." }),
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage("Told you."),
+    ]);
+    const trigger = await daemon.create({
+      name: "Check-in",
+      instructions:
+        "Look at what my Connectors show right now. If something needs my attention soon, call the notify tool with one short message. If nothing does, do not call notify.",
+      schedule: { kind: "hourly", every: 4 },
+      notify: "agent",
+      showContent: false,
+    });
+    expect(trigger).toMatchObject({
+      schedule: { kind: "hourly", every: 4 },
+      notify: "agent",
+      showContent: false,
+    });
+    // The frozen clock is at 07:00 UTC: the next every-4-hours run is at 08:00.
+    expect(trigger.nextRunAt).toBe(new Date(START + 2 * HOUR).toISOString());
+
+    // A quiet run pushes nothing.
+    await daemon.runAndFinish(trigger.id);
+    expect(await daemon.quiet()).toBe(0);
+    // The Agent calls notify, and only then does the Profile get a push.
+    await daemon.runAndFinish(trigger.id);
+    const [push] = await daemon.pushes();
+    expect(push?.message.title).toBe("Check-in");
+    expect(push?.message.body).toBe("Meeting soon");
+    expect(await daemon.quiet()).toBe(1);
+  });
+
   it("refuses an unknown notify setting", async () => {
     const daemon = await startDaemon([]);
     const { status } = await daemon.call("POST", "/auth/triggers", {
