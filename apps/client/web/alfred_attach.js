@@ -8,17 +8,33 @@
   const ACCEPT = {
     camera: "image/*",
     photos: "image/*",
-    files: ".txt,.md,.markdown,.csv,.json,.pdf,text/plain,text/markdown,text/csv,application/json,application/pdf",
+    files:
+      ".txt,.md,.markdown,.csv,.json,.pdf,text/plain,text/markdown,text/csv,application/json,application/pdf",
   };
 
-  function choose(source) {
+  // Safari grows its own picker menu from the input on the page, so the input sits, invisible,
+  // over the "+" button (`anchor`: left, top, width, height); without one it would start mid-screen.
+  function place(input, anchor) {
+    const [left, top, width, height] = anchor || [0, 0, 1, 1];
+    Object.assign(input.style, {
+      position: "fixed",
+      left: left + "px",
+      top: top + "px",
+      width: width + "px",
+      height: height + "px",
+      opacity: "0",
+      pointerEvents: "none",
+    });
+  }
+
+  function choose(source, anchor) {
     return new Promise((resolve) => {
       const input = document.createElement("input");
       input.type = "file";
       input.accept = ACCEPT[source] || "";
       if (source === "camera") input.setAttribute("capture", "environment");
       else input.multiple = true;
-      input.style.display = "none";
+      place(input, anchor);
       let settled = false;
       const done = (files) => {
         if (settled) return;
@@ -97,7 +113,9 @@
     const out = [];
     for (const original of files) {
       const file = typed(original);
-      out.push(await picked(file.type.startsWith("image/") ? await downscale(file, maxPhotoSide) : file));
+      out.push(
+        await picked(file.type.startsWith("image/") ? await downscale(file, maxPhotoSide) : file),
+      );
     }
     return out;
   }
@@ -182,9 +200,9 @@
       };
     },
 
-    /** Resolves with `[{name, type, data}]`: empty when the person cancels. */
-    async pick(source, maxPhotoSide) {
-      const files = await choose(source);
+    /** `anchor`: where the "+" button is. Resolves with `[{name, type, data}]`: empty when the person cancels. */
+    async pick(source, maxPhotoSide, anchor) {
+      const files = await choose(source, anchor);
       const out = [];
       for (const file of files) {
         const isPhoto = source !== "files" && file.type.startsWith("image/");
