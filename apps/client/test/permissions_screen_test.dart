@@ -121,17 +121,22 @@ class _FakeRules {
   /// Whether the archive's Tool "Merge documents" has left its server.
   bool mergeGone = false;
 
+  /// Whether the archive's server is down, so its Tools can't be used now.
+  bool archiveDown = false;
+
   Map<String, Object?> _archiveTool(
     String name,
     String label, {
     String? suggested,
     bool available = true,
+    String? unavailableReason,
   }) {
     final String? baseline = archiveBaselines[name];
     return <String, Object?>{
       'tool': name,
       'label': label,
       'available': available,
+      'unavailableReason': ?unavailableReason,
       'governed': true,
       'builtInRisk': 'destructive',
       'source': <String, Object?>{
@@ -157,6 +162,10 @@ class _FakeRules {
       'archive_search_documents',
       'Search documents',
       suggested: 'read',
+      available: !archiveDown,
+      unavailableReason: archiveDown
+          ? "Example archive can't be reached right now."
+          : null,
     ),
     _archiveTool('archive_tag_document', 'Tag document', suggested: 'write'),
     _archiveTool('archive_mystery_action', 'Mystery action'),
@@ -497,6 +506,35 @@ Finder _toolCard(String label) =>
 
 void main() {
   for (final MapEntry<String, Size> viewport in _viewports.entries) {
+    testWidgets(
+      'a Connector that is down shows its Tools as Unavailable with the reason on ${viewport.key}',
+      (WidgetTester tester) async {
+        final _FakeRules rules = _FakeRules(owner: true)
+          ..archive = true
+          ..archiveDown = true;
+        await _pumpSignedIn(tester, rules, viewport.value);
+        await _openPermissions(tester, viewport.key);
+        await _scrollTo(tester, 'Search documents');
+
+        final Finder card = _toolCard('Search documents');
+        expect(
+          find.descendant(of: card, matching: find.text('Unavailable')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: card,
+            matching: find.text("Example archive can't be reached right now."),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: card, matching: find.text('Not available')),
+          findsNothing,
+        );
+      },
+    );
+
     testWidgets(
       'the Owner sees unclassified Connector Tools with suggestions and accepts them on ${viewport.key}',
       (WidgetTester tester) async {

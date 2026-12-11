@@ -263,10 +263,12 @@ export function createApprovalRules(
     const entry = catalog.get(tool);
     const base = baseline(tool);
     const unclassified = entry !== undefined && catalog.isRemote(tool) && base === null;
+    const unavailableReason = catalog.unavailableReason(tool);
     return {
       tool,
       label: entry?.label ?? tool,
       available: catalog.isInstalled(tool),
+      ...(unavailableReason === undefined ? {} : { unavailableReason }),
       governed: entry === undefined || catalog.isGoverned(tool),
       ...(entry === undefined ? {} : { builtInRisk: entry.risk, source: entry.source }),
       unclassified,

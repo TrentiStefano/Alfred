@@ -312,6 +312,17 @@ void main() {
       },
     );
 
+    testWidgets('a Connector that is down shows as Unavailable on $layout', (
+      WidgetTester tester,
+    ) async {
+      final _FakeDaemon daemon = _FakeDaemon();
+      daemon.connectors[1]['status'] = 'unreachable';
+      await _openConnectors(tester, daemon, layout);
+
+      expect(find.text('Unavailable'), findsOneWidget);
+      expect(find.text('Token rejected'), findsNothing);
+    });
+
     testWidgets('an invalid connectors.yaml is reported on $layout', (
       WidgetTester tester,
     ) async {

@@ -523,16 +523,28 @@ class _ToolRulesCard extends StatelessWidget {
             Row(
               children: <Widget>[
                 Expanded(child: Text(rules.label, style: text.titleSmall)),
-                if (rules.unclassified)
-                  const Chip(
-                    label: Text('Unclassified'),
-                    visualDensity: VisualDensity.compact,
+                Flexible(
+                  child: Wrap(
+                    alignment: WrapAlignment.end,
+                    spacing: 4,
+                    children: <Widget>[
+                      if (rules.unclassified)
+                        const Chip(
+                          label: Text('Unclassified'),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      if (!rules.available)
+                        Chip(
+                          label: Text(
+                            rules.unavailableReason == null
+                                ? 'Not available'
+                                : 'Unavailable',
+                          ),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                    ],
                   ),
-                if (!rules.available)
-                  const Chip(
-                    label: Text('Not available'),
-                    visualDensity: VisualDensity.compact,
-                  ),
+                ),
               ],
             ),
             const SizedBox(height: 4),
@@ -542,6 +554,8 @@ class _ToolRulesCard extends StatelessWidget {
                   : 'Built-in Risk level: $builtIn',
               style: text.bodySmall,
             ),
+            if (rules.unavailableReason case final String reason)
+              Text(reason, style: text.bodySmall),
             if (rules.unclassified)
               Text(
                 rules.suggestedRisk == null
