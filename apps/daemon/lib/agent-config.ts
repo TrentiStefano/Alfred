@@ -25,6 +25,11 @@ export interface AgentDefinition {
   sourcePath: string;
   modules: readonly AgentModule[];
   connectors: readonly AgentConnector[];
+  /**
+   * The remote Connector ids the definition names; absent when it has no `connectors` list. Only
+   * the Connectors the Agent's Profile may use take effect (see remote-connectors).
+   */
+  remoteConnectors?: readonly string[];
   shareWithMainAgent: ShareWithMainAgent;
 }
 
@@ -171,6 +176,7 @@ function loadAgentDefinition(
   sourcePath: string,
   role: "Main Agent" | "Subagent",
   allConnectors = false,
+  remoteConnectorIds: readonly string[] = [],
 ): AgentDefinition {
   const fail = (problem: string): never => {
     throw new Error(`${role} definition "${sourcePath}" ${problem}.`);
@@ -210,7 +216,16 @@ function loadAgentDefinition(
 
   const main = role === "Main Agent";
   const modules = nameList(frontmatter.modules, AGENT_MODULES, "modules", fail);
-  const connectors = nameList(frontmatter.connectors, AGENT_CONNECTORS, "connectors", fail);
+  const named = nameList(
+    frontmatter.connectors,
+    [...AGENT_CONNECTORS, ...remoteConnectorIds],
+    "connectors",
+    fail,
+  );
+  const isBuiltIn = (name: string): name is AgentConnector =>
+    (AGENT_CONNECTORS as readonly string[]).includes(name);
+  const connectors = named?.filter(isBuiltIn);
+  const remoteConnectors = named?.filter((name) => !isBuiltIn(name));
 
   return {
     name,
@@ -220,6 +235,7 @@ function loadAgentDefinition(
     sourcePath,
     modules: modules ?? (main ? AGENT_MODULES : []),
     connectors: connectors ?? (main && allConnectors ? AGENT_CONNECTORS : []),
+    ...(remoteConnectors === undefined ? {} : { remoteConnectors }),
     shareWithMainAgent: share as ShareWithMainAgent,
   };
 }
@@ -228,8 +244,16 @@ function loadAgentDefinition(
  * Load and validate the Owner's Main Agent definition, a pi-subagents-style Markdown file with YAML
  * frontmatter.
  */
-export function loadMainAgentDefinition(options: ResolveMainAgentOptions = {}): AgentDefinition {
-  return loadAgentDefinition(resolveMainAgentDefinitionPath(options), "Main Agent", true);
+export function loadMainAgentDefinition(
+  options: ResolveMainAgentOptions = {},
+  remoteConnectorIds: readonly string[] = [],
+): AgentDefinition {
+  return loadAgentDefinition(
+    resolveMainAgentDefinitionPath(options),
+    "Main Agent",
+    true,
+    remoteConnectorIds,
+  );
 }
 
 /**
@@ -238,6 +262,7 @@ export function loadMainAgentDefinition(options: ResolveMainAgentOptions = {}): 
  */
 export function loadSubagentDefinitions(
   dir: string,
+  remoteConnectorIds: readonly string[] = [],
 ): { id: string; definition: AgentDefinition }[] {
   if (!existsSync(dir) || !statSync(dir).isDirectory()) return [];
   return readdirSync(dir)
@@ -251,13 +276,21 @@ export function loadSubagentDefinitions(
           `Subagent definition "${sourcePath}" needs a file name of lowercase letters, digits and dashes, other than "main.md".`,
         );
       }
-      return { id, definition: loadAgentDefinition(sourcePath, "Subagent") };
+      return {
+        id,
+        definition: loadAgentDefinition(sourcePath, "Subagent", false, remoteConnectorIds),
+      };
     });
 }
 
 export interface AgentDefinitionsOptions {
   /** The Main Agent definition file of a Profile; by default the Owner's resolves as always. */
   mainAgentPath?: (profileId: string) => string;
+  /**
+   * The ids of the remote Connectors the Owner configured: the only ones an Agent definition's
+   * `connectors` list may name besides the built-in ones.
+   */
+  remoteConnectorIds?: readonly string[];
 }
 
 /**
@@ -289,13 +322,14 @@ export function agentSqlitePath(dataDir: string, profileId: string, agentId: str
  * starting; files changed later take effect on the next start.
  */
 export function openAgentDefinitions(dataDir: string, options: AgentDefinitionsOptions = {}) {
+  const remoteIds = options.remoteConnectorIds ?? [];
   const subagents = new Map<string, { id: string; definition: AgentDefinition }[]>();
-  const owned = loadSubagentDefinitions(subagentsDir(dataDir, OWNER_ID));
+  const owned = loadSubagentDefinitions(subagentsDir(dataDir, OWNER_ID), remoteIds);
   if (owned.length > 0) subagents.set(OWNER_ID, owned);
   const profilesDir = join(dataDir, "profiles");
   if (existsSync(profilesDir)) {
     for (const profileId of readdirSync(profilesDir).sort()) {
-      const defined = loadSubagentDefinitions(subagentsDir(dataDir, profileId));
+      const defined = loadSubagentDefinitions(subagentsDir(dataDir, profileId), remoteIds);
       if (defined.length > 0) subagents.set(profileId, defined);
     }
   }
@@ -310,12 +344,18 @@ export function openAgentDefinitions(dataDir: string, options: AgentDefinitionsO
         options.mainAgentPath(profileId),
         "Main Agent",
         profileId === OWNER_ID,
+        remoteIds,
       );
     } else if (profileId === OWNER_ID) {
-      definition = loadMainAgentDefinition();
+      definition = loadMainAgentDefinition({}, remoteIds);
     } else {
       // Other Profiles' Main Agents share one example definition and the Owner's model.
-      const profileMain = loadAgentDefinition(PROFILE_MAIN_AGENT_PATH, "Main Agent");
+      const profileMain = loadAgentDefinition(
+        PROFILE_MAIN_AGENT_PATH,
+        "Main Agent",
+        false,
+        remoteIds,
+      );
       const model = profileMain.model ?? mainAgent(OWNER_ID).model;
       definition = { ...profileMain, ...(model !== undefined ? { model } : {}) };
     }

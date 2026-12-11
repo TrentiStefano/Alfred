@@ -57,8 +57,18 @@ function agentToolsOf(
 }
 
 /** Who an Agent is, as a remote Connector decides whether it may use it. */
-function accessOf(profileId: string, agent: ProfileAgent): ConnectorAccess {
-  return { owner: profileId === OWNER_ID, main: agent.kind === "main" };
+function accessOf(
+  profileId: string,
+  agent: ProfileAgent,
+  usernameOf: (profileId: string) => string | undefined,
+): ConnectorAccess {
+  const named = agent.definition.remoteConnectors ?? [];
+  return {
+    username: usernameOf(profileId) ?? "",
+    owner: profileId === OWNER_ID,
+    // A Main Agent that names no remote Connector gets all its Profile may use; others, only those named.
+    ...(agent.kind === "main" && named.length === 0 ? {} : { only: named }),
+  };
 }
 
 /**
@@ -105,7 +115,10 @@ export function openProfileRuntimes(
   ) => Promise<AgentRuntime>,
   options: ProfileRuntimesOptions = {},
 ): ProfileAccess {
-  const definitions = openAgentDefinitions(dataDir, options);
+  const definitions = openAgentDefinitions(dataDir, {
+    ...options,
+    remoteConnectorIds: options.remoteConnectors?.configs().map((config) => config.id) ?? [],
+  });
   const store = openProfiles(join(dataDir, "profiles.sqlite"), options);
   const attachments = openAttachments(
     dataDir,
@@ -224,7 +237,9 @@ export function openProfileRuntimes(
           ...(options.remoteConnectors === undefined
             ? {}
             : {
-                connectorTools: options.remoteConnectors.extensionsFor(accessOf(profileId, agent)),
+                connectorTools: options.remoteConnectors.extensionsFor(
+                  accessOf(profileId, agent, (id) => store.usernameOf(id)),
+                ),
               }),
         },
         environment,
@@ -254,7 +269,9 @@ export function openProfileRuntimes(
       tools: agentToolsOf(
         store.approvals.catalog,
         agent,
-        options.remoteConnectors?.toolNamesFor(accessOf(profileId, agent)) ?? [],
+        options.remoteConnectors?.toolNamesFor(
+          accessOf(profileId, agent, (id) => store.usernameOf(id)),
+        ) ?? [],
       ),
       // The Main Agent has one Thread, so each Subagent it may ask has one delegated Thread.
       ...(delegable.has(agent.id)

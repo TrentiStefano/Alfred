@@ -62,10 +62,16 @@ export interface RemoteConnectorsOptions {
 
 /** Who asks for a Connector's Tools: an Agent of a Profile. */
 export interface ConnectorAccess {
+  /** The Profile's username, as `connectors.yaml` lists it. */
+  username: string;
   /** Whether the Profile is the Owner. */
   owner: boolean;
-  /** Whether the Agent is its Profile's Main Agent. */
-  main: boolean;
+  /**
+   * The Connector ids the Agent is limited to: what its definition names, or none for a Subagent
+   * that names none. Absent for a Main Agent that names none, which gets every Connector its
+   * Profile may use.
+   */
+  only?: readonly string[];
 }
 
 interface ConnectedConnector {
@@ -161,9 +167,14 @@ export function createRemoteConnectors(options: RemoteConnectorsOptions) {
     return defineExtension({ name: `connector-${config.id}`, tools });
   }
 
-  /** Whether an Agent may use `config`: the Owner's Main Agent, for now. */
-  function allowed(_config: RemoteConnectorConfig, access: ConnectorAccess): boolean {
-    return access.owner && access.main;
+  /**
+   * Whether an Agent may use `config`. Its Profile must be allowed: the Owner always, another
+   * Profile only when `connectors.yaml` lists its username. The Agent's definition can then only
+   * narrow that, never widen it.
+   */
+  function allowed(config: RemoteConnectorConfig, access: ConnectorAccess): boolean {
+    const profileMayUse = access.owner || config.profiles.includes(access.username);
+    return profileMayUse && (access.only === undefined || access.only.includes(config.id));
   }
 
   return {
