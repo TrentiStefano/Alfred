@@ -1,3 +1,4 @@
+import type { ConnectorAdmin } from "./connectors-config.ts";
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
@@ -15,6 +16,7 @@ import {
   type AgentAppearance,
   type AgentKind,
   type ApprovalRisk,
+  type ConnectorsList,
   type Profile,
   type ShoppingListAccess,
   type ShoppingListItem,
@@ -23,7 +25,7 @@ import type { AgentRuntime } from "./agent-runtime.ts";
 import type { AttachmentStore } from "./attachments.ts";
 import { MAIN_AGENT_ID, OWNER_ID, type AgentOrigin } from "./agent-config.ts";
 export type { AgentOrigin };
-import { SHOPPING_BATCH_TOOL } from "./tool-catalog.ts";
+import { SHOPPING_BATCH_TOOL, createToolCatalog, type ToolCatalog } from "./tool-catalog.ts";
 
 /** The Main Agent in its Thread, for work from before Subagents. */
 const MAIN_AGENT_ORIGIN: AgentOrigin = {
@@ -72,6 +74,8 @@ export interface ProfileStoreOptions {
   now?: () => number;
   /** The Connectors the daemon installs, by name, so the Permissions page shows their Tools as available. */
   enabledConnectors?: readonly string[];
+  /** Every Tool Alfred registers; without it, a catalog of the built-in Tools. */
+  toolCatalog?: ToolCatalog;
 }
 
 export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
@@ -200,7 +204,11 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
   }
 
   const store = {
-    approvals: createApprovalStore(db, options.now, options.enabledConnectors),
+    approvals: createApprovalStore(
+      db,
+      options.now,
+      options.toolCatalog ?? createToolCatalog(options.enabledConnectors),
+    ),
     demoNotes: createDemoNoteStore(db),
     pushSubscriptions: createPushSubscriptionStore(db, digest),
 
@@ -238,6 +246,12 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
       return account === undefined || account.temporary !== 0
         ? undefined
         : { id: account.id, owner: account.id === OWNER_ID };
+    },
+    /** The username of a Profile, as `connectors.yaml` lists it. */
+    usernameOf(profileId: string): string | undefined {
+      const row = db.prepare("SELECT username FROM profiles WHERE id = ?").get(profileId) as
+        { username: string } | undefined;
+      return row?.username;
     },
     appearanceProfile(token: string, username: string | undefined) {
       const account = authenticate(token);
@@ -1129,5 +1143,17 @@ export interface ProfileAccess {
   /** Which of the Profile's Agents owns `threadId`, and which Thread it answers when delegated. */
   agentOfThread(profileId: string, threadId: string): ThreadAgent | undefined;
   waitForIdle?(): Promise<void>;
+  /** The Connectors page's view of every Connector; absent when the daemon has no Connectors. */
+  connectors?: ConnectorsView;
+  /** The Owner's changes to the Connectors; absent when the daemon is not set up to write them. */
+  connectorAdmin?: ConnectorAdmin;
+  /** The names of the Subagents, of any Profile, whose definitions name the Connector `id`. */
+  subagentsNaming?(connectorId: string): string[];
   close(): Promise<void>;
+}
+
+/** What the Owner's Connectors page reads. */
+export interface ConnectorsView {
+  /** Every Connector now, built-in ones first, with the error from the last read of the file. */
+  list(): ConnectorsList;
 }

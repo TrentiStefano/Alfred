@@ -112,10 +112,13 @@ class ToolRules {
     required this.tool,
     required this.label,
     required this.available,
+    this.unavailableReason,
     this.governed = true,
     required this.builtInRisk,
     required this.source,
     required this.baseline,
+    this.unclassified = false,
+    this.suggestedRisk,
     required this.ownerExplicit,
     required this.effectiveRisk,
     required this.standingAllowed,
@@ -134,12 +137,15 @@ class ToolRules {
       tool: data['tool'] as String,
       label: data['label'] as String,
       available: data['available'] as bool,
+      unavailableReason: data['unavailableReason'] as String?,
       governed: data['governed'] as bool,
       builtInRisk: data['builtInRisk'] as String?,
       source: source == null
           ? null
           : ToolSource(source['kind'] as String, source['name'] as String),
       baseline: data['baseline'] as String?,
+      unclassified: data['unclassified'] as bool? ?? false,
+      suggestedRisk: data['suggestedRisk'] as String?,
       ownerExplicit: data['ownerExplicit'] as bool,
       effectiveRisk: data['effectiveRisk'] as String,
       standingAllowed: data['standingAllowed'] as bool,
@@ -168,6 +174,10 @@ class ToolRules {
   /// disabled Connector or one Alfred no longer knows; its rules are kept.
   final bool available;
 
+  /// Why a Connector Tool can't be used now (its server is down or refuses
+  /// the token); null when it can, or when the Tool is simply not registered.
+  final String? unavailableReason;
+
   /// Whether the Approval rules decide this Tool's calls. One they never route
   /// is listed, but its rules can't be changed.
   final bool governed;
@@ -176,6 +186,14 @@ class ToolRules {
 
   /// The Owner's baseline for every Profile, or null when the built-in Risk level applies.
   final String? baseline;
+
+  /// Whether a remote Connector's Tool still has no Owner baseline, so it stays
+  /// destructive until classified.
+  final bool unclassified;
+
+  /// The Risk level Alfred suggests for an unclassified Tool; applied only when
+  /// the Owner accepts it.
+  final String? suggestedRisk;
   final bool ownerExplicit;
   final String effectiveRisk;
 
@@ -234,6 +252,83 @@ class PermissionsPage {
   /// Whether to tell the Profile, once, that its per-list Shopping List
   /// Standing Approval was removed and it may grant one again here.
   final bool regrantNotice;
+}
+
+/// One Connector on the Owner's Connectors page. Never carries a secret.
+class ConnectorEntry {
+  const ConnectorEntry({
+    required this.id,
+    required this.name,
+    required this.url,
+    required this.status,
+    required this.builtIn,
+    required this.toolCount,
+    required this.unclassifiedCount,
+    this.hasSecret = false,
+    this.profiles = const <String>[],
+  });
+
+  factory ConnectorEntry.fromJson(Object? value) {
+    final Map<String, Object?> data = value! as Map<String, Object?>;
+    return ConnectorEntry(
+      id: data['id']! as String,
+      name: data['name']! as String,
+      url: data['url'] as String?,
+      status: data['status']! as String,
+      builtIn: data['builtIn']! as bool,
+      toolCount: data['toolCount']! as int,
+      unclassifiedCount: data['unclassifiedCount']! as int,
+      hasSecret: data['hasSecret'] as bool? ?? false,
+      profiles: (data['profiles'] as List<Object?>? ?? <Object?>[])
+          .cast<String>(),
+    );
+  }
+
+  final String id;
+  final String name;
+
+  /// Where its MCP server listens; a built-in Connector has none.
+  final String? url;
+
+  /// `connected`, `unreachable`, `token_rejected` or `not_enabled`.
+  final String status;
+  final bool builtIn;
+  final int toolCount;
+
+  /// Tools with no Owner Risk level yet, which stay `destructive`.
+  final int unclassifiedCount;
+
+  /// Whether a token is stored for it. The token itself is never sent back.
+  final bool hasSecret;
+
+  /// Usernames, besides the Owner, that may use it.
+  final List<String> profiles;
+}
+
+/// How a test connection ended: `ok`, `unreachable`, `token_rejected` or
+/// `not_mcp`, with the Tool names the server offers when it worked.
+class ConnectorTestResult {
+  const ConnectorTestResult(this.result, this.tools);
+
+  factory ConnectorTestResult.fromJson(Object? value) {
+    final Map<String, Object?> data = value! as Map<String, Object?>;
+    return ConnectorTestResult(
+      data['result']! as String,
+      (data['tools']! as List<Object?>).cast<String>(),
+    );
+  }
+
+  final String result;
+  final List<String> tools;
+}
+
+/// What the Connectors page shows: every Connector and why the last edit of
+/// `connectors.yaml` was not applied, if it was not.
+class ConnectorsPage {
+  const ConnectorsPage(this.connectors, {required this.configError});
+
+  final List<ConnectorEntry> connectors;
+  final String? configError;
 }
 
 /// One of the signed-in Profile's Agents, as the daemon lists it.
@@ -452,6 +547,88 @@ class ProfileClient {
     );
   }
 
+  /// The Owner's Connectors; the daemon refuses every other Profile.
+  Future<ConnectorsPage> loadConnectors(String token) async {
+    final Map<String, Object?> result = await _request(
+      '/auth/connectors',
+      token: token,
+    ) as Map<String, Object?>;
+    return ConnectorsPage(
+      (result['connectors']! as List<Object?>)
+          .map(ConnectorEntry.fromJson)
+          .toList(growable: false),
+      configError: result['configError'] as String?,
+    );
+  }
+
+  /// Adds a Connector. The token is sent once and never read back.
+  Future<ConnectorEntry> createConnector(
+    String token, {
+    required String name,
+    required String url,
+    String? connectorToken,
+    List<String> profiles = const <String>[],
+  }) async => ConnectorEntry.fromJson(
+    await _request(
+      '/auth/connectors',
+      token: token,
+      body: <String, Object?>{
+        'name': name,
+        'url': url,
+        if (connectorToken != null && connectorToken.isNotEmpty)
+          'token': connectorToken,
+        'profiles': profiles,
+      },
+    ),
+  );
+
+  /// Changes a Connector; without [connectorToken] its stored token is kept.
+  Future<ConnectorEntry> updateConnector(
+    String token,
+    String id, {
+    required String name,
+    required String url,
+    String? connectorToken,
+    required List<String> profiles,
+  }) async => ConnectorEntry.fromJson(
+    await _request(
+      '/auth/connectors/$id',
+      token: token,
+      method: 'PUT',
+      body: <String, Object?>{
+        'name': name,
+        'url': url,
+        if (connectorToken != null && connectorToken.isNotEmpty)
+          'token': connectorToken,
+        'profiles': profiles,
+      },
+    ),
+  );
+
+  Future<void> removeConnector(String token, String id) async {
+    await _request('/auth/connectors/$id', token: token, method: 'DELETE');
+  }
+
+  /// Tries a draft Connector without saving it. With [id] and no
+  /// [connectorToken], the daemon uses the token stored for that Connector.
+  Future<ConnectorTestResult> testConnector(
+    String token, {
+    required String url,
+    String? connectorToken,
+    String? id,
+  }) async => ConnectorTestResult.fromJson(
+    await _request(
+      '/auth/connectors/test',
+      token: token,
+      body: <String, Object?>{
+        'url': url,
+        if (connectorToken != null && connectorToken.isNotEmpty)
+          'token': connectorToken,
+        'id': ?id,
+      },
+    ),
+  );
+
   Future<List<ToolRules>> loadPermissions(String token) async =>
       (await loadPermissionsPage(token)).tools;
 
@@ -489,6 +666,22 @@ class ProfileClient {
       body: change,
     ) as Map<String, Object?>;
     return ToolRules.fromJson(result['tool']);
+  }
+
+  /// Sets each unclassified Tool of the Connector named [connector] to its
+  /// suggested Risk level as the Owner's baseline. Returns the Tools it changed.
+  Future<List<ToolRules>> acceptSuggestedLevels(
+    String token,
+    String connector,
+  ) async {
+    final Map<String, Object?> result = await _request(
+      '/auth/permissions/accept-suggestions',
+      token: token,
+      body: <String, Object?>{'connector': connector},
+    ) as Map<String, Object?>;
+    return (result['tools']! as List<Object?>)
+        .map(ToolRules.fromJson)
+        .toList(growable: false);
   }
 
   /// The rule-change history the signed-in Profile may read, oldest first:

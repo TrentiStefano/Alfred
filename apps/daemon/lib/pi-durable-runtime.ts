@@ -69,15 +69,16 @@ import {
   projectRunFailure,
 } from "./pi-projection.ts";
 import { sanitizeErrorMessage } from "./sanitize-error.ts";
-import { MODEL_CANNOT_SEE_IMAGES, type AttachmentStore } from "./attachments.ts";
+import { MODEL_CANNOT_SEE_IMAGES, toRef, type AttachmentStore } from "./attachments.ts";
+import type { ConnectorAttachments } from "./paperless-tools.ts";
 import type { AgentEnvironment } from "./environment.ts";
 import { createSearxngConnector } from "./searxng.ts";
+import { UNTRUSTED_DATA_INSTRUCTIONS, type ConnectorExtension } from "./remote-connectors.ts";
 import { createShoppingListTools } from "./shopping-list-tools.ts";
 import type { ProfileStore } from "./profiles.ts";
 import type { ApprovalStore } from "./approvals.ts";
 import { ApprovalAnswered, createApprovalGate, isApprovalRefusal } from "./approval-gate.ts";
 import { createSaveNoteTool, type DemoNoteStore } from "./demo-note-tool.ts";
-import { GATED_TOOLS } from "./tool-catalog.ts";
 import {
   DELEGATE_TOOL_NAME,
   DelegationSettled,
@@ -134,6 +135,16 @@ export interface PiDurableAgentRuntimeOptions {
   agent?: Pick<ProfileAgent, "id" | "threadId" | "definition" | "subagents"> & {
     /** A Main Agent's way to its Profile's Subagents; with it, the Agent gets the `delegate` Tool. */
     delegation?: Delegation;
+    /** The remote Connectors' Tools the Agent may use; their results reach it as untrusted data. */
+    connectorTools?: readonly ConnectorExtension[];
+    /**
+     * The Connector extensions the Agent may have now, and a way to hear when they change: a
+     * runtime built before a Connector came back, or before its server listed a new Tool, picks the
+     * change up for its next request. Without them, `connectorTools` is all the runtime gets.
+     */
+    currentConnectorTools?: () => readonly ConnectorExtension[];
+    onConnectorToolsChange?: (listener: () => void) => () => void;
+    connectorAttachmentTools?: (attachments: ConnectorAttachments) => readonly ConnectorExtension[];
   };
   threadId?: string;
   agentDefinitionPath?: string;
@@ -155,6 +166,14 @@ export interface PiDurableAgentRuntimeOptions {
   approvals?: { store: ApprovalStore; notes?: DemoNoteStore; profileId: string };
   /** The Profile's Attachments, which the Agent lists and reads with its built-in Tools. */
   attachments?: { store: AttachmentStore; profileId: string };
+}
+
+/** The Agent's instructions, with the rule for Connector results when it has remote Connectors. */
+function withConnectorInstructions(instructions: string, hasConnectors: boolean): string | null {
+  if (!hasConnectors) return instructions.length > 0 ? instructions : null;
+  return instructions.length > 0
+    ? `${instructions}\n\n${UNTRUSTED_DATA_INSTRUCTIONS}`
+    : UNTRUSTED_DATA_INSTRUCTIONS;
 }
 
 interface NativeProviderRegistry {
@@ -435,7 +454,54 @@ export async function createPiDurableAgentRuntime(
   if (searxng !== undefined) {
     registry.install(searxng.extension);
   }
+  const connectorTools = options.agent?.connectorTools ?? [];
+  /** The Connector extensions installed now, by name, so a change can replace and remove them. */
+  const installedConnectorExtensions = new Map<string, ConnectorExtension>();
+  let connectorAttachmentHost: ConnectorAttachments | undefined;
+  function syncConnectorExtensions(): void {
+    const wanted = [
+      ...(options.agent?.currentConnectorTools?.() ?? connectorTools),
+      ...(connectorAttachmentHost === undefined
+        ? []
+        : (options.agent?.connectorAttachmentTools?.(connectorAttachmentHost) ?? [])),
+    ];
+    const names = new Set(wanted.map((extension) => extension.name));
+    for (const [name, extension] of [...installedConnectorExtensions]) {
+      if (names.has(name)) continue;
+      registry.uninstall(extension);
+      installedConnectorExtensions.delete(name);
+    }
+    for (const extension of wanted) {
+      registry.install(extension);
+      installedConnectorExtensions.set(extension.name, extension);
+    }
+  }
+  syncConnectorExtensions();
+  const stopConnectorChanges = options.agent?.onConnectorToolsChange?.(syncConnectorExtensions);
   if (options.attachments !== undefined) {
+    const { store, profileId } = options.attachments;
+    const reader = { agentId, isMain: agentId === MAIN_AGENT_ID };
+    connectorAttachmentHost = {
+      read: (id) => {
+        const file = store.fileFor(profileId, reader, id);
+        return file === undefined ? undefined : { name: file.attachment.name, bytes: file.bytes };
+      },
+      create: async (conversationId, name, bytes, mediaTypeHint) => {
+        const threadId = threadOf(conversationId) ?? mainThreadId;
+        return toRef(
+          await store.add(profileId, {
+            name,
+            mediaType: mediaTypeHint,
+            bytes,
+            source: "agent",
+            agentId,
+            threadId,
+          }),
+        );
+      },
+    };
+    syncConnectorExtensions();
+
     registry.install(
       createAttachmentTools(
         options.attachments.store,
@@ -479,7 +545,7 @@ export async function createPiDurableAgentRuntime(
         profileId,
         origin,
         threadOf,
-        tools: GATED_TOOLS,
+        tools: { get: (name) => store.catalog.gated(name) },
         ...(options.attachments !== undefined ? { attachments: options.attachments.store } : {}),
       }),
     );
@@ -521,7 +587,10 @@ export async function createPiDurableAgentRuntime(
     options.model ?? resolveModelRef(options.modelSpec ?? agentDef.model, currentModels);
 
   const agentChange: AgentChange = {
-    instructions: agentDef.instructions.length > 0 ? agentDef.instructions : null,
+    instructions: withConnectorInstructions(
+      agentDef.instructions,
+      connectorTools.length > 0 || options.agent?.onConnectorToolsChange !== undefined,
+    ),
     model: configuredModel ?? null,
   };
   await conversation.configure(agentChange, BACKGROUND_CONTEXT);
@@ -566,6 +635,7 @@ export async function createPiDurableAgentRuntime(
       (id) =>
         delegation?.subagentName?.(id) ??
         delegation?.subagents.find((subagent) => subagent.id === id)?.name,
+      options.approvals?.store.catalog,
     );
   }
 
@@ -1354,6 +1424,7 @@ export async function createPiDurableAgentRuntime(
     close(): Promise<void> {
       closePromise ??= (async () => {
         unsubscribeApprovals?.();
+        stopConnectorChanges?.();
         changeListeners.clear();
         for (const pending of views.values()) {
           const view = await pending.catch(() => undefined);

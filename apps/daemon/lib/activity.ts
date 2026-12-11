@@ -7,7 +7,9 @@ import {
 } from "./attachment-tools.ts";
 import { DELEGATE_TOOL_NAME, delegateCallDetails } from "./delegation.ts";
 import { HANDOFF_TOOL_NAME } from "./handoff-tool.ts";
-import { catalogTool } from "./tool-catalog.ts";
+import { createToolCatalog, type ToolCatalog } from "./tool-catalog.ts";
+
+const BUILT_IN_CATALOG = createToolCatalog();
 
 export const THINKING_LABEL = "Thinking…";
 export const WORKING_LABEL = "Working…";
@@ -21,8 +23,8 @@ const NON_CATALOG_LABELS: ReadonlyMap<string, string> = new Map([
 ]);
 
 /** The status line's action label for a running Tool; a Tool without one gets a generic label. */
-export function toolActivityLabel(tool: string): string {
-  return catalogTool(tool)?.activityLabel ?? NON_CATALOG_LABELS.get(tool) ?? WORKING_LABEL;
+export function toolActivityLabel(tool: string, catalog: ToolCatalog = BUILT_IN_CATALOG): string {
+  return catalog.get(tool)?.activityLabel ?? NON_CATALOG_LABELS.get(tool) ?? WORKING_LABEL;
 }
 
 /** The status line's label while the Main Agent waits for a Subagent's answer. */
@@ -39,6 +41,7 @@ export function agentActivity(
   agentId: string,
   live: LiveState | undefined,
   subagentName: (id: string) => string | undefined,
+  catalog?: ToolCatalog,
 ): AgentActivity | undefined {
   if (live?.run === undefined) return undefined;
   const slot = live.tools?.find((candidate) => candidate.status !== "done");
@@ -55,5 +58,5 @@ export function agentActivity(
   if (slot.status === "sleeping" || slot.status === "waiting") {
     return { agentId, label: WAITING_FOR_APPROVAL_LABEL };
   }
-  return { agentId, label: toolActivityLabel(slot.name) };
+  return { agentId, label: toolActivityLabel(slot.name, catalog) };
 }

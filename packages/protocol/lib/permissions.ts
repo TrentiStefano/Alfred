@@ -24,12 +24,27 @@ export const ToolRulesSchema = z.strictObject({
   label: z.string().min(1),
   available: z.boolean(),
   /**
+   * For a remote Connector's Tool that can't be used now: why, in plain words (its server can't be
+   * reached, or it refuses the token). The Tool and its rules stay listed.
+   */
+  unavailableReason: z.string().exactOptional(),
+  /**
    * Whether these rules decide the Tool's calls. A Tool they never route (such as a Shopping List
    * Tool whose batch asks when it is added) is listed, but its rules can't be changed.
    */
   governed: z.boolean(),
   builtInRisk: RiskLevelSchema.exactOptional(),
   source: ToolSourceSchema.exactOptional(),
+  /**
+   * Whether a remote Connector's Tool still has no Owner baseline, so it stays `destructive` until
+   * the Owner classifies it or accepts its suggested level.
+   */
+  unclassified: z.boolean(),
+  /**
+   * The Risk level Alfred suggests for an unclassified Tool, from its known server's table or the
+   * server's hints. Only a suggestion: it applies when the Owner accepts it.
+   */
+  suggestedRisk: RiskLevelSchema.exactOptional(),
   /** The Owner's baseline for every Profile, or `null` when the built-in Risk level applies. */
   baseline: RiskLevelSchema.nullable(),
   /** Whether every call to the Tool needs the Owner's own Approval. */
@@ -120,6 +135,18 @@ export const RuleChangeRequestSchema = z.discriminatedUnion("kind", [
   }),
 ]);
 export type RuleChangeRequest = z.infer<typeof RuleChangeRequestSchema>;
+
+/**
+ * `POST /auth/permissions/accept-suggestions` (Owner only): sets the suggested Risk level as the
+ * Owner's baseline for each unclassified Tool of the Connector named `connector` (its display
+ * name, as `source.name`). Each change is recorded in the rule history like any `risk_level` change.
+ */
+export const AcceptSuggestionsRequestSchema = z.strictObject({ connector: z.string().min(1) });
+export type AcceptSuggestionsRequest = z.infer<typeof AcceptSuggestionsRequestSchema>;
+
+/** The Tools whose baselines the request set, with their rules as the Owner now sees them. */
+export const AcceptedSuggestionsSchema = z.strictObject({ tools: z.array(ToolRulesSchema) });
+export type AcceptedSuggestions = z.infer<typeof AcceptedSuggestionsSchema>;
 
 /** Why a rule change was refused, as `{ error: code }`. */
 export const RuleChangeRefusalCodeSchema = z.enum([

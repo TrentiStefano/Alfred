@@ -9,6 +9,16 @@ export interface CatalogTool {
   readonly activityLabel: string;
   readonly risk: RiskLevel;
   readonly source: ToolSource;
+  /**
+   * For a remote Connector's Tool: the Risk level Alfred suggests, from its known server's table
+   * or the server's hints. It never applies by itself: the Tool is `destructive` until classified.
+   */
+  readonly suggestedRisk?: RiskLevel;
+  /**
+   * For a remote Connector's Tool that Alfred itself provides (not the server): its `risk` is
+   * Alfred's own decision, so it is never unclassified and needs no suggestion.
+   */
+  readonly fixedRisk?: true;
 }
 
 const NOTES_DEMO: ToolSource = { kind: "module", name: "Notes demo" };
@@ -50,13 +60,8 @@ export const SEARXNG_SEARCH_TOOL = {
   source: SEARXNG,
 } as const satisfies CatalogTool;
 
-/**
- * Every Tool the daemon can register for an Agent. Agents' runtimes start lazily, so this list is
- * static: the Permissions page and the Approval gate both read it. A Tool of a Connector the daemon
- * doesn't install, or one missing from this list whose rules are still stored, shows as
- * "Not available".
- */
-export const TOOL_CATALOG: readonly CatalogTool[] = [
+/** The Tools Alfred builds in: its Modules' and its built-in Connectors'. */
+const BUILT_IN_TOOLS: readonly CatalogTool[] = [
   SAVE_NOTE_TOOL,
   DELETE_NOTE_TOOL,
   {
@@ -84,36 +89,125 @@ export const TOOL_CATALOG: readonly CatalogTool[] = [
   SEARXNG_SEARCH_TOOL,
 ];
 
-const BY_NAME = new Map(TOOL_CATALOG.map((tool) => [tool.name, tool]));
-
-/** The catalog entry for `name`, or `undefined` when Alfred no longer registers it. */
-export function catalogTool(name: string): CatalogTool | undefined {
-  return BY_NAME.get(name);
-}
-
 /**
- * The Tools whose calls the Approval gate routes by the shared rules. A Shopping List batch is
- * routed by the same rules when it is submitted, since it parks as a batch rather than a call.
+ * The built-in Tools whose calls the Approval gate routes by the shared rules. A Shopping List
+ * batch is routed by the same rules when it is submitted, since it parks as a batch rather than a
+ * call.
  */
-export const GATED_TOOLS: ReadonlyMap<string, CatalogTool> = new Map(
-  [SAVE_NOTE_TOOL, DELETE_NOTE_TOOL, SEARXNG_SEARCH_TOOL].map((tool) => [tool.name, tool]),
+const GATED_BUILT_IN: ReadonlySet<string> = new Set(
+  [SAVE_NOTE_TOOL, DELETE_NOTE_TOOL, SEARXNG_SEARCH_TOOL].map((tool) => tool.name),
 );
 
 /**
- * Whether the shared rules decide calls to the catalog Tool `name`: the gate's Tools and the
- * Shopping List batch. The other Shopping List Tools are never routed, so rules for them would do
- * nothing.
+ * Every Tool the daemon can register for an Agent: the built-in ones, then each remote Connector's,
+ * which change while the daemon runs. The Permissions page, the Approval gate and the status line
+ * all read it. A Tool of a Connector the daemon doesn't install, or one no longer registered whose
+ * rules are still stored, shows as "Not available".
  */
-export function isGoverned(name: string): boolean {
-  return GATED_TOOLS.has(name) || name === SHOPPING_BATCH_TOOL.name;
+export interface ToolCatalog {
+  /** Every Tool registered now, built-in ones first. */
+  all(): readonly CatalogTool[];
+  /** The entry for `name`, or `undefined` when Alfred no longer registers it. */
+  get(name: string): CatalogTool | undefined;
+  /**
+   * The entry for `name` when the Approval gate routes its calls by the shared rules, labelled as
+   * its Approval card shows it.
+   */
+  gated(name: string): CatalogTool | undefined;
+  /**
+   * Whether the shared rules decide calls to the catalog Tool `name`: the gate's Tools and the
+   * Shopping List batch. The other Shopping List Tools are never routed, so rules for them would
+   * do nothing.
+   */
+  isGoverned(name: string): boolean;
+  /**
+   * Whether the daemon installs the Tool `name` now: a Module's Tools always, a built-in
+   * Connector's while it is enabled, a remote Connector's while it is registered.
+   */
+  isInstalled(name: string): boolean;
+  /** Whether `name` is a Tool a remote Connector registers now, which the Owner must classify. */
+  isRemote(name: string): boolean;
+  /**
+   * Why a remote Connector's Tool can't be used now (its server is down or refuses the token), or
+   * `undefined` when it can. The Tool stays in the catalog so its rules stay visible.
+   */
+  unavailableReason(name: string): string | undefined;
+  /** Mark a remote Connector's Tools unusable for `reason`, or usable again with `null`. */
+  setConnectorUnavailable(connector: string, reason: string | null): void;
+  /**
+   * Say why the Tools of the remote Connector `connectorId` are unknown: it never answered, so
+   * none are registered, but rules stored for its Tools (named `<id>_…`) show `reason`. `null`
+   * clears it.
+   */
+  setConnectorSilent(connectorId: string, reason: string | null): void;
+  /** Replace the Tools a remote Connector registers, by its source name; `[]` removes them. */
+  setConnectorTools(connector: string, tools: readonly CatalogTool[]): void;
+  /** Hear every change to the registered Tools; returns a function that stops listening. */
+  onChange(listener: () => void): () => void;
 }
 
-/**
- * Whether the daemon installs `tool`: a Module's Tools always, a Connector's only while that
- * Connector is among `enabledConnectors`, by name.
- */
-export function isInstalled(tool: CatalogTool, enabledConnectors: readonly string[]): boolean {
-  return tool.source.kind === "module" || enabledConnectors.includes(tool.source.name);
+/** A catalog holding the built-in Tools; `enabledConnectors` names the built-in Connectors installed. */
+export function createToolCatalog(enabledConnectors: readonly string[] = []): ToolCatalog {
+  const connectorTools = new Map<string, readonly CatalogTool[]>();
+  const unavailable = new Map<string, string>();
+  const silent = new Map<string, string>();
+  const listeners = new Set<() => void>();
+  let byName = new Map(BUILT_IN_TOOLS.map((tool) => [tool.name, tool]));
+  let remote = new Set<string>();
+
+  function gated(name: string): CatalogTool | undefined {
+    const tool = byName.get(name);
+    if (tool === undefined) return undefined;
+    if (GATED_BUILT_IN.has(name)) return tool;
+    // An Approval card names a remote Connector's Tool with its Connector: "Paperless · Delete…".
+    return remote.has(name) ? { ...tool, label: `${tool.source.name} · ${tool.label}` } : undefined;
+  }
+
+  return {
+    all: () => [...byName.values()],
+    get: (name) => byName.get(name),
+    gated,
+    isGoverned: (name) => gated(name) !== undefined || name === SHOPPING_BATCH_TOOL.name,
+    isRemote: (name) => remote.has(name),
+    unavailableReason(name) {
+      const tool = byName.get(name);
+      if (tool === undefined) {
+        for (const [id, reason] of silent) if (name.startsWith(`${id}_`)) return reason;
+        return undefined;
+      }
+      return remote.has(name) ? unavailable.get(tool.source.name) : undefined;
+    },
+    setConnectorSilent(connectorId, reason) {
+      if (reason === null) silent.delete(connectorId);
+      else silent.set(connectorId, reason);
+    },
+    setConnectorUnavailable(connector, reason) {
+      if (reason === null) unavailable.delete(connector);
+      else unavailable.set(connector, reason);
+      for (const listener of listeners) listener();
+    },
+    isInstalled(name) {
+      const tool = byName.get(name);
+      if (tool === undefined) return false;
+      return (
+        tool.source.kind === "module" ||
+        (remote.has(name) && !unavailable.has(tool.source.name)) ||
+        enabledConnectors.includes(tool.source.name)
+      );
+    },
+    setConnectorTools(connector, tools) {
+      if (tools.length === 0) connectorTools.delete(connector);
+      else connectorTools.set(connector, tools);
+      const registered = [...connectorTools.values()].flat();
+      byName = new Map([...BUILT_IN_TOOLS, ...registered].map((tool) => [tool.name, tool]));
+      remote = new Set(registered.map((tool) => tool.name));
+      for (const listener of listeners) listener();
+    },
+    onChange(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
 }
 
 /** The Module each Agent-definition Module name stands for. */

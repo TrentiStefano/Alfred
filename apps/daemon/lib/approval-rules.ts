@@ -10,7 +10,7 @@ import type {
   StandingCall,
   ToolRules,
 } from "@alfred/protocol";
-import { TOOL_CATALOG, catalogTool, isGoverned, isInstalled } from "./tool-catalog.ts";
+import type { ToolCatalog } from "./tool-catalog.ts";
 import { OWNER_ID, type AgentOrigin } from "./agent-config.ts";
 
 /**
@@ -110,8 +110,8 @@ interface HistoryRow {
 export function createApprovalRules(
   db: DatabaseSync,
   now: () => number,
-  /** The Connectors the daemon installs, by name; their Tools show as available. */
-  enabledConnectors: readonly string[] = [],
+  /** Every Tool Alfred registers; Tools missing from it show as "Not available". */
+  catalog: ToolCatalog,
 ) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS tool_risk_levels (
@@ -204,7 +204,7 @@ export function createApprovalRules(
 
   function declaredRisk(tool: string): RiskLevel {
     // A Tool nobody classified is `destructive` (glossary: Risk level).
-    return catalogTool(tool)?.risk ?? "destructive";
+    return catalog.get(tool)?.risk ?? "destructive";
   }
 
   /** The Risk level for every Profile: the Owner's baseline, else the built-in one. */
@@ -236,7 +236,7 @@ export function createApprovalRules(
   }
 
   function known(tool: string): boolean {
-    return catalogTool(tool) !== undefined || toolsWithRules().includes(tool);
+    return catalog.get(tool) !== undefined || toolsWithRules().includes(tool);
   }
 
   /** The stricter Risk level `profileId` set for its own calls to `tool`, if any. */
@@ -260,14 +260,23 @@ export function createApprovalRules(
   }
 
   function rulesOf(tool: string, viewerId: string): StoredToolRules {
-    const entry = catalogTool(tool);
+    const entry = catalog.get(tool);
+    const base = baseline(tool);
+    const unclassified =
+      entry !== undefined && catalog.isRemote(tool) && entry.fixedRisk !== true && base === null;
+    const unavailableReason = catalog.unavailableReason(tool);
     return {
       tool,
       label: entry?.label ?? tool,
-      available: entry !== undefined && isInstalled(entry, enabledConnectors),
-      governed: entry === undefined || isGoverned(tool),
+      available: catalog.isInstalled(tool),
+      ...(unavailableReason === undefined ? {} : { unavailableReason }),
+      governed: entry === undefined || catalog.isGoverned(tool),
       ...(entry === undefined ? {} : { builtInRisk: entry.risk, source: entry.source }),
-      baseline: baseline(tool),
+      unclassified,
+      ...(unclassified && entry.suggestedRisk !== undefined
+        ? { suggestedRisk: entry.suggestedRisk }
+        : {}),
+      baseline: base,
       ownerExplicit: ownerExplicit(tool),
       effectiveRisk: effectiveRisk(viewerId, tool, declaredRisk(tool)),
       ownRisk: ownRisk(tool, viewerId),
@@ -460,7 +469,7 @@ export function createApprovalRules(
   /** Checks, applies and records `request` inside the caller's transaction. */
   function applyChange(actor: RuleActor, request: RuleChangeRequest): number | undefined {
     if (!known(request.tool)) throw new RuleChangeRefusal("rule_unknown_tool");
-    if (catalogTool(request.tool) !== undefined && !isGoverned(request.tool)) {
+    if (catalog.get(request.tool) !== undefined && !catalog.isGoverned(request.tool)) {
       throw new RuleChangeRefusal("rule_not_governed");
     }
     return apply(actor, request);
@@ -473,31 +482,51 @@ export function createApprovalRules(
     if (row !== undefined) announce(toChange(row), row.target_id);
   }
 
+  /**
+   * Change one rule as `actor`, record it in the history and announce it. A change that leaves the
+   * rule as it was records nothing. Never settles a waiting Approval: the gate reads the rules in
+   * force when each call runs. Returns the Tool's rules as `actor` now sees them.
+   */
+  function change(actor: RuleActor, request: RuleChangeRequest): StoredToolRules {
+    db.exec("BEGIN IMMEDIATE");
+    let recorded: number | undefined;
+    try {
+      recorded = applyChange(actor, request);
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+    announceRecorded(recorded);
+    return rulesOf(request.tool, actor === "alfred" ? OWNER_ID : actor.id);
+  }
+
   return {
     /** Every Tool Alfred knows, then Tools that keep rules but are no longer registered. */
     toolRules(viewerId: string): StoredToolRules[] {
-      const registered = TOOL_CATALOG.map((tool) => tool.name);
-      const unavailable = toolsWithRules().filter((tool) => catalogTool(tool) === undefined);
+      const registered = catalog.all().map((tool) => tool.name);
+      const unavailable = toolsWithRules().filter((tool) => catalog.get(tool) === undefined);
       return [...registered, ...unavailable].map((tool) => rulesOf(tool, viewerId));
     },
 
+    change,
+
     /**
-     * Change one rule as `actor`, record it in the history and announce it. A change that leaves the
-     * rule as it was records nothing. Never settles a waiting Approval: the gate reads the rules in
-     * force when each call runs. Returns the Tool's rules as `actor` now sees them.
+     * Sets, as the Owner's baseline, the suggested Risk level of each Tool of the remote Connector
+     * named `connector` that has no baseline yet and has a suggestion. Each goes through `change`, so
+     * each is recorded in the history. Owner only. Returns the changed Tools' rules.
      */
-    change(actor: RuleActor, request: RuleChangeRequest): StoredToolRules {
-      db.exec("BEGIN IMMEDIATE");
-      let recorded: number | undefined;
-      try {
-        recorded = applyChange(actor, request);
-        db.exec("COMMIT");
-      } catch (error) {
-        db.exec("ROLLBACK");
-        throw error;
+    acceptSuggestedLevels(actor: RuleActor, connector: string): StoredToolRules[] {
+      ownerOnly(actor);
+      const accepted: StoredToolRules[] = [];
+      for (const tool of catalog.all()) {
+        if (!catalog.isRemote(tool.name) || tool.source.name !== connector) continue;
+        if (tool.suggestedRisk === undefined || baseline(tool.name) !== null) continue;
+        accepted.push(
+          change(actor, { kind: "risk_level", tool: tool.name, risk: tool.suggestedRisk }),
+        );
       }
-      announceRecorded(recorded);
-      return rulesOf(request.tool, actor === "alfred" ? OWNER_ID : actor.id);
+      return accepted;
     },
 
     /**

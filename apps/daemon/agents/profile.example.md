@@ -3,7 +3,9 @@ name: Alfred
 description: Main Agent for an Alfred Profile.
 # The Shopping List Tools belong to a Shopping Subagent (agents/subagents/shopping.example.md).
 modules: [demo-notes]
-# No Connectors: as before, only the Owner's Main Agent searches the web (SearXNG).
+# No Connectors named: this Main Agent gets every remote Connector its Profile may use (set by the
+# Owner in Settings → Connectors), and no web search. A Subagent gets only the Connectors it names
+# here: SearXNG or the id of a remote Connector, such as `connectors: [paperless]`.
 connectors: []
 ---
 

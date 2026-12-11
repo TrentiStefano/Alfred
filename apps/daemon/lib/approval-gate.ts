@@ -29,7 +29,8 @@ export interface ApprovalGateOptions {
   origin: AgentOrigin;
   /** The Thread a conversation of the Harness serves, such as a Subagent's delegated Thread. */
   threadOf?: (conversationId: string) => string | undefined;
-  tools: ReadonlyMap<string, GatedTool>;
+  /** The Tools whose calls the gate routes, by name. */
+  tools: Pick<ReadonlyMap<string, GatedTool>, "get">;
   /** Where the Attachments a call refers to are looked up, to show and pin them. */
   attachments?: AttachmentStore;
 }

@@ -1,8 +1,9 @@
 import { join } from "node:path";
-import { DEFAULT_MAIN_THREAD_ID } from "@alfred/protocol";
+import { DEFAULT_MAIN_THREAD_ID, type ConnectorListing } from "@alfred/protocol";
 import type { AgentRuntime } from "./agent-runtime.ts";
 import {
   MAIN_AGENT_ID,
+  OWNER_ID,
   agentSqlitePath,
   openAgentDefinitions,
   profileDir,
@@ -21,10 +22,14 @@ import { openAttachments, type AttachmentReader, type AttachmentStore } from "./
 import {
   openProfiles,
   type AgentListing,
+  type ConnectorsView,
   type ProfileAccess,
   type ProfileStoreOptions,
 } from "./profiles.ts";
-import { TOOL_CATALOG, agentHasTool } from "./tool-catalog.ts";
+import type { ConnectorAdmin } from "./connectors-config.ts";
+import type { ConnectorAttachments } from "./paperless-tools.ts";
+import type { ConnectorAccess, ConnectorExtension, RemoteConnectors } from "./remote-connectors.ts";
+import { SEARXNG_SEARCH_TOOL, agentHasTool, type ToolCatalog } from "./tool-catalog.ts";
 
 export interface ProfileRuntimesOptions extends ProfileStoreOptions, AgentDefinitionsOptions {
   /**
@@ -32,17 +37,61 @@ export interface ProfileRuntimesOptions extends ProfileStoreOptions, AgentDefini
    * Without it, no Agent gets Connectors.
    */
   environments?: EnvironmentHost;
+  /** The remote Connectors the Owner configured; each Agent gets the ones it may use. */
+  remoteConnectors?: RemoteConnectors;
+  /** Writes the Owner's Connector changes (Settings → Connectors); without it they are refused. */
+  connectorAdmin?: ConnectorAdmin;
 }
 
-/** The catalog Tools an Agent has, from the Modules and Connectors it names. */
-function agentToolsOf(agent: ProfileAgent): string[] {
-  return TOOL_CATALOG.filter((tool) => agentHasTool(agent.definition, tool)).map(
-    (tool) => tool.name,
-  );
+/**
+ * The catalog Tools an Agent has, from the Modules and built-in Connectors it names, then the
+ * remote Connector Tools it may use.
+ */
+function agentToolsOf(
+  catalog: ToolCatalog,
+  agent: ProfileAgent,
+  remoteTools: readonly string[],
+): string[] {
+  return [
+    ...catalog
+      .all()
+      .filter((tool) => agentHasTool(agent.definition, tool))
+      .map((tool) => tool.name),
+    ...remoteTools,
+  ];
 }
 
-/** An Agent as its runtime is built: a Main Agent also gets its way to the Profile's Subagents. */
-export type RuntimeAgent = ProfileAgent & { delegation?: Delegation };
+/** Who an Agent is, as a remote Connector decides whether it may use it. */
+function accessOf(
+  profileId: string,
+  agent: ProfileAgent,
+  usernameOf: (profileId: string) => string | undefined,
+): ConnectorAccess {
+  const named = agent.definition.remoteConnectors ?? [];
+  return {
+    username: usernameOf(profileId) ?? "",
+    owner: profileId === OWNER_ID,
+    // A Main Agent that names no remote Connector gets all its Profile may use; others, only those named.
+    ...(agent.kind === "main" && named.length === 0 ? {} : { only: named }),
+  };
+}
+
+/**
+ * An Agent as its runtime is built: a Main Agent also gets its way to the Profile's Subagents, and
+ * any Agent the remote Connector Tools it may use.
+ */
+export type RuntimeAgent = ProfileAgent & {
+  delegation?: Delegation;
+  connectorTools?: readonly ConnectorExtension[];
+  /** What the Agent may have now and when that changes, for runtimes built before a change. */
+  currentConnectorTools?: () => readonly ConnectorExtension[];
+  onConnectorToolsChange?: (listener: () => void) => () => void;
+  /**
+   * The Tools Connectors add for Attachments (filing one into Paperless, fetching a document as
+   * one): built by the runtime, which knows its Attachments and Threads.
+   */
+  connectorAttachmentTools?: (attachments: ConnectorAttachments) => readonly ConnectorExtension[];
+};
 
 /** The Subagents a Profile's Main Agent may delegate to: all but those that share `never`. */
 function delegateTargets(agents: readonly ProfileAgent[]): DelegateTarget[] {
@@ -79,7 +128,10 @@ export function openProfileRuntimes(
   ) => Promise<AgentRuntime>,
   options: ProfileRuntimesOptions = {},
 ): ProfileAccess {
-  const definitions = openAgentDefinitions(dataDir, options);
+  const definitions = openAgentDefinitions(dataDir, {
+    ...options,
+    remoteConnectorIds: options.remoteConnectors?.configs().map((config) => config.id) ?? [],
+  });
   const store = openProfiles(join(dataDir, "profiles.sqlite"), options);
   const attachments = openAttachments(
     dataDir,
@@ -192,7 +244,28 @@ export function openProfileRuntimes(
         agentSqlitePath(dataDir, profileId, agentId),
         profileId,
         store,
-        agent.kind === "main" ? { ...agent, delegation: delegationOf(profileId, agents) } : agent,
+        {
+          ...agent,
+          ...(agent.kind === "main" ? { delegation: delegationOf(profileId, agents) } : {}),
+          ...(options.remoteConnectors === undefined
+            ? {}
+            : {
+                connectorTools: options.remoteConnectors.extensionsFor(
+                  accessOf(profileId, agent, (id) => store.usernameOf(id)),
+                ),
+                currentConnectorTools: () =>
+                  options.remoteConnectors?.extensionsFor(
+                    accessOf(profileId, agent, (id) => store.usernameOf(id)),
+                  ) ?? [],
+                onConnectorToolsChange: (listener: () => void) =>
+                  options.remoteConnectors?.onToolsChange(listener) ?? (() => undefined),
+                connectorAttachmentTools: (host: ConnectorAttachments) =>
+                  options.remoteConnectors?.attachmentExtensionsFor(
+                    accessOf(profileId, agent, (id) => store.usernameOf(id)),
+                    host,
+                  ) ?? [],
+              }),
+        },
         environment,
         attachments,
       );
@@ -217,7 +290,13 @@ export function openProfileRuntimes(
       name: agent.definition.name,
       description: agent.definition.description,
       threadId: agent.threadId,
-      tools: agentToolsOf(agent),
+      tools: agentToolsOf(
+        store.approvals.catalog,
+        agent,
+        options.remoteConnectors?.toolNamesFor(
+          accessOf(profileId, agent, (id) => store.usernameOf(id)),
+        ) ?? [],
+      ),
       // The Main Agent has one Thread, so each Subagent it may ask has one delegated Thread.
       ...(delegable.has(agent.id)
         ? { delegatedThreadId: delegatedThreadId(agent.id, DEFAULT_MAIN_THREAD_ID) }
@@ -225,9 +304,48 @@ export function openProfileRuntimes(
     }));
   }
 
+  /** The Connectors page: the built-in SearXNG row, then each remote Connector. */
+  const connectorsView: ConnectorsView = {
+    list() {
+      const catalog = store.approvals.catalog;
+      const baselines = new Map(
+        store.approvals.toolRules(OWNER_ID).map((rules) => [rules.tool, rules.baseline]),
+      );
+      const searxng = SEARXNG_SEARCH_TOOL.source.name;
+      const builtIn: ConnectorListing = {
+        id: "searxng",
+        name: searxng,
+        status: enabledConnectors.includes(searxng) ? "connected" : "not_enabled",
+        builtIn: true,
+        toolCount: catalog.all().filter((tool) => tool.source.name === searxng).length,
+        unclassifiedCount: 0,
+        hasSecret: false,
+        profiles: [],
+      };
+      const remote = (options.remoteConnectors?.states() ?? []).map((state): ConnectorListing => ({
+        id: state.config.id,
+        name: state.config.name,
+        url: state.config.url,
+        status: state.status,
+        builtIn: false,
+        toolCount: state.toolNames.length,
+        unclassifiedCount: state.toolNames.filter((name) => baselines.get(name) === null).length,
+        hasSecret: state.config.secret !== undefined,
+        profiles: state.config.profiles,
+      }));
+      return {
+        connectors: [builtIn, ...remote],
+        configError: options.remoteConnectors?.configError() ?? null,
+      };
+    },
+  };
+
   return {
     store,
     attachments,
+    connectors: connectorsView,
+    subagentsNaming: (id) => definitions.subagentsNaming(id),
+    ...(options.connectorAdmin === undefined ? {} : { connectorAdmin: options.connectorAdmin }),
     runtimeFor,
     agentsOf,
     agentOfThread: (profileId, threadId) => {

@@ -9,7 +9,7 @@ import type {
   ProtocolErrorCode,
 } from "@alfred/protocol";
 import { MAIN_AGENT_ID, OWNER_ID, type AgentOrigin } from "./agent-config.ts";
-import { SHOPPING_BATCH_TOOL } from "./tool-catalog.ts";
+import { SHOPPING_BATCH_TOOL, createToolCatalog, type ToolCatalog } from "./tool-catalog.ts";
 import type { PinnedAttachment } from "./approval-attachments.ts";
 import { delegatedFromOf } from "./delegation.ts";
 import {
@@ -261,7 +261,7 @@ function allowCancelledStatus(db: DatabaseSync): void {
 export function createApprovalStore(
   db: DatabaseSync,
   now: () => number = Date.now,
-  enabledConnectors: readonly string[] = [],
+  catalog: ToolCatalog = createToolCatalog(),
 ) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS approvals (
@@ -284,11 +284,7 @@ export function createApprovalStore(
     );
     CREATE INDEX IF NOT EXISTS approvals_waiting ON approvals (profile_id, thread_id, status);
   `);
-  const { grantStandingWithin, announceRecorded, ...rules } = createApprovalRules(
-    db,
-    now,
-    enabledConnectors,
-  );
+  const { grantStandingWithin, announceRecorded, ...rules } = createApprovalRules(db, now, catalog);
   const columns = new Set(
     (db.prepare("PRAGMA table_info(approvals)").all() as unknown as { name: string }[]).map(
       (column) => column.name,
@@ -476,6 +472,8 @@ export function createApprovalStore(
 
   return {
     now,
+    /** Every Tool Alfred registers, which the gate and the Permissions page read. */
+    catalog,
     ...rules,
 
     /** Listen to every Profile's Approval changes, such as to notify devices. Returns `stop`. */
