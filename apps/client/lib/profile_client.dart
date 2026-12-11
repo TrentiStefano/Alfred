@@ -236,6 +236,55 @@ class PermissionsPage {
   final bool regrantNotice;
 }
 
+/// One Connector on the Owner's Connectors page. Never carries a secret.
+class ConnectorEntry {
+  const ConnectorEntry({
+    required this.id,
+    required this.name,
+    required this.url,
+    required this.status,
+    required this.builtIn,
+    required this.toolCount,
+    required this.unclassifiedCount,
+  });
+
+  factory ConnectorEntry.fromJson(Object? value) {
+    final Map<String, Object?> data = value! as Map<String, Object?>;
+    return ConnectorEntry(
+      id: data['id']! as String,
+      name: data['name']! as String,
+      url: data['url'] as String?,
+      status: data['status']! as String,
+      builtIn: data['builtIn']! as bool,
+      toolCount: data['toolCount']! as int,
+      unclassifiedCount: data['unclassifiedCount']! as int,
+    );
+  }
+
+  final String id;
+  final String name;
+
+  /// Where its MCP server listens; a built-in Connector has none.
+  final String? url;
+
+  /// `connected`, `unreachable`, `token_rejected` or `not_enabled`.
+  final String status;
+  final bool builtIn;
+  final int toolCount;
+
+  /// Tools with no Owner Risk level yet, which stay `destructive`.
+  final int unclassifiedCount;
+}
+
+/// What the Connectors page shows: every Connector and why the last edit of
+/// `connectors.yaml` was not applied, if it was not.
+class ConnectorsPage {
+  const ConnectorsPage(this.connectors, {required this.configError});
+
+  final List<ConnectorEntry> connectors;
+  final String? configError;
+}
+
 /// One of the signed-in Profile's Agents, as the daemon lists it.
 class AgentSummary {
   const AgentSummary({
@@ -449,6 +498,20 @@ class ProfileClient {
       '/auth/shopping-list/operations/$id',
       token: token,
       body: <String, Object?>{'decision': decision},
+    );
+  }
+
+  /// The Owner's Connectors; the daemon refuses every other Profile.
+  Future<ConnectorsPage> loadConnectors(String token) async {
+    final Map<String, Object?> result = await _request(
+      '/auth/connectors',
+      token: token,
+    ) as Map<String, Object?>;
+    return ConnectorsPage(
+      (result['connectors']! as List<Object?>)
+          .map(ConnectorEntry.fromJson)
+          .toList(growable: false),
+      configError: result['configError'] as String?,
     );
   }
 

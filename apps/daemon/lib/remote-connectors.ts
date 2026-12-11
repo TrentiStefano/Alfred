@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, watch, type FSWatcher } from "node:fs";
+import { basename, dirname } from "node:path";
 import { defineExtension, type ToolRegistration } from "@earendil-works/pi-durable";
 import {
   McpClient,
@@ -58,6 +59,37 @@ export interface RemoteConnectorsOptions {
   fetch?: McpFetch;
   /** How long one request to an MCP server may take. */
   requestTimeoutMs?: number;
+  /**
+   * Watch the configuration file once started and apply a valid change without a restart, after
+   * `debounceMs` of quiet (default 300). Without it, only `reload()` rereads the file.
+   */
+  watch?: { debounceMs?: number };
+}
+
+/** How a Connector stands now: its server answered, did not answer, or refused the token. */
+export type RemoteConnectorStatus = "connected" | "unreachable" | "token_rejected";
+
+/** One configured Connector as the Connectors page shows it, with the Tools it offers now. */
+export interface RemoteConnectorState {
+  config: RemoteConnectorConfig;
+  status: RemoteConnectorStatus;
+  /** Names of the Tools it registers: none unless connected. */
+  toolNames: readonly string[];
+}
+
+/** Whether `error` or one of its causes is an HTTP refusal of the credentials (401 or 403). */
+function rejectsToken(error: unknown): boolean {
+  for (let current: unknown = error, depth = 0; current instanceof Error && depth < 5; depth += 1) {
+    const status = (current as { status?: unknown }).status;
+    if (status === 401 || status === 403) return true;
+    current = current.cause;
+  }
+  return false;
+}
+
+function describeConfigError(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error);
+  return text.length > 600 ? `${text.slice(0, 600)}…` : text;
 }
 
 /** Who asks for a Connector's Tools: an Agent of a Profile. */
@@ -74,14 +106,31 @@ interface ConnectedConnector {
   tools: readonly McpTool[];
 }
 
+/** What the daemon holds for one configured Connector. */
+interface Entry {
+  config: RemoteConnectorConfig;
+  status: RemoteConnectorStatus;
+  /** Present exactly when `status` is `connected`. */
+  connection?: ConnectedConnector;
+}
+
 /**
  * The remote Connectors the Owner configured: each one's MCP server reached by the daemon over
  * Streamable HTTP (ADR 0010), its Tools registered in the Tool catalog, and the Pi extension that
  * gives an Agent those Tools.
  */
 export function createRemoteConnectors(options: RemoteConnectorsOptions) {
-  const connected = new Map<string, ConnectedConnector>();
+  const entries = new Map<string, Entry>();
   let configs: readonly RemoteConnectorConfig[] = [];
+  let configError: string | null = null;
+  let watcher: FSWatcher | undefined;
+  let debounce: NodeJS.Timeout | undefined;
+  let queue: Promise<void> = Promise.resolve();
+
+  const connected = (): ConnectedConnector[] =>
+    [...entries.values()].flatMap((entry) =>
+      entry.connection === undefined ? [] : [entry.connection],
+    );
 
   function readConfig(): readonly RemoteConnectorConfig[] {
     if (!existsSync(options.configPath)) return [];
@@ -104,9 +153,14 @@ export function createRemoteConnectors(options: RemoteConnectorsOptions) {
         ? {}
         : { requestTimeoutMs: options.requestTimeoutMs }),
     });
-    await client.connect(transport);
-    const tools = await client.listTools();
-    return { config, client, tools };
+    try {
+      await client.connect(transport);
+      const tools = await client.listTools();
+      return { config, client, tools };
+    } catch (error) {
+      await client.close().catch(() => undefined);
+      throw error;
+    }
   }
 
   function catalogToolsOf(connector: ConnectedConnector): CatalogTool[] {
@@ -166,39 +220,130 @@ export function createRemoteConnectors(options: RemoteConnectorsOptions) {
     return access.owner && access.main;
   }
 
+  /** Connect `config` and register its Tools; a Connector that fails registers none. */
+  async function connectEntry(config: RemoteConnectorConfig): Promise<Entry> {
+    try {
+      const connection = await connect(config);
+      options.catalog.setConnectorTools(config.name, catalogToolsOf(connection));
+      return { config, status: "connected", connection };
+    } catch (error) {
+      options.catalog.setConnectorTools(config.name, []);
+      return { config, status: rejectsToken(error) ? "token_rejected" : "unreachable" };
+    }
+  }
+
+  /** Stop using a Connector that was changed or removed. */
+  async function dropEntry(entry: Entry, keepCatalogName?: string): Promise<void> {
+    if (entry.config.name !== keepCatalogName)
+      options.catalog.setConnectorTools(entry.config.name, []);
+    await entry.connection?.client.close().catch(() => undefined);
+  }
+
+  async function applyReload(force: boolean): Promise<void> {
+    let next: readonly RemoteConnectorConfig[];
+    try {
+      next = readConfig();
+    } catch (error) {
+      // Keep the last valid set running and say why the file was not applied.
+      configError = describeConfigError(error);
+      return;
+    }
+    configError = null;
+    configs = next;
+    const ids = new Set(next.map((config) => config.id));
+    for (const [id, entry] of [...entries]) {
+      if (ids.has(id)) continue;
+      entries.delete(id);
+      await dropEntry(entry);
+    }
+    await Promise.all(
+      next.map(async (config) => {
+        const existing = entries.get(config.id);
+        const unchanged =
+          existing !== undefined && JSON.stringify(existing.config) === JSON.stringify(config);
+        if (unchanged && existing.status === "connected" && !force) return;
+        const replacement = await connectEntry(config);
+        // A rename moves the Tools to the new source name; a retry reuses the same one.
+        entries.set(config.id, replacement);
+        if (existing !== undefined) await dropEntry(existing, config.name);
+      }),
+    );
+  }
+
+  /** Reloads run one at a time, in the order they were asked for. */
+  function reload(reloadOptions: { force?: boolean } = {}): Promise<void> {
+    const run = queue.then(() => applyReload(reloadOptions.force === true));
+    queue = run.catch(() => undefined);
+    return run;
+  }
+
+  function startWatching(debounceMs: number): void {
+    const file = basename(options.configPath);
+    try {
+      watcher = watch(dirname(options.configPath), (_event, name) => {
+        if (name !== null && name !== file) return;
+        clearTimeout(debounce);
+        debounce = setTimeout(() => {
+          void reload().catch(() => undefined);
+        }, debounceMs);
+      });
+      watcher.on("error", () => undefined);
+    } catch {
+      // Without a watched folder the Owner's edits apply on the next `reload()` or restart.
+    }
+  }
+
   return {
     /**
-     * Read the configuration and connect every Connector, registering each one's Tools. A Connector
-     * that can't be reached registers no Tools; the others still work.
+     * Read the configuration and connect every Connector, registering each one's Tools, then watch
+     * the file when asked to. A Connector that can't be reached registers no Tools; the others
+     * still work, and an invalid file leaves no Connectors and is reported by `configError()`.
      */
     async start(): Promise<void> {
-      configs = readConfig();
-      await Promise.all(
-        configs.map(async (config) => {
-          try {
-            const connector = await connect(config);
-            connected.set(config.id, connector);
-            options.catalog.setConnectorTools(config.name, catalogToolsOf(connector));
-          } catch {
-            options.catalog.setConnectorTools(config.name, []);
-          }
-        }),
-      );
+      await reload();
+      if (options.watch !== undefined) startWatching(options.watch.debounceMs ?? 300);
     },
+
+    /**
+     * Reread the configuration and apply it: Connectors added, changed or removed, with their
+     * Tools in the catalog; one that is down or rejected its token is tried again (all of them with
+     * `force`, for a replaced secret). An invalid file changes nothing but `configError()`.
+     * Runtimes already built keep the extensions they were given; new ones see the change.
+     */
+    reload,
+
+    /** Why the last read of the configuration was not applied, or `null` when it was. */
+    configError: (): string | null => configError,
 
     /** Every configured remote Connector. */
     configs: (): readonly RemoteConnectorConfig[] => configs,
 
+    /** Every configured Connector with its status and the Tools it registers now. */
+    states(): RemoteConnectorState[] {
+      return configs.flatMap((config) => {
+        const entry = entries.get(config.id);
+        if (entry === undefined) return [];
+        return [
+          {
+            config: entry.config,
+            status: entry.status,
+            toolNames:
+              entry.connection?.tools.map((tool) => connectorToolName(config.id, tool.name)) ?? [],
+          },
+        ];
+      });
+    },
+
     /** The Pi extensions giving an Agent its remote Connectors' Tools. */
     extensionsFor(access: ConnectorAccess): ConnectorExtension[] {
-      return [...connected.values()]
+      return connected()
         .filter((connector) => allowed(connector.config, access))
         .map(extensionOf);
     },
 
     /** The names of the remote Connector Tools an Agent may use. */
     toolNamesFor(access: ConnectorAccess): string[] {
-      return [...connected.values()]
+      return connected()
         .filter((connector) => allowed(connector.config, access))
         .flatMap((connector) =>
           connector.tools.map((tool) => connectorToolName(connector.config.id, tool.name)),
@@ -206,8 +351,12 @@ export function createRemoteConnectors(options: RemoteConnectorsOptions) {
     },
 
     async close(): Promise<void> {
-      await Promise.all([...connected.values()].map((connector) => connector.client.close()));
-      connected.clear();
+      watcher?.close();
+      watcher = undefined;
+      clearTimeout(debounce);
+      await queue;
+      await Promise.all(connected().map((connector) => connector.client.close()));
+      entries.clear();
     },
   };
 }

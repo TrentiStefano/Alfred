@@ -14,6 +14,7 @@ import { CORS_HEADERS, sendJson } from "./http-json.ts";
 import { startApprovalExpiry } from "./approval-answers.ts";
 import { webAppHandler } from "./web-app.ts";
 import { pushHttp, type PushEndpointPolicy } from "./push-http.ts";
+import { connectorsHttp, isConnectorsPath } from "./connectors-http.ts";
 import { permissionsHttp } from "./permissions-http.ts";
 import { createWorkAdmission } from "./work-admission.ts";
 import { hostUpdateHttp } from "./host-update-http.ts";
@@ -85,6 +86,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       : attachmentsHttp(options.profiles.store, options.profiles.attachments);
   const permissions =
     options.profiles === undefined ? undefined : permissionsHttp(options.profiles);
+  const connectors = options.profiles === undefined ? undefined : connectorsHttp(options.profiles);
   const hostReleaseChecker =
     options.profiles === undefined
       ? undefined
@@ -163,6 +165,14 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       (path === "/auth/permissions" || path.startsWith("/auth/permissions/"))
     ) {
       void permissions(req, path, (status, payload) => {
+        sendJson(res, status, payload);
+      }).catch(() => {
+        sendFailure(res);
+      });
+      return;
+    }
+    if (connectors !== undefined && isConnectorsPath(path)) {
+      void connectors(req, path, (status, payload) => {
         sendJson(res, status, payload);
       }).catch(() => {
         sendFailure(res);

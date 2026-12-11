@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { DEFAULT_MAIN_THREAD_ID } from "@alfred/protocol";
+import { DEFAULT_MAIN_THREAD_ID, type ConnectorListing } from "@alfred/protocol";
 import type { AgentRuntime } from "./agent-runtime.ts";
 import {
   MAIN_AGENT_ID,
@@ -22,11 +22,12 @@ import { openAttachments, type AttachmentReader, type AttachmentStore } from "./
 import {
   openProfiles,
   type AgentListing,
+  type ConnectorsView,
   type ProfileAccess,
   type ProfileStoreOptions,
 } from "./profiles.ts";
 import type { ConnectorAccess, ConnectorExtension, RemoteConnectors } from "./remote-connectors.ts";
-import { agentHasTool, type ToolCatalog } from "./tool-catalog.ts";
+import { SEARXNG_SEARCH_TOOL, agentHasTool, type ToolCatalog } from "./tool-catalog.ts";
 
 export interface ProfileRuntimesOptions extends ProfileStoreOptions, AgentDefinitionsOptions {
   /**
@@ -263,9 +264,46 @@ export function openProfileRuntimes(
     }));
   }
 
+  /** The Connectors page: the built-in SearXNG row, then each remote Connector. */
+  const connectorsView: ConnectorsView = {
+    list() {
+      const catalog = store.approvals.catalog;
+      const baselines = new Map(
+        store.approvals.toolRules(OWNER_ID).map((rules) => [rules.tool, rules.baseline]),
+      );
+      const searxng = SEARXNG_SEARCH_TOOL.source.name;
+      const builtIn: ConnectorListing = {
+        id: "searxng",
+        name: searxng,
+        status: enabledConnectors.includes(searxng) ? "connected" : "not_enabled",
+        builtIn: true,
+        toolCount: catalog.all().filter((tool) => tool.source.name === searxng).length,
+        unclassifiedCount: 0,
+        hasSecret: false,
+        profiles: [],
+      };
+      const remote = (options.remoteConnectors?.states() ?? []).map((state): ConnectorListing => ({
+        id: state.config.id,
+        name: state.config.name,
+        url: state.config.url,
+        status: state.status,
+        builtIn: false,
+        toolCount: state.toolNames.length,
+        unclassifiedCount: state.toolNames.filter((name) => baselines.get(name) === null).length,
+        hasSecret: state.config.secret !== undefined,
+        profiles: state.config.profiles,
+      }));
+      return {
+        connectors: [builtIn, ...remote],
+        configError: options.remoteConnectors?.configError() ?? null,
+      };
+    },
+  };
+
   return {
     store,
     attachments,
+    connectors: connectorsView,
     runtimeFor,
     agentsOf,
     agentOfThread: (profileId, threadId) => {
