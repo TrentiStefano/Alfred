@@ -89,6 +89,10 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
+      # Flutter's setup unpacks its SDK with unzip, which some windows-latest images lack.
+      - name: Install unzip
+        if: runner.os == 'Windows'
+        run: choco install unzip --yes --no-progress
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: "3.50.1"
