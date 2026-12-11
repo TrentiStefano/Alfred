@@ -27,6 +27,7 @@ import {
   type ProfileStoreOptions,
 } from "./profiles.ts";
 import type { ConnectorAdmin } from "./connectors-config.ts";
+import type { ConnectorAttachments } from "./paperless-tools.ts";
 import type { ConnectorAccess, ConnectorExtension, RemoteConnectors } from "./remote-connectors.ts";
 import { SEARXNG_SEARCH_TOOL, agentHasTool, type ToolCatalog } from "./tool-catalog.ts";
 
@@ -82,6 +83,11 @@ function accessOf(
 export type RuntimeAgent = ProfileAgent & {
   delegation?: Delegation;
   connectorTools?: readonly ConnectorExtension[];
+  /**
+   * The Tools Connectors add for Attachments (filing one into Paperless, fetching a document as
+   * one): built by the runtime, which knows its Attachments and Threads.
+   */
+  connectorAttachmentTools?: (attachments: ConnectorAttachments) => readonly ConnectorExtension[];
 };
 
 /** The Subagents a Profile's Main Agent may delegate to: all but those that share `never`. */
@@ -244,6 +250,11 @@ export function openProfileRuntimes(
                 connectorTools: options.remoteConnectors.extensionsFor(
                   accessOf(profileId, agent, (id) => store.usernameOf(id)),
                 ),
+                connectorAttachmentTools: (host: ConnectorAttachments) =>
+                  options.remoteConnectors?.attachmentExtensionsFor(
+                    accessOf(profileId, agent, (id) => store.usernameOf(id)),
+                    host,
+                  ) ?? [],
               }),
         },
         environment,

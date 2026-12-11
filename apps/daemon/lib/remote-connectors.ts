@@ -14,6 +14,11 @@ import type { RiskLevel, SecretStore } from "@alfred/plugin-sdk";
 import { ConnectorsFileSchema, type RemoteConnectorConfig } from "@alfred/protocol";
 import { parse as parseYaml } from "yaml";
 import { sanitizeErrorMessage } from "./sanitize-error.ts";
+import {
+  paperlessCatalogTools,
+  paperlessExtension,
+  type ConnectorAttachments,
+} from "./paperless-tools.ts";
 import { KNOWN_SERVERS, suggestRisk, type KnownServers } from "./suggested-risk.ts";
 import type { CatalogTool, ToolCatalog } from "./tool-catalog.ts";
 
@@ -250,7 +255,13 @@ export function createRemoteConnectors(options: RemoteConnectorsOptions) {
 
   function catalogToolsOf(entry: Entry): CatalogTool[] {
     const { config } = entry;
-    return entry.tools.map((tool) => {
+    const own = paperlessCatalogTools(
+      config,
+      entry.serverName,
+      entry.tools.map((tool) => tool.name),
+      (tool) => connectorToolName(config.id, tool),
+    );
+    const fromServer = entry.tools.map((tool): CatalogTool => {
       const label = tool.title ?? tool.annotations?.title ?? tidyName(tool.name);
       return {
         name: connectorToolName(config.id, tool.name),
@@ -262,6 +273,7 @@ export function createRemoteConnectors(options: RemoteConnectorsOptions) {
         ...suggestion(entry, tool),
       };
     });
+    return [...fromServer, ...own];
   }
 
   function announce(change: ConnectorStatusChange): void {
@@ -369,6 +381,43 @@ export function createRemoteConnectors(options: RemoteConnectorsOptions) {
     settle(entry);
   }
 
+  /**
+   * One call to a Connector's server, as its Connector is now: a plain error naming the Connector
+   * when it is down, or a server's own failure said in its words. Every Connector Tool goes
+   * through here, the server's and Alfred's own.
+   */
+  async function callTool(
+    config: RemoteConnectorConfig,
+    toolName: string,
+    args: Record<string, unknown>,
+  ) {
+    // The Connector as it is now: a runtime built before an outage works again after it.
+    const entry = entries.get(config.id);
+    const client = entry?.client;
+    if (entry === undefined || client === undefined) {
+      throw new Error(outageMessage(config.name, entry?.status ?? "unreachable"));
+    }
+    let result;
+    try {
+      result = await client.callTool(toolName, args);
+    } catch (error) {
+      callFailed(entry, client, error);
+      throw new Error(
+        outageMessage(config.name, rejectsToken(error) ? "token_rejected" : "unreachable"),
+        { cause: error },
+      );
+    }
+    const content = toLlmContent(result);
+    const text = content
+      .map((part) => (part.type === "text" ? part.text : ""))
+      .filter((part) => part.length > 0)
+      .join("\n");
+    if (result.isError === true) {
+      throw new Error(sanitizeErrorMessage(text, `${config.name} could not do this.`));
+    }
+    return { text, images: content.filter((part) => part.type === "image") };
+  }
+
   function extensionOf(
     config: RemoteConnectorConfig,
     tools: readonly McpTool[],
@@ -381,31 +430,7 @@ export function createRemoteConnectors(options: RemoteConnectorsOptions) {
           parameters: unsafe<Record<string, unknown>>(normalizeMcpInputSchema(tool.inputSchema)),
           replay: "unsafe",
           execute: async (args: Record<string, unknown>) => {
-            // The Connector as it is now: a runtime built before an outage works again after it.
-            const entry = entries.get(config.id);
-            const client = entry?.client;
-            if (entry === undefined || client === undefined) {
-              throw new Error(outageMessage(config.name, entry?.status ?? "unreachable"));
-            }
-            let result;
-            try {
-              result = await client.callTool(tool.name, args);
-            } catch (error) {
-              callFailed(entry, client, error);
-              throw new Error(
-                outageMessage(config.name, rejectsToken(error) ? "token_rejected" : "unreachable"),
-                { cause: error },
-              );
-            }
-            const content = toLlmContent(result);
-            const text = content
-              .map((part) => (part.type === "text" ? part.text : ""))
-              .filter((part) => part.length > 0)
-              .join("\n");
-            if (result.isError === true) {
-              throw new Error(sanitizeErrorMessage(text, `${config.name} could not do this.`));
-            }
-            const images = content.filter((part) => part.type === "image");
+            const { text, images } = await callTool(config, tool.name, args);
             return {
               output: [
                 { type: "text" as const, text: untrustedData(config.name, text) },
@@ -567,11 +592,37 @@ export function createRemoteConnectors(options: RemoteConnectorsOptions) {
       return usableBy(access).map((entry) => extensionOf(entry.config, entry.tools));
     },
 
+    /**
+     * The Alfred-owned Tools an Agent's Connectors add for Attachments (filing one into Paperless,
+     * fetching a document as one), built on `attachments`. Only a Paperless server gets them.
+     */
+    attachmentExtensionsFor(
+      access: ConnectorAccess,
+      attachments: ConnectorAttachments,
+    ): ConnectorExtension[] {
+      return usableBy(access).flatMap((entry) => {
+        const { config } = entry;
+        const extension = paperlessExtension(
+          config,
+          entry.serverName,
+          entry.tools.map((tool) => tool.name),
+          async (tool, args) => (await callTool(config, tool, args)).text,
+          attachments,
+          (tool) => connectorToolName(config.id, tool),
+          (text) => untrustedData(config.name, text),
+        );
+        return extension === undefined ? [] : [extension];
+      });
+    },
+
     /** The names of the remote Connector Tools an Agent may use. */
     toolNamesFor(access: ConnectorAccess): string[] {
-      return usableBy(access).flatMap((entry) =>
-        entry.tools.map((tool) => connectorToolName(entry.config.id, tool.name)),
-      );
+      return usableBy(access).flatMap((entry) => [
+        ...entry.tools.map((tool) => connectorToolName(entry.config.id, tool.name)),
+        ...catalogToolsOf(entry)
+          .filter((tool) => tool.fixedRisk === true)
+          .map((tool) => tool.name),
+      ]);
     },
 
     async close(): Promise<void> {

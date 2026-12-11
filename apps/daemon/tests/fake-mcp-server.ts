@@ -20,6 +20,8 @@ export interface FakeMcpServerOptions {
   tools: FakeMcpTool[];
   /** The bearer token the server requires; without it, any request is accepted. */
   token?: string;
+  /** The name the server announces when connecting (default `fake-mcp`). */
+  serverName?: string;
   /** The text a call returns; by default it echoes the Tool's name and arguments. */
   answer?: (call: FakeMcpCall) => { text: string; isError?: boolean };
 }
@@ -64,7 +66,7 @@ export async function startFakeMcpServer(options: FakeMcpServerOptions): Promise
         return {
           protocolVersion: message.params?.protocolVersion ?? "2025-06-18",
           capabilities: { tools: {} },
-          serverInfo: { name: "fake-mcp", version: "1.0.0" },
+          serverInfo: { name: options.serverName ?? "fake-mcp", version: "1.0.0" },
         };
       case "tools/list":
         return {
