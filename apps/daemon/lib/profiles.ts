@@ -246,6 +246,12 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
         ? undefined
         : { id: account.id, owner: account.id === OWNER_ID };
     },
+    /** The username of a Profile, as `connectors.yaml` lists it. */
+    usernameOf(profileId: string): string | undefined {
+      const row = db.prepare("SELECT username FROM profiles WHERE id = ?").get(profileId) as
+        { username: string } | undefined;
+      return row?.username;
+    },
     appearanceProfile(token: string, username: string | undefined) {
       const account = authenticate(token);
       if (account === undefined || account.temporary !== 0) return "unauthorized";
