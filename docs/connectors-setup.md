@@ -65,6 +65,19 @@ PAPERLESS_MCP_BUILD_CONTEXT=/path/to/Alfred/docker/paperless-mcp
    `destructive` for deleting, merging, rotating, removing pages or custom field values, sharing and
    emptying the trash.
 
+### Attachments, both ways
+
+On top of the server's own Tools, Alfred adds two for Attachments (only when the Connector's server
+announces itself as `paperless-mcp`; their names start with the Connector id):
+
+- `paperless_save_attachment` files a Thread Attachment into Paperless (`write`, needs Approval; the
+  card shows the Attachment). The daemon reads the bytes from its store and sends them to the
+  server's `upload_document`, so the model never handles the file.
+- `paperless_attach_document` brings a Paperless document into the Thread as an Attachment
+  (`read`), under the usual 10 MB limit.
+
+Their Risk levels are Alfred's own: they never show as unclassified.
+
 ### Smoke check
 
 1. `docker compose ps` shows the services running, `paperless-mcp` published on `127.0.0.1:8765`
@@ -77,6 +90,8 @@ PAPERLESS_MCP_BUILD_CONTEXT=/path/to/Alfred/docker/paperless-mcp
 5. `docker compose stop paperless-mcp`: Settings → Connectors shows Paperless as unreachable and the
    Agent says it can't be reached. `docker compose start paperless-mcp` brings it back without
    restarting Alfred.
+6. Send a photo and say "file this receipt": approve the card, then check the document in Paperless.
+   Ask Alfred to fetch it back: it shows as an Attachment in the reply.
 
 ## Calendar and to-dos (Radicale and dav-mcp)
 

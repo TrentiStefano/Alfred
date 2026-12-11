@@ -14,6 +14,11 @@ export interface CatalogTool {
    * or the server's hints. It never applies by itself: the Tool is `destructive` until classified.
    */
   readonly suggestedRisk?: RiskLevel;
+  /**
+   * For a remote Connector's Tool that Alfred itself provides (not the server): its `risk` is
+   * Alfred's own decision, so it is never unclassified and needs no suggestion.
+   */
+  readonly fixedRisk?: true;
 }
 
 const NOTES_DEMO: ToolSource = { kind: "module", name: "Notes demo" };

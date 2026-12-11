@@ -262,7 +262,8 @@ export function createApprovalRules(
   function rulesOf(tool: string, viewerId: string): StoredToolRules {
     const entry = catalog.get(tool);
     const base = baseline(tool);
-    const unclassified = entry !== undefined && catalog.isRemote(tool) && base === null;
+    const unclassified =
+      entry !== undefined && catalog.isRemote(tool) && entry.fixedRisk !== true && base === null;
     const unavailableReason = catalog.unavailableReason(tool);
     return {
       tool,

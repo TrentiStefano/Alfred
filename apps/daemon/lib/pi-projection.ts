@@ -20,6 +20,7 @@ import {
   type QueuedMessage,
 } from "@alfred/protocol";
 import { ATTACHMENT_CREATE_TOOL_NAME, createdAttachmentsOf } from "./attachment-tools.ts";
+import { isAttachDocumentTool } from "./paperless-tools.ts";
 import { HANDOFF_TOOL_NAME, handoffOf } from "./handoff-tool.ts";
 import { sanitizeErrorMessage } from "./sanitize-error.ts";
 
@@ -175,7 +176,7 @@ export function createdAttachmentsOfEntry(entry: EntryRecord): AttachmentRef[] |
   const result = entry.model?.[0];
   if (
     result?.role !== "toolResult" ||
-    result.toolName !== ATTACHMENT_CREATE_TOOL_NAME ||
+    (result.toolName !== ATTACHMENT_CREATE_TOOL_NAME && !isAttachDocumentTool(result.toolName)) ||
     result.isError
   ) {
     return undefined;

@@ -426,6 +426,21 @@ export function openAttachments(dataDir: string, options: AttachmentStoreOptions
       return { attachment, content: contentOf(profileId, attachment, data) };
     },
 
+    /**
+     * One Attachment's name and raw bytes as `reader` may read them, or `undefined` under the same
+     * rule as `readFor`: for Tools that hand a file to a System of record.
+     */
+    fileFor(
+      profileId: string,
+      reader: AttachmentReader,
+      id: string,
+    ): { attachment: StoredAttachment; bytes: Buffer } | undefined {
+      const attachment = get(profileId, id);
+      if (attachment === undefined || !canRead(profileId, reader, attachment)) return undefined;
+      const data = bytes(profileId, id);
+      return data === undefined ? undefined : { attachment, bytes: data };
+    },
+
     /** Mark an Attachment removed and delete its bytes; old messages show it as removed. */
     remove(profileId: string, id: string): boolean {
       const changed =

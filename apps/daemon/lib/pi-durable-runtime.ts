@@ -69,7 +69,8 @@ import {
   projectRunFailure,
 } from "./pi-projection.ts";
 import { sanitizeErrorMessage } from "./sanitize-error.ts";
-import { MODEL_CANNOT_SEE_IMAGES, type AttachmentStore } from "./attachments.ts";
+import { MODEL_CANNOT_SEE_IMAGES, toRef, type AttachmentStore } from "./attachments.ts";
+import type { ConnectorAttachments } from "./paperless-tools.ts";
 import type { AgentEnvironment } from "./environment.ts";
 import { createSearxngConnector } from "./searxng.ts";
 import { UNTRUSTED_DATA_INSTRUCTIONS, type ConnectorExtension } from "./remote-connectors.ts";
@@ -136,6 +137,7 @@ export interface PiDurableAgentRuntimeOptions {
     delegation?: Delegation;
     /** The remote Connectors' Tools the Agent may use; their results reach it as untrusted data. */
     connectorTools?: readonly ConnectorExtension[];
+    connectorAttachmentTools?: (attachments: ConnectorAttachments) => readonly ConnectorExtension[];
   };
   threadId?: string;
   agentDefinitionPath?: string;
@@ -448,6 +450,30 @@ export async function createPiDurableAgentRuntime(
   const connectorTools = options.agent?.connectorTools ?? [];
   for (const extension of connectorTools) registry.install(extension);
   if (options.attachments !== undefined) {
+    const { store, profileId } = options.attachments;
+    const reader = { agentId, isMain: agentId === MAIN_AGENT_ID };
+    const attachmentTools = options.agent?.connectorAttachmentTools?.({
+      read: (id) => {
+        const file = store.fileFor(profileId, reader, id);
+        return file === undefined ? undefined : { name: file.attachment.name, bytes: file.bytes };
+      },
+      create: async (conversationId, name, bytes) => {
+        const threadId = threadOf(conversationId) ?? mainThreadId;
+        return toRef(
+          await store.add(profileId, {
+            name,
+            mediaType: "application/octet-stream",
+            bytes,
+            source: "agent",
+            agentId,
+            anyType: true,
+            threadId,
+          }),
+        );
+      },
+    });
+    for (const extension of attachmentTools ?? []) registry.install(extension);
+
     registry.install(
       createAttachmentTools(
         options.attachments.store,
