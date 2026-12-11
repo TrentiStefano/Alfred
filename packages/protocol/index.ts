@@ -100,6 +100,7 @@ export {
   DaemonMessageSchema,
   DeltaActivityEventSchema,
   DeltaEventSchema,
+  DeltaFollowUpsEventSchema,
   DeltaHandoffEventSchema,
   DeltaInterruptedEventSchema,
   DeltaMessageSchema,
@@ -140,6 +141,7 @@ export {
   type DaemonMessage,
   type DeltaActivityEvent,
   type DeltaEvent,
+  type DeltaFollowUpsEvent,
   type DeltaHandoffEvent,
   type DeltaInterruptedEvent,
   type DeltaMessage,
@@ -216,6 +218,8 @@ export {
   type RemoteConnectorConfig,
 } from "./lib/connector.ts";
 export {
+  FollowUpSchema,
+  FollowUpsListSchema,
   TriggerCreateRequestSchema,
   TriggerInstructionsSchema,
   TriggerNameSchema,
@@ -228,6 +232,8 @@ export {
   TriggerSchema,
   TriggerTimeSchema,
   TriggersListSchema,
+  type FollowUp,
+  type FollowUpsList,
   type Trigger,
   type TriggerCreateRequest,
   type TriggerRun,

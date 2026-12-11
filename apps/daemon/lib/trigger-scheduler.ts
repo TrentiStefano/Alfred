@@ -1,5 +1,6 @@
 import type { TriggerRun, TriggerRunReason } from "@alfred/protocol";
 import type { AgentRuntime } from "./agent-runtime.ts";
+import type { FollowUpStore } from "./follow-ups.ts";
 import type { ConnectorClock } from "./remote-connectors.ts";
 import { latestDue, nextDue } from "./trigger-schedule.ts";
 import type { StoredTrigger, StoredTriggerRun, TriggerStore } from "./triggers.ts";
@@ -20,6 +21,8 @@ export interface TriggerSchedulerOptions {
   clock: ConnectorClock;
   timeZone: string;
   onError(error: unknown): void;
+  /** One-time Follow-ups scheduled by Agents, sharing this scheduler's clock and admission. */
+  followUps?: FollowUpStore;
 }
 
 /**
@@ -27,7 +30,7 @@ export interface TriggerSchedulerOptions {
  * time missed while the daemon was off runs once when it starts again, however many were missed.
  */
 export function createTriggerScheduler(options: TriggerSchedulerOptions) {
-  const { store, clock, timeZone } = options;
+  const { store, followUps, clock, timeZone } = options;
   let timer: unknown;
   let admission: WorkAdmission | undefined;
   let started = false;
@@ -95,6 +98,20 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
       });
   }
 
+  function followFollowUp(
+    followUpId: string,
+    settled: Promise<{ ok: true } | { ok: false; reason: string }>,
+  ) {
+    void settled
+      .then((outcome) => {
+        if (outcome.ok) followUps?.finish(followUpId, "done");
+        else followUps?.finish(followUpId, "failed", outcome.reason);
+      })
+      .catch((error: unknown) => {
+        if (!stopped) followUps?.finish(followUpId, "failed", plainReason(error));
+      });
+  }
+
   /** Rejoin runs a previous daemon left going, so they are recorded when they end. */
   async function rejoin(): Promise<void> {
     for (const run of store.unfinishedRuns()) {
@@ -110,6 +127,22 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
         follow(run.id, settled);
       } catch (error) {
         store.finishRun(run.id, "failed", clock.now(), plainReason(error));
+      }
+    }
+    for (const item of followUps?.unfinished() ?? []) {
+      try {
+        if (!options.hasAgent(item.profileId, item.agentId)) {
+          throw new Error("Its Agent no longer exists.");
+        }
+        const runtime = await options.runtimeFor(item.profileId, item.agentId);
+        if (runtime.runFollowUp === undefined) throw new Error("Its Agent can't run Follow-ups.");
+        const { settled } = await runtime.runFollowUp({
+          threadId: item.threadId,
+          requestId: `followup:${item.id}`,
+        });
+        followFollowUp(item.id, settled);
+      } catch (error) {
+        followUps?.finish(item.id, "failed", plainReason(error));
       }
     }
   }
@@ -136,6 +169,39 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
         store.markDue(trigger.id, due);
         await begin(trigger, "scheduled", due);
       }
+      for (const item of followUps?.due(now) ?? []) {
+        if (admission !== undefined && !admission.accepting) {
+          retry = true;
+          continue;
+        }
+        if (!followUps?.markRunning(item.id)) continue;
+        const leave = admission?.enter();
+        if (admission !== undefined && leave === undefined) {
+          retry = true;
+          continue;
+        }
+        try {
+          if (!options.hasAgent(item.profileId, item.agentId)) {
+            followUps.finish(item.id, "failed", "Its Agent no longer exists.");
+            continue;
+          }
+          const runtime = await options.runtimeFor(item.profileId, item.agentId);
+          if (runtime.runFollowUp === undefined) {
+            followUps.finish(item.id, "failed", "Its Agent can't run Follow-ups.");
+            continue;
+          }
+          const { settled } = await runtime.runFollowUp({
+            threadId: item.threadId,
+            requestId: `followup:${item.id}`,
+            note: item.note,
+          });
+          followFollowUp(item.id, settled);
+        } catch (error) {
+          followUps.finish(item.id, "failed", plainReason(error));
+        } finally {
+          leave?.();
+        }
+      }
     } finally {
       passing = false;
     }
@@ -147,7 +213,7 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
     if (timer !== undefined) clock.clearTimeout(timer);
     timer = undefined;
     const now = clock.now();
-    const next = store
+    const nextTrigger = store
       .active()
       .map(nextRunAt)
       .filter((at): at is number => at !== undefined)
@@ -155,6 +221,13 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
         (soonest, at) => (soonest === undefined || at < soonest ? at : soonest),
         undefined,
       );
+    const nextFollowUp = followUps?.nextDue();
+    const next =
+      nextTrigger === undefined
+        ? nextFollowUp
+        : nextFollowUp === undefined
+          ? nextTrigger
+          : Math.min(nextTrigger, nextFollowUp);
     const wait = Math.min(
       retry ? RETRY_MS : MAX_WAIT_MS,
       next === undefined ? MAX_WAIT_MS : Math.max(0, next - now),
@@ -173,6 +246,9 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
   }
 
   const unsubscribe = store.onChange(() => {
+    if (!passing) arm();
+  });
+  const unsubscribeFollowUps = followUps?.onChange(() => {
     if (!passing) arm();
   });
 
@@ -205,6 +281,7 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
     stop(): void {
       stopped = true;
       unsubscribe();
+      unsubscribeFollowUps?.();
       if (timer !== undefined) clock.clearTimeout(timer);
       timer = undefined;
     },

@@ -741,6 +741,11 @@ class ProfileClient {
     await _request('/auth/triggers/$id', token: token, method: 'DELETE');
   }
 
+  /// Cancels a pending Follow-up so it never runs.
+  Future<void> cancelFollowUp(String token, String id) async {
+    await _request('/auth/follow-ups/$id', token: token, method: 'DELETE');
+  }
+
   /// Starts a run at once.
   Future<TriggerRun> runTrigger(String token, String id) async =>
       TriggerRun.fromJson(

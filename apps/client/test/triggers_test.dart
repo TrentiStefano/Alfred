@@ -170,6 +170,11 @@ class _FakeDaemon {
       triggers = <Map<String, Object?>>[];
       return json(<String, Object?>{'id': 'trigger-1'});
     }
+    if (path.startsWith('/auth/follow-ups/') && request.method == 'DELETE') {
+      final String id = path.substring('/auth/follow-ups/'.length);
+      calls.add('cancel-follow-up:$id');
+      return json(<String, Object?>{'id': id});
+    }
     return http.Response('{}', 404);
   }
 }
@@ -535,5 +540,60 @@ void main() {
         findsNothing,
       );
     });
+
+    testWidgets(
+      'Pending Follow-ups show in the Thread with Cancel, on $layout',
+      (WidgetTester tester) async {
+        final _FakeDaemon daemon = _FakeDaemon();
+        final _Harness harness = await _open(tester, daemon, layout);
+
+        harness.socket.send(
+          const DaemonDeltaMessage(
+            protocolVersion: 1,
+            threadId: 'main',
+            seq: 1,
+            event: DeltaFollowUpsEvent(
+              followUps: <FollowUp>[
+                FollowUp(
+                  id: 'fu-1',
+                  threadId: 'main',
+                  agentId: 'main',
+                  dueAt: '2026-12-12T09:00:00.000Z',
+                  note: 'Check parcel delivery.',
+                  createdAt: '2026-12-11T16:00:00.000Z',
+                ),
+              ],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('follow-up-fu-1')),
+          findsOneWidget,
+        );
+        expect(find.text('Check parcel delivery.'), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('follow-up-cancel-fu-1')),
+        );
+        await tester.pumpAndSettle();
+        expect(daemon.calls, <String>['cancel-follow-up:fu-1']);
+
+        harness.socket.send(
+          const DaemonDeltaMessage(
+            protocolVersion: 1,
+            threadId: 'main',
+            seq: 2,
+            event: DeltaFollowUpsEvent(followUps: <FollowUp>[]),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('follow-up-fu-1')),
+          findsNothing,
+        );
+      },
+    );
   }
 }

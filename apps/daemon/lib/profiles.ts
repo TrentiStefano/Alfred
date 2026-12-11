@@ -8,6 +8,7 @@ import { createApprovalStore, shoppingBatchCallKey, type ApprovalStore } from ".
 import { createDemoNoteStore } from "./demo-note-tool.ts";
 import { createPushSubscriptionStore } from "./push-notifications.ts";
 import { createTriggerStore } from "./triggers.ts";
+import { createFollowUpStore } from "./follow-ups.ts";
 import type { TriggerScheduler } from "./trigger-scheduler.ts";
 import type { ConnectorClock } from "./remote-connectors.ts";
 import {
@@ -215,6 +216,7 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
     demoNotes: createDemoNoteStore(db),
     pushSubscriptions: createPushSubscriptionStore(db, digest),
     triggers: createTriggerStore(db),
+    followUps: createFollowUpStore(db),
 
     async bootstrap(username: string, password: string): Promise<boolean> {
       ProfileCredentialsSchema.parse({ username, password });

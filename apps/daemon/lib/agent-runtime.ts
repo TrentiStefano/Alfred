@@ -61,6 +61,15 @@ export interface TriggerRunInput {
 /** How a Trigger run ended. */
 export type TriggerRunOutcome = { ok: true } | { ok: false; reason: string };
 
+/** A one-time Follow-up continuation in an existing Thread, run with nobody present. */
+export interface FollowUpRunInput {
+  threadId: string;
+  /** `followup:<id>`: admitting it again finds the same run, such as after a restart. */
+  requestId: string;
+  /** Absent to rejoin a Follow-up already admitted with `requestId`. */
+  note?: string;
+}
+
 /** A Profile's answer to one of its pending Approvals, as it was shown (`digest`). */
 export type ApprovalAnswer = Omit<ApprovalDecisionMessage, "type">;
 
@@ -108,6 +117,11 @@ export interface AgentRuntime {
    * `settled` resolves with how the run ended.
    */
   runTrigger?(input: TriggerRunInput): Promise<{ settled: Promise<TriggerRunOutcome> }>;
+  /**
+   * Admit a Follow-up continuation into an existing Thread, once per `requestId`, as an
+   * unattended run.
+   */
+  runFollowUp?(input: FollowUpRunInput): Promise<{ settled: Promise<TriggerRunOutcome> }>;
   /** A Main Agent: wake its parked `delegate` call (`taskId`) with the outcome. */
   settleDelegation?(taskId: number, outcome: DelegationOutcome): Promise<void>;
   close?(): Promise<void>;

@@ -347,6 +347,7 @@ export function openProfileRuntimes(
 
   const triggers = createTriggerScheduler({
     store: store.triggers,
+    followUps: store.followUps,
     runtimeFor,
     hasAgent: (profileId, agentId) => agentsOf(profileId).some((agent) => agent.id === agentId),
     clock: options.triggers?.clock ?? REAL_CLOCK,
