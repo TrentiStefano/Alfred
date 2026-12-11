@@ -72,6 +72,7 @@ import { sanitizeErrorMessage } from "./sanitize-error.ts";
 import { MODEL_CANNOT_SEE_IMAGES, type AttachmentStore } from "./attachments.ts";
 import type { AgentEnvironment } from "./environment.ts";
 import { createSearxngConnector } from "./searxng.ts";
+import { UNTRUSTED_DATA_INSTRUCTIONS, type ConnectorExtension } from "./remote-connectors.ts";
 import { createShoppingListTools } from "./shopping-list-tools.ts";
 import type { ProfileStore } from "./profiles.ts";
 import type { ApprovalStore } from "./approvals.ts";
@@ -133,6 +134,8 @@ export interface PiDurableAgentRuntimeOptions {
   agent?: Pick<ProfileAgent, "id" | "threadId" | "definition" | "subagents"> & {
     /** A Main Agent's way to its Profile's Subagents; with it, the Agent gets the `delegate` Tool. */
     delegation?: Delegation;
+    /** The remote Connectors' Tools the Agent may use; their results reach it as untrusted data. */
+    connectorTools?: readonly ConnectorExtension[];
   };
   threadId?: string;
   agentDefinitionPath?: string;
@@ -154,6 +157,14 @@ export interface PiDurableAgentRuntimeOptions {
   approvals?: { store: ApprovalStore; notes?: DemoNoteStore; profileId: string };
   /** The Profile's Attachments, which the Agent lists and reads with its built-in Tools. */
   attachments?: { store: AttachmentStore; profileId: string };
+}
+
+/** The Agent's instructions, with the rule for Connector results when it has remote Connectors. */
+function withConnectorInstructions(instructions: string, hasConnectors: boolean): string | null {
+  if (!hasConnectors) return instructions.length > 0 ? instructions : null;
+  return instructions.length > 0
+    ? `${instructions}\n\n${UNTRUSTED_DATA_INSTRUCTIONS}`
+    : UNTRUSTED_DATA_INSTRUCTIONS;
 }
 
 interface NativeProviderRegistry {
@@ -434,6 +445,8 @@ export async function createPiDurableAgentRuntime(
   if (searxng !== undefined) {
     registry.install(searxng.extension);
   }
+  const connectorTools = options.agent?.connectorTools ?? [];
+  for (const extension of connectorTools) registry.install(extension);
   if (options.attachments !== undefined) {
     registry.install(
       createAttachmentTools(
@@ -520,7 +533,7 @@ export async function createPiDurableAgentRuntime(
     options.model ?? resolveModelRef(options.modelSpec ?? agentDef.model, currentModels);
 
   const agentChange: AgentChange = {
-    instructions: agentDef.instructions.length > 0 ? agentDef.instructions : null,
+    instructions: withConnectorInstructions(agentDef.instructions, connectorTools.length > 0),
     model: configuredModel ?? null,
   };
   await conversation.configure(agentChange, BACKGROUND_CONTEXT);

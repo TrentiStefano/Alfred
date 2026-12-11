@@ -186,3 +186,12 @@ export {
   type AttachmentRefusalCode,
   type AttachmentSource,
 } from "./lib/attachment.ts";
+export {
+  ConnectorIdSchema,
+  ConnectorUrlSchema,
+  ConnectorsFileSchema,
+  RemoteConnectorConfigSchema,
+  SecretNameSchema,
+  type ConnectorsFile,
+  type RemoteConnectorConfig,
+} from "./lib/connector.ts";

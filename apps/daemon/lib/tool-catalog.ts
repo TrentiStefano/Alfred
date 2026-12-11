@@ -99,7 +99,10 @@ export interface ToolCatalog {
   all(): readonly CatalogTool[];
   /** The entry for `name`, or `undefined` when Alfred no longer registers it. */
   get(name: string): CatalogTool | undefined;
-  /** The entry for `name` when the Approval gate routes its calls by the shared rules. */
+  /**
+   * The entry for `name` when the Approval gate routes its calls by the shared rules, labelled as
+   * its Approval card shows it.
+   */
   gated(name: string): CatalogTool | undefined;
   /**
    * Whether the shared rules decide calls to the catalog Tool `name`: the gate's Tools and the
@@ -126,7 +129,11 @@ export function createToolCatalog(enabledConnectors: readonly string[] = []): To
   let remote = new Set<string>();
 
   function gated(name: string): CatalogTool | undefined {
-    return GATED_BUILT_IN.has(name) || remote.has(name) ? byName.get(name) : undefined;
+    const tool = byName.get(name);
+    if (tool === undefined) return undefined;
+    if (GATED_BUILT_IN.has(name)) return tool;
+    // An Approval card names a remote Connector's Tool with its Connector: "Paperless · Delete…".
+    return remote.has(name) ? { ...tool, label: `${tool.source.name} · ${tool.label}` } : undefined;
   }
 
   return {

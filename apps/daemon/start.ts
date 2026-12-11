@@ -7,6 +7,9 @@ import {
   agentSqlitePath,
   createPiDurableAgentRuntime,
   createPodmanEnvironmentHost,
+  createRemoteConnectors,
+  createToolCatalog,
+  openFileSecretStore,
   installSignalShutdown,
   openProfileRuntimes,
   openProfiles,
@@ -15,7 +18,7 @@ import {
   startDaemonServer,
   vapidKeySource,
   type AgentEnvironment,
-  type ProfileAgent,
+  type RuntimeAgent,
 } from "./index.ts";
 import type { AttachmentStore } from "./lib/attachments.ts";
 import { SEARXNG_SEARCH_TOOL } from "./lib/tool-catalog.ts";
@@ -46,6 +49,11 @@ const defaultWebRoot = resolve(
 const webRoot = resolve(process.env.ALFRED_WEB_ROOT ?? defaultWebRoot);
 // Created on first start and kept as a secret in the data directory, never in `.env`.
 const vapidKeyPath = join(dataDir, "secrets", "vapid.json");
+// The Owner's remote Connectors (ADR 0010) and the secrets they use, kept out of the repo.
+const connectorsPath = resolve(
+  process.env.ALFRED_CONNECTORS_PATH ?? join(dataDir, "connectors.yaml"),
+);
+const secretsDir = join(dataDir, "secrets");
 const vapidSubject = process.env.ALFRED_VAPID_SUBJECT ?? "mailto:owner@example.invalid";
 // Declared before the commands below run: `serve()` reads it while this module is still loading.
 const searxngEnabled = process.env.ALFRED_SEARXNG_ENABLED === "true";
@@ -93,7 +101,7 @@ function createAgentRuntime(
   sqlitePath: string,
   profileId: string,
   store: ReturnType<typeof openProfiles>,
-  agent: ProfileAgent,
+  agent: RuntimeAgent,
   environment: AgentEnvironment | undefined,
   attachments: AttachmentStore,
 ) {
@@ -134,9 +142,20 @@ function environmentHost() {
 
 async function serve() {
   // Reads every Profile's Subagent files now: an invalid one stops the daemon, naming the file.
+  const enabledConnectors = searxngEnabled ? [SEARXNG_SEARCH_TOOL.source.name] : [];
+  const toolCatalog = createToolCatalog(enabledConnectors);
+  const remoteConnectors = createRemoteConnectors({
+    configPath: connectorsPath,
+    secrets: openFileSecretStore(secretsDir),
+    catalog: toolCatalog,
+  });
+  // A Connector that can't be reached now registers no Tools; the daemon still starts.
+  await remoteConnectors.start();
   const profiles = openProfileRuntimes(dataDir, createAgentRuntime, {
+    toolCatalog,
+    remoteConnectors,
     // The Permissions page shows a Connector's Tools as available only while it is installed.
-    enabledConnectors: searxngEnabled ? [SEARXNG_SEARCH_TOOL.source.name] : [],
+    enabledConnectors,
     ...(searxngEnabled ? { environments: environmentHost() } : {}),
   });
   // The Owner's Agents resume interrupted work at once; other runtimes open on first use.
@@ -184,7 +203,7 @@ async function serve() {
   installSignalShutdown({
     close: () => {
       stopNotifications();
-      return server.close();
+      return server.close().finally(() => remoteConnectors.close());
     },
     onSignal: (signal) => process.stdout.write(`alfred-daemon shutting down on ${signal}\n`),
   });

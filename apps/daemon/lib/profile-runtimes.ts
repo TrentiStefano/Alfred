@@ -3,6 +3,7 @@ import { DEFAULT_MAIN_THREAD_ID } from "@alfred/protocol";
 import type { AgentRuntime } from "./agent-runtime.ts";
 import {
   MAIN_AGENT_ID,
+  OWNER_ID,
   agentSqlitePath,
   openAgentDefinitions,
   profileDir,
@@ -24,6 +25,7 @@ import {
   type ProfileAccess,
   type ProfileStoreOptions,
 } from "./profiles.ts";
+import type { ConnectorAccess, ConnectorExtension, RemoteConnectors } from "./remote-connectors.ts";
 import { agentHasTool, type ToolCatalog } from "./tool-catalog.ts";
 
 export interface ProfileRuntimesOptions extends ProfileStoreOptions, AgentDefinitionsOptions {
@@ -32,18 +34,41 @@ export interface ProfileRuntimesOptions extends ProfileStoreOptions, AgentDefini
    * Without it, no Agent gets Connectors.
    */
   environments?: EnvironmentHost;
+  /** The remote Connectors the Owner configured; each Agent gets the ones it may use. */
+  remoteConnectors?: RemoteConnectors;
 }
 
-/** The catalog Tools an Agent has, from the Modules and Connectors it names. */
-function agentToolsOf(catalog: ToolCatalog, agent: ProfileAgent): string[] {
-  return catalog
-    .all()
-    .filter((tool) => agentHasTool(agent.definition, tool))
-    .map((tool) => tool.name);
+/**
+ * The catalog Tools an Agent has, from the Modules and built-in Connectors it names, then the
+ * remote Connector Tools it may use.
+ */
+function agentToolsOf(
+  catalog: ToolCatalog,
+  agent: ProfileAgent,
+  remoteTools: readonly string[],
+): string[] {
+  return [
+    ...catalog
+      .all()
+      .filter((tool) => agentHasTool(agent.definition, tool))
+      .map((tool) => tool.name),
+    ...remoteTools,
+  ];
 }
 
-/** An Agent as its runtime is built: a Main Agent also gets its way to the Profile's Subagents. */
-export type RuntimeAgent = ProfileAgent & { delegation?: Delegation };
+/** Who an Agent is, as a remote Connector decides whether it may use it. */
+function accessOf(profileId: string, agent: ProfileAgent): ConnectorAccess {
+  return { owner: profileId === OWNER_ID, main: agent.kind === "main" };
+}
+
+/**
+ * An Agent as its runtime is built: a Main Agent also gets its way to the Profile's Subagents, and
+ * any Agent the remote Connector Tools it may use.
+ */
+export type RuntimeAgent = ProfileAgent & {
+  delegation?: Delegation;
+  connectorTools?: readonly ConnectorExtension[];
+};
 
 /** The Subagents a Profile's Main Agent may delegate to: all but those that share `never`. */
 function delegateTargets(agents: readonly ProfileAgent[]): DelegateTarget[] {
@@ -193,7 +218,15 @@ export function openProfileRuntimes(
         agentSqlitePath(dataDir, profileId, agentId),
         profileId,
         store,
-        agent.kind === "main" ? { ...agent, delegation: delegationOf(profileId, agents) } : agent,
+        {
+          ...agent,
+          ...(agent.kind === "main" ? { delegation: delegationOf(profileId, agents) } : {}),
+          ...(options.remoteConnectors === undefined
+            ? {}
+            : {
+                connectorTools: options.remoteConnectors.extensionsFor(accessOf(profileId, agent)),
+              }),
+        },
         environment,
         attachments,
       );
@@ -218,7 +251,11 @@ export function openProfileRuntimes(
       name: agent.definition.name,
       description: agent.definition.description,
       threadId: agent.threadId,
-      tools: agentToolsOf(store.approvals.catalog, agent),
+      tools: agentToolsOf(
+        store.approvals.catalog,
+        agent,
+        options.remoteConnectors?.toolNamesFor(accessOf(profileId, agent)) ?? [],
+      ),
       // The Main Agent has one Thread, so each Subagent it may ask has one delegated Thread.
       ...(delegable.has(agent.id)
         ? { delegatedThreadId: delegatedThreadId(agent.id, DEFAULT_MAIN_THREAD_ID) }

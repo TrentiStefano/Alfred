@@ -1,12 +1,23 @@
-# Placeholder only. Copy to `connectors.yaml` (gitignored) and point it at your own Systems of record.
-# Hosts and tokens below are fake. Secrets are referenced by name and resolved by the SecretStore.
-# The exact schema is decided in the plugin-sdk / daemon-core specs.
+# Placeholder only. Copy to `connectors.yaml` in the daemon's data directory (gitignored), or point
+# ALFRED_CONNECTORS_PATH at your copy. Hosts and tokens below are fake.
+#
+# Each entry is a remote Connector (ADR 0010): a System of record's MCP server reached over
+# Streamable HTTP.
+#   id        Lowercase letters, digits and dashes. It prefixes the Connector's Tool names.
+#   name      The name people see, such as on Approval cards.
+#   url       The MCP server's Streamable HTTP endpoint.
+#   secret    The name of the secret holding its bearer token: a file of that name in the data
+#             directory's `secrets` folder. Never put the token itself here.
+#   profiles  Usernames of Profiles besides the Owner that may use it. Empty means the Owner only.
 
 connectors:
-  - id: home-assistant
-    kind: mcp
-    transport: http
-    url: https://home-assistant.example.invalid/api/mcp
-    secret: home-assistant.token
-    readOnlyTools: [GetLiveContext]
-    defaultRisk: write
+  - id: paperless
+    name: Paperless
+    url: http://127.0.0.1:8765/mcp
+    secret: paperless.token
+    profiles: []
+  - id: calendar
+    name: Calendar
+    url: http://127.0.0.1:8766/mcp
+    secret: calendar.token
+    profiles: [example-member]

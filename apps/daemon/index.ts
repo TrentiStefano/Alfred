@@ -82,4 +82,13 @@ export { createWorkAdmission, type WorkAdmission } from "./lib/work-admission.ts
 export { watchHostDrainControl } from "./lib/host-drain-control.ts";
 export { toolActivityLabel } from "./lib/activity.ts";
 export { createToolCatalog, type CatalogTool, type ToolCatalog } from "./lib/tool-catalog.ts";
+export {
+  UNTRUSTED_DATA_INSTRUCTIONS,
+  connectorToolName,
+  createRemoteConnectors,
+  type ConnectorAccess,
+  type ConnectorExtension,
+  type RemoteConnectors,
+} from "./lib/remote-connectors.ts";
+export { openFileSecretStore } from "./lib/secret-store.ts";
 export { sentenceEnds, speakableSentences, type Speakable } from "./lib/speakable-text.ts";
