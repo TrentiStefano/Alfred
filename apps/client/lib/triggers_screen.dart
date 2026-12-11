@@ -5,6 +5,7 @@ import 'package:phosphor_icons/phosphor_icons.dart';
 
 import 'profile_client.dart';
 import 'trigger_schedule_fields.dart';
+import 'trigger_notify_section.dart';
 import 'triggers.dart';
 
 /// Triggers: the Profile's Agents working on instructions on a schedule.
@@ -226,6 +227,8 @@ class _TriggerFormState extends State<TriggerForm> {
   late TriggerSchedule? _schedule =
       widget.trigger?.schedule ??
       const TriggerSchedule(kind: 'daily', time: '08:00');
+  late String _notify = widget.trigger?.notify ?? 'always';
+  late bool _showContent = widget.trigger?.showContent ?? false;
   bool _submitted = false;
   bool _busy = false;
   String? _error;
@@ -276,6 +279,8 @@ class _TriggerFormState extends State<TriggerForm> {
               agentId: _agentId!,
               instructions: _instructions.text.trim(),
               schedule: _schedule!,
+              notify: _notify,
+              showContent: _showContent,
             )
           : await widget.profiles.updateTrigger(
               widget.token,
@@ -284,6 +289,8 @@ class _TriggerFormState extends State<TriggerForm> {
               agentId: _agentId,
               instructions: _instructions.text.trim(),
               schedule: _schedule,
+              notify: _notify,
+              showContent: _showContent,
             );
       if (mounted) Navigator.of(context).pop(saved);
     } on ProfileRequestFailure catch (failure) {
@@ -373,6 +380,14 @@ class _TriggerFormState extends State<TriggerForm> {
                 showErrors: _submitted,
                 onChanged: (TriggerSchedule? schedule) =>
                     setState(() => _schedule = schedule),
+              ),
+              const SizedBox(height: 16),
+              TriggerNotifySection(
+                notify: _notify,
+                showContent: _showContent,
+                onNotify: (String value) => setState(() => _notify = value),
+                onShowContent: (bool value) =>
+                    setState(() => _showContent = value),
               ),
               if (_error case final String error) ...<Widget>[
                 const SizedBox(height: 12),

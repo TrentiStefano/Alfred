@@ -722,6 +722,8 @@ class ProfileClient {
     required String agentId,
     required String instructions,
     required TriggerSchedule schedule,
+    String notify = 'always',
+    bool showContent = false,
   }) async => Trigger.fromJson(
     await _request(
       '/auth/triggers',
@@ -732,6 +734,8 @@ class ProfileClient {
         'agentId': agentId,
         'instructions': instructions,
         'schedule': schedule.toJson(),
+        'notify': notify,
+        'showContent': showContent,
       },
     ),
   );
@@ -747,6 +751,8 @@ class ProfileClient {
     String? instructions,
     TriggerSchedule? schedule,
     bool? paused,
+    String? notify,
+    bool? showContent,
   }) async => Trigger.fromJson(
     await _request(
       '/auth/triggers/$id',
@@ -758,6 +764,8 @@ class ProfileClient {
         'instructions': ?instructions,
         'schedule': ?schedule?.toJson(),
         'paused': ?paused,
+        'notify': ?notify,
+        'showContent': ?showContent,
       },
     ),
   );

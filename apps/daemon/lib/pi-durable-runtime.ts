@@ -98,6 +98,7 @@ import {
 } from "./delegation.ts";
 import { createHandoffTool } from "./handoff-tool.ts";
 import { createAttachmentTools } from "./attachment-tools.ts";
+import { createNotifyExtension } from "./notify-tool.ts";
 import { agentActivity } from "./activity.ts";
 
 const ENTRY_SCAN_PAGE_SIZE = 256;
@@ -169,6 +170,11 @@ export interface PiDurableAgentRuntimeOptions {
   shoppingLists?: { store: ProfileStore; profileId: string };
   /** Park gated Tool calls for this Profile's Approval, and, with `notes`, give the Agent the fake demo Tools. */
   approvals?: { store: ApprovalStore; notes?: DemoNoteStore; profileId: string };
+  /**
+   * Notes a Trigger run's `notify` call for its Thread; with it, the Agent has the `notify` Tool in
+   * Trigger Threads only. Returns whether a run took the note.
+   */
+  triggerNotices?: (threadId: string, title: string, text: string | undefined) => boolean;
   /** The Profile's Attachments, which the Agent lists and reads with its built-in Tools. */
   attachments?: { store: AttachmentStore; profileId: string };
 }
@@ -191,6 +197,7 @@ function triggerRunPrompt(card: TriggerRunCard, instructions: string): string {
   return [
     `The Trigger "${card.triggerName}" started this run ${why}.`,
     "Nobody is reading along right now, so don't ask questions: do the work and end with your result.",
+    "If something needs the Profile's attention, call the notify Tool with a short title and text.",
     "",
     "Instructions:",
     instructions,
@@ -568,6 +575,11 @@ export async function createPiDurableAgentRuntime(
       }),
     );
   }
+  const notifyExtension =
+    options.triggerNotices === undefined
+      ? undefined
+      : createNotifyExtension(options.triggerNotices, threadOf);
+  if (notifyExtension !== undefined) registry.install(notifyExtension);
   const delegation = options.agent?.delegation;
   if (agentId === MAIN_AGENT_ID && delegation !== undefined && delegation.subagents.length > 0) {
     const attachmentOptions = options.attachments;
@@ -611,7 +623,12 @@ export async function createPiDurableAgentRuntime(
     ),
     model: configuredModel ?? null,
   };
-  await conversation.configure(agentChange, BACKGROUND_CONTEXT);
+  /** Chat Threads never get `notify`: only a Trigger's Thread selects its extension. */
+  const chatAgentChange: AgentChange =
+    notifyExtension === undefined
+      ? agentChange
+      : { ...agentChange, extensions: { remove: [notifyExtension] } };
+  await conversation.configure(chatAgentChange, BACKGROUND_CONTEXT);
 
   /** Whether the Agent's model takes images; an unknown model is left to fail its run as before. */
   function modelSeesImages(): boolean {
@@ -1047,7 +1064,10 @@ export async function createPiDurableAgentRuntime(
           BACKGROUND_CONTEXT,
         );
       }
-      await delegated.configure(agentChange, BACKGROUND_CONTEXT);
+      await delegated.configure(
+        isTriggerThread(threadId) ? agentChange : chatAgentChange,
+        BACKGROUND_CONTEXT,
+      );
       return openThreadView(delegated, threadId);
     })();
     views.set(threadId, opening);
@@ -1416,7 +1436,9 @@ export async function createPiDurableAgentRuntime(
           .wait(BACKGROUND_CONTEXT)
           .then(async (record): Promise<TriggerRunOutcome> => {
             const answer = await answerOf(thread, record);
-            return answer.status === "failed" ? { ok: false, reason: answer.reason } : { ok: true };
+            return answer.status === "failed"
+              ? { ok: false, reason: answer.reason }
+              : { ok: true, reply: answer.answer };
           }),
       };
     },

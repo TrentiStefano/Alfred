@@ -58,6 +58,8 @@ export function triggersHttp(
       schedule: trigger.schedule,
       paused: trigger.paused,
       finished: profiles.triggers?.finished(trigger) ?? false,
+      notify: trigger.notify,
+      showContent: trigger.showContent,
       threadId: trigger.threadId,
       nextRunAt: next === undefined ? null : new Date(next).toISOString(),
       lastRun: lastRun === undefined ? null : publicRun(lastRun),

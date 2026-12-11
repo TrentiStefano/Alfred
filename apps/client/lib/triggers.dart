@@ -165,6 +165,8 @@ class Trigger {
     required this.updatedAt,
     this.paused = false,
     this.finished = false,
+    this.notify = 'always',
+    this.showContent = false,
     this.nextRunAt,
     this.lastRun,
   });
@@ -181,6 +183,8 @@ class Trigger {
       paused: data['paused'] as bool? ?? false,
       finished: data['finished'] as bool? ?? false,
       threadId: data['threadId']! as String,
+      notify: data['notify'] as String? ?? 'always',
+      showContent: data['showContent'] as bool? ?? false,
       nextRunAt: data['nextRunAt'] == null
           ? null
           : DateTime.parse(data['nextRunAt']! as String),
@@ -208,6 +212,12 @@ class Trigger {
 
   /// The Trigger's own Thread, where its runs go.
   final String threadId;
+
+  /// When a finished run notifies: `always`, `agent` or `never`.
+  final String notify;
+
+  /// Whether a notification carries the reply or the Agent's `notify` text.
+  final bool showContent;
 
   /// When it runs next; null when nothing is due.
   final DateTime? nextRunAt;

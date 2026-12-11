@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
+  TriggerNotifySchema,
   TriggerScheduleSchema,
   type TriggerCreateRequest,
   type TriggerUpdateRequest,
+  type TriggerNotify,
   type TriggerRun,
   type TriggerRunReason,
   type TriggerRunStatus,
@@ -29,6 +31,8 @@ export interface StoredTrigger {
   instructions: string;
   schedule: TriggerSchedule;
   threadId: string;
+  notify: TriggerNotify;
+  showContent: boolean;
   createdAt: number;
   updatedAt: number;
   /** The last due time the scheduler handled; the next one comes after it. */
@@ -51,6 +55,8 @@ interface TriggerRow {
   last_due_at: number | null;
   deleted: number;
   paused: number;
+  notify: string | null;
+  show_content: number | null;
 }
 
 interface RunRow {
@@ -79,6 +85,8 @@ function toTrigger(row: TriggerRow): StoredTrigger {
     instructions: row.instructions,
     schedule: TriggerScheduleSchema.parse(JSON.parse(row.schedule)),
     threadId: triggerThreadId(row.id),
+    notify: TriggerNotifySchema.catch("always").parse(row.notify),
+    showContent: row.show_content === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     lastDueAt: row.last_due_at ?? undefined,
@@ -124,12 +132,25 @@ export function createTriggerStore(db: DatabaseSync) {
     );
     CREATE INDEX IF NOT EXISTS trigger_runs_by_trigger ON trigger_runs(trigger_id, started_at);
   `);
+  // Added after the first Triggers shipped: a database from before has these columns.
   const columns = (db.prepare("PRAGMA table_info(triggers)").all() as { name: string }[]).map(
     (column) => column.name,
   );
   if (!columns.includes("paused")) {
     db.exec("ALTER TABLE triggers ADD COLUMN paused INTEGER NOT NULL DEFAULT 0");
   }
+  if (!columns.includes("notify")) {
+    db.exec("ALTER TABLE triggers ADD COLUMN notify TEXT NOT NULL DEFAULT 'always'");
+  }
+  if (!columns.includes("show_content")) {
+    db.exec("ALTER TABLE triggers ADD COLUMN show_content INTEGER NOT NULL DEFAULT 0");
+  }
+  // What the Agent said with `notify` during a run: at most one per run, the last call.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS trigger_notices (
+      run_id TEXT PRIMARY KEY REFERENCES trigger_runs(id), title TEXT NOT NULL, text TEXT
+    );
+  `);
   const listeners = new Set<() => void>();
   const changed = () => {
     for (const listener of [...listeners]) listener();
@@ -146,8 +167,8 @@ export function createTriggerStore(db: DatabaseSync) {
     create(profileId: string, request: TriggerCreateRequest, at: number): StoredTrigger {
       const id = randomUUID();
       db.prepare(
-        `INSERT INTO triggers (id, profile_id, name, agent_id, instructions, schedule, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO triggers (id, profile_id, name, agent_id, instructions, schedule, created_at, updated_at, notify, show_content)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         id,
         profileId,
@@ -157,6 +178,8 @@ export function createTriggerStore(db: DatabaseSync) {
         JSON.stringify(request.schedule),
         at,
         at,
+        request.notify ?? "always",
+        request.showContent === true ? 1 : 0,
       );
       changed();
       return get(profileId, id) as StoredTrigger;
@@ -203,18 +226,22 @@ export function createTriggerStore(db: DatabaseSync) {
         instructions: changes.instructions ?? current.instructions,
         schedule: changes.schedule ?? current.schedule,
         paused: changes.paused ?? current.paused,
+        notify: changes.notify ?? current.notify,
+        showContent: changes.showContent ?? current.showContent,
       };
       const replanned =
         changes.schedule !== undefined || (current.paused && changes.paused === false);
       db.prepare(
         `UPDATE triggers SET name = ?, agent_id = ?, instructions = ?, schedule = ?, paused = ?,
-           updated_at = ?, last_due_at = ? WHERE profile_id = ? AND id = ?`,
+           notify = ?, show_content = ?, updated_at = ?, last_due_at = ? WHERE profile_id = ? AND id = ?`,
       ).run(
         next.name,
         next.agentId,
         next.instructions,
         JSON.stringify(next.schedule),
         next.paused ? 1 : 0,
+        next.notify,
+        next.showContent ? 1 : 0,
         at,
         replanned ? at : (current.lastDueAt ?? null),
         profileId,
@@ -262,11 +289,39 @@ export function createTriggerStore(db: DatabaseSync) {
       return this.run(id) as StoredTriggerRun;
     },
 
-    finishRun(id: string, status: "done" | "failed", at: number, error?: string): void {
-      db.prepare(
-        "UPDATE trigger_runs SET status = ?, finished_at = ?, error = ? WHERE id = ? AND status = 'running'",
-      ).run(status, at, error ?? null, id);
+    /** End a run still going; `false` when it had ended already. */
+    finishRun(id: string, status: "done" | "failed", at: number, error?: string): boolean {
+      const ended =
+        db
+          .prepare(
+            "UPDATE trigger_runs SET status = ?, finished_at = ?, error = ? WHERE id = ? AND status = 'running'",
+          )
+          .run(status, at, error ?? null, id).changes === 1;
       changed();
+      return ended;
+    },
+
+    /**
+     * Note what the Agent's `notify` said in the Trigger's run now going; `false` when the
+     * Profile has no such Trigger Thread or nothing is running in it.
+     */
+    recordNotice(profileId: string, threadId: string, title: string, text?: string): boolean {
+      const trigger = this.byThread(profileId, threadId);
+      const running = trigger === undefined ? undefined : this.runs(trigger.id)[0];
+      if (running?.status !== "running") return false;
+      db.prepare(
+        "INSERT OR REPLACE INTO trigger_notices (run_id, title, text) VALUES (?, ?, ?)",
+      ).run(running.id, title, text ?? null);
+      return true;
+    },
+
+    /** What the Agent's `notify` said during a run, if it was called. */
+    noticeOf(runId: string): { title: string; text?: string } | undefined {
+      const row = db
+        .prepare("SELECT title, text FROM trigger_notices WHERE run_id = ?")
+        .get(runId) as { title: string; text: string | null } | undefined;
+      if (row === undefined) return undefined;
+      return { title: row.title, ...(row.text === null ? {} : { text: row.text }) };
     },
 
     run(id: string): StoredTriggerRun | undefined {

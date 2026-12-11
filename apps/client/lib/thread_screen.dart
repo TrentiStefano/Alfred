@@ -61,6 +61,7 @@ class ThreadScreen extends StatefulWidget {
     this.onSessionExpired,
     this.onProfile,
     this.initialApprovalId,
+    this.initialTriggerId,
     this.pushBridge,
     this.dictationStorage,
     this.voiceAudio,
@@ -89,6 +90,9 @@ class ThreadScreen extends StatefulWidget {
 
   /// Opens the Approvals inbox on this Approval, from a `/approvals/<id>` link.
   final String? initialApprovalId;
+
+  /// Opens this Trigger's Thread, from a `/triggers/<id>` link.
+  final String? initialTriggerId;
 
   /// The device's notifications and app badge; the platform's by default.
   final PushBridge? pushBridge;
@@ -721,6 +725,11 @@ class _ThreadScreenState extends State<ThreadScreen>
     _syncDropListening();
     if (_deepLinkHandled) return;
     _deepLinkHandled = true;
+    final String? triggerId = widget.initialTriggerId;
+    if (triggerId != null) {
+      unawaited(_openTriggerById(triggerId));
+      return;
+    }
     final String? approvalId = widget.initialApprovalId;
     if (approvalId == null) return;
     // A notification's deep link opens the Approvals inbox on that Approval,
@@ -732,6 +741,23 @@ class _ThreadScreenState extends State<ThreadScreen>
     } else {
       _showApprovals = true;
       _approvalsFocus = approvalId;
+    }
+  }
+
+  /// Opens a Trigger's Thread from a notification's link; a Trigger that is
+  /// gone (or not this Profile's) leaves the Thread as it is.
+  Future<void> _openTriggerById(String id) async {
+    final String? token = widget.sessionToken;
+    final ProfileClient? profiles = _profiles;
+    if (token == null || profiles == null) return;
+    try {
+      final List<Trigger> triggers = await profiles.loadTriggers(token);
+      final Trigger? trigger = triggers
+          .where((Trigger candidate) => candidate.id == id)
+          .firstOrNull;
+      if (trigger != null && mounted) _openTrigger(trigger);
+    } on Object {
+      // The Triggers page shows the failure when it is opened.
     }
   }
 

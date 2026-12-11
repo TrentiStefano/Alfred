@@ -47,12 +47,20 @@ export type TriggerSchedule = z.infer<typeof TriggerScheduleSchema>;
 export const TriggerNameSchema = z.string().trim().min(1).max(80);
 export const TriggerInstructionsSchema = z.string().trim().min(1).max(4000);
 
+/** When a finished run notifies the Profile: every time, only when the Agent calls `notify`, or never. */
+export const TriggerNotifySchema = z.enum(["always", "agent", "never"]);
+export type TriggerNotify = z.infer<typeof TriggerNotifySchema>;
+
 /** A Profile adds a Trigger for one of its own Agents. */
 export const TriggerCreateRequestSchema = z.strictObject({
   name: TriggerNameSchema,
   agentId: AgentIdSchema,
   instructions: TriggerInstructionsSchema,
   schedule: TriggerScheduleSchema,
+  /** Default `always`. */
+  notify: TriggerNotifySchema.exactOptional(),
+  /** Whether a notification carries the reply or the `notify` text; default `false`. */
+  showContent: z.boolean().exactOptional(),
 });
 export type TriggerCreateRequest = z.infer<typeof TriggerCreateRequestSchema>;
 
@@ -64,6 +72,8 @@ export const TriggerUpdateRequestSchema = z
     instructions: TriggerInstructionsSchema,
     schedule: TriggerScheduleSchema,
     paused: z.boolean(),
+    notify: TriggerNotifySchema,
+    showContent: z.boolean(),
   })
   .partial()
   .refine((update) => Object.keys(update).length > 0);
@@ -100,6 +110,8 @@ export const TriggerSchema = z.strictObject({
   agentName: z.string().min(1),
   instructions: TriggerInstructionsSchema,
   schedule: TriggerScheduleSchema,
+  notify: TriggerNotifySchema,
+  showContent: z.boolean(),
   /** The Trigger's own Thread, where its runs go. */
   threadId: z.string().min(1),
   /** A paused Trigger never runs until it is resumed. */
