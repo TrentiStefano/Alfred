@@ -54,6 +54,103 @@ class TriggerRun {
   bool get failed => status == 'failed';
 }
 
+/// When a Trigger runs, in the host's time zone: one of `daily`, `weekdays`,
+/// `monthly`, `yearly` and `once`.
+class TriggerSchedule {
+  const TriggerSchedule({
+    required this.kind,
+    required this.time,
+    this.days = const <int>[],
+    this.months = const <int>[],
+    this.day,
+    this.month,
+    this.date,
+  });
+
+  factory TriggerSchedule.fromJson(Object? value) {
+    final Map<String, Object?> data = value! as Map<String, Object?>;
+    final String kind = data['kind']! as String;
+    List<int> numbers(String key) =>
+        (data[key]! as List<Object?>).cast<int>().toList()..sort();
+    return switch (kind) {
+      'daily' => TriggerSchedule(kind: kind, time: data['time']! as String),
+      'weekdays' => TriggerSchedule(
+        kind: kind,
+        time: data['time']! as String,
+        days: numbers('days'),
+      ),
+      'monthly' => TriggerSchedule(
+        kind: kind,
+        time: data['time']! as String,
+        months: numbers('months'),
+        // An int, or "last" for the month's last day (null here).
+        day: data['day'] is int ? data['day']! as int : null,
+      ),
+      'yearly' => TriggerSchedule(
+        kind: kind,
+        time: data['time']! as String,
+        month: data['month']! as int,
+        day: data['day']! as int,
+      ),
+      'once' => TriggerSchedule(
+        kind: kind,
+        time: data['time']! as String,
+        date: data['date']! as String,
+      ),
+      _ => throw FormatException('Unknown schedule: $kind'),
+    };
+  }
+
+  final String kind;
+
+  /// `HH:MM`.
+  final String time;
+
+  /// Weekdays, 1 (Monday) to 7 (Sunday).
+  final List<int> days;
+
+  /// Months, 1 to 12.
+  final List<int> months;
+
+  /// The day of the month; null on a monthly schedule means its last day.
+  final int? day;
+
+  /// The month of a yearly schedule.
+  final int? month;
+
+  /// `YYYY-MM-DD` of a once schedule.
+  final String? date;
+
+  Map<String, Object?> toJson() => switch (kind) {
+    'weekdays' => <String, Object?>{'kind': kind, 'days': days, 'time': time},
+    'monthly' => <String, Object?>{
+      'kind': kind,
+      'months': months,
+      'day': day ?? 'last',
+      'time': time,
+    },
+    'yearly' => <String, Object?>{
+      'kind': kind,
+      'month': month,
+      'day': day,
+      'time': time,
+    },
+    'once' => <String, Object?>{'kind': kind, 'date': date, 'time': time},
+    _ => <String, Object?>{'kind': kind, 'time': time},
+  };
+
+  /// How lists and headers word it: "daily 07:30", "Mon, Wed 07:30", ...
+  String describe() => switch (kind) {
+    'weekdays' => '${days.map((int d) => _weekdays[d - 1]).join(', ')} $time',
+    'monthly' =>
+      '${day == null ? 'last day' : 'day $day'} of '
+          '${months.map((int m) => _months[m - 1]).join(', ')} $time',
+    'yearly' => 'every year on $day ${_months[month! - 1]} $time',
+    'once' => 'once on $date $time',
+    _ => 'daily $time',
+  };
+}
+
 /// A Trigger of the signed-in Profile.
 class Trigger {
   const Trigger({
@@ -62,28 +159,27 @@ class Trigger {
     required this.agentId,
     required this.agentName,
     required this.instructions,
-    required this.time,
+    required this.schedule,
     required this.threadId,
     required this.createdAt,
     required this.updatedAt,
+    this.paused = false,
+    this.finished = false,
     this.nextRunAt,
     this.lastRun,
   });
 
   factory Trigger.fromJson(Object? value) {
     final Map<String, Object?> data = value! as Map<String, Object?>;
-    final Map<String, Object?> schedule =
-        data['schedule']! as Map<String, Object?>;
-    if (schedule['kind'] != 'daily') {
-      throw FormatException('Unknown schedule: ${schedule['kind']}');
-    }
     return Trigger(
       id: data['id']! as String,
       name: data['name']! as String,
       agentId: data['agentId']! as String,
       agentName: data['agentName']! as String,
       instructions: data['instructions']! as String,
-      time: schedule['time']! as String,
+      schedule: TriggerSchedule.fromJson(data['schedule']),
+      paused: data['paused'] as bool? ?? false,
+      finished: data['finished'] as bool? ?? false,
       threadId: data['threadId']! as String,
       nextRunAt: data['nextRunAt'] == null
           ? null
@@ -102,8 +198,13 @@ class Trigger {
   final String agentName;
   final String instructions;
 
-  /// The daily time, `HH:MM`, in the host's time zone.
-  final String time;
+  final TriggerSchedule schedule;
+
+  /// A paused Trigger never runs until it is resumed.
+  final bool paused;
+
+  /// A "once" Trigger that has run: nothing is left to do.
+  final bool finished;
 
   /// The Trigger's own Thread, where its runs go.
   final String threadId;
@@ -164,6 +265,8 @@ String describeMoment(DateTime moment, {required DateTime now}) {
 
 /// What the list says about when [trigger] runs next.
 String describeNextRun(Trigger trigger, {required DateTime now}) {
+  if (trigger.paused) return 'Next: paused';
+  if (trigger.finished) return 'Finished, no next run';
   final DateTime? next = trigger.nextRunAt;
   return next == null
       ? 'Next: nothing due'

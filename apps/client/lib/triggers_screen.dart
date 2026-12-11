@@ -4,9 +4,10 @@ import 'package:material_ui/material_ui.dart';
 import 'package:phosphor_icons/phosphor_icons.dart';
 
 import 'profile_client.dart';
+import 'trigger_schedule_fields.dart';
 import 'triggers.dart';
 
-/// Triggers: the Profile's Agents working on instructions at a daily time.
+/// Triggers: the Profile's Agents working on instructions on a schedule.
 /// Lists each with its next run and last result; tapping one opens its Thread.
 class TriggersScreen extends StatefulWidget {
   const TriggersScreen({
@@ -132,8 +133,8 @@ class _TriggersScreenState extends State<TriggersScreen> {
               ),
               const SizedBox(height: 8),
               const Text(
-                'A Trigger has an Agent work on your instructions at a time '
-                'you choose, every day.',
+                'A Trigger has an Agent work on your instructions on a schedule '
+                'you choose.',
                 textAlign: TextAlign.center,
               ),
               const SizedBox(height: 16),
@@ -157,17 +158,33 @@ class _TriggersScreenState extends State<TriggersScreen> {
               key: ValueKey<String>('trigger-${trigger.id}'),
               title: Text(trigger.name),
               subtitle: Text(
-                '${trigger.agentName}, daily ${trigger.time}\n'
+                '${trigger.agentName}, ${trigger.schedule.describe()}\n'
                 '${describeNextRun(trigger, now: now)}',
               ),
               isThreeLine: true,
-              trailing: Text(
-                describeLastResult(trigger),
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: trigger.lastRun?.failed ?? false
-                      ? theme.colorScheme.error
-                      : theme.colorScheme.onSurfaceVariant,
-                ),
+              trailing: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: <Widget>[
+                  Text(
+                    describeLastResult(trigger),
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: trigger.lastRun?.failed ?? false
+                          ? theme.colorScheme.error
+                          : theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  if (trigger.paused)
+                    Text(
+                      'Paused',
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: theme.colorScheme.primary,
+                      ),
+                    ),
+                  if (trigger.finished)
+                    Text('Finished', style: theme.textTheme.labelMedium),
+                ],
               ),
               onTap: () => widget.onOpen(trigger),
             ),
@@ -177,23 +194,38 @@ class _TriggersScreenState extends State<TriggersScreen> {
   }
 }
 
-/// Adds a Trigger: name, Agent, instructions and a daily time.
+/// Adds a Trigger, or changes [trigger]: name, Agent, instructions and a
+/// schedule of any kind. Pops the saved Trigger.
 class TriggerForm extends StatefulWidget {
-  const TriggerForm({super.key, required this.profiles, required this.token});
+  const TriggerForm({
+    super.key,
+    required this.profiles,
+    required this.token,
+    this.trigger,
+  });
 
   final ProfileClient profiles;
   final String token;
+
+  /// The Trigger being edited; null when adding one.
+  final Trigger? trigger;
 
   @override
   State<TriggerForm> createState() => _TriggerFormState();
 }
 
 class _TriggerFormState extends State<TriggerForm> {
-  final TextEditingController _name = TextEditingController();
-  final TextEditingController _instructions = TextEditingController();
+  late final TextEditingController _name = TextEditingController(
+    text: widget.trigger?.name,
+  );
+  late final TextEditingController _instructions = TextEditingController(
+    text: widget.trigger?.instructions,
+  );
   List<AgentSummary> _agents = const <AgentSummary>[];
-  String? _agentId;
-  TimeOfDay _time = const TimeOfDay(hour: 8, minute: 0);
+  late String? _agentId = widget.trigger?.agentId;
+  late TriggerSchedule? _schedule =
+      widget.trigger?.schedule ??
+      const TriggerSchedule(kind: 'daily', time: '08:00');
   bool _submitted = false;
   bool _busy = false;
   String? _error;
@@ -222,18 +254,11 @@ class _TriggerFormState extends State<TriggerForm> {
     }
   }
 
-  Future<void> _pickTime() async {
-    final TimeOfDay? picked = await showTimePicker(
-      context: context,
-      initialTime: _time,
-    );
-    if (picked != null) setState(() => _time = picked);
-  }
-
   bool get _valid =>
       _name.text.trim().isNotEmpty &&
       _instructions.text.trim().isNotEmpty &&
-      _agentId != null;
+      _agentId != null &&
+      _schedule != null;
 
   Future<void> _save() async {
     setState(() {
@@ -243,14 +268,24 @@ class _TriggerFormState extends State<TriggerForm> {
     if (!_valid) return;
     setState(() => _busy = true);
     try {
-      final Trigger created = await widget.profiles.createTrigger(
-        widget.token,
-        name: _name.text.trim(),
-        agentId: _agentId!,
-        instructions: _instructions.text.trim(),
-        time: formatClock(_time.hour, _time.minute),
-      );
-      if (mounted) Navigator.of(context).pop(created);
+      final Trigger? editing = widget.trigger;
+      final Trigger saved = editing == null
+          ? await widget.profiles.createTrigger(
+              widget.token,
+              name: _name.text.trim(),
+              agentId: _agentId!,
+              instructions: _instructions.text.trim(),
+              schedule: _schedule!,
+            )
+          : await widget.profiles.updateTrigger(
+              widget.token,
+              editing.id,
+              name: _name.text.trim(),
+              agentId: _agentId,
+              instructions: _instructions.text.trim(),
+              schedule: _schedule,
+            );
+      if (mounted) Navigator.of(context).pop(saved);
     } on ProfileRequestFailure catch (failure) {
       if (!mounted) return;
       setState(() {
@@ -260,14 +295,14 @@ class _TriggerFormState extends State<TriggerForm> {
           'invalid_request' =>
             'The Trigger was not accepted. Check the name (up to 80 '
                 'characters) and the instructions (up to 4000).',
-          _ => 'Could not add the Trigger.',
+          _ => 'Could not save the Trigger.',
         };
       });
     } on Object {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = 'Could not add the Trigger.';
+          _error = 'Could not save the Trigger.';
         });
       }
     }
@@ -276,7 +311,7 @@ class _TriggerFormState extends State<TriggerForm> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: const Text('Add Trigger'),
+      title: Text(widget.trigger == null ? 'Add Trigger' : 'Edit Trigger'),
       content: SizedBox(
         width: 480,
         child: SingleChildScrollView(
@@ -296,25 +331,27 @@ class _TriggerFormState extends State<TriggerForm> {
                 onChanged: (_) => setState(() {}),
               ),
               const SizedBox(height: 12),
-              DropdownButtonFormField<String>(
-                key: const ValueKey<String>('trigger-agent'),
-                initialValue: _agentId,
-                isExpanded: true,
-                decoration: InputDecoration(
-                  labelText: 'Agent',
-                  errorText: _submitted && _agentId == null
-                      ? 'Choose an Agent.'
-                      : null,
+              // An edited Trigger's Agent shows once the Agents are known.
+              if (widget.trigger == null || _agents.isNotEmpty)
+                DropdownButtonFormField<String>(
+                  key: const ValueKey<String>('trigger-agent'),
+                  initialValue: _agentId,
+                  isExpanded: true,
+                  decoration: InputDecoration(
+                    labelText: 'Agent',
+                    errorText: _submitted && _agentId == null
+                        ? 'Choose an Agent.'
+                        : null,
+                  ),
+                  items: <DropdownMenuItem<String>>[
+                    for (final AgentSummary agent in _agents)
+                      DropdownMenuItem<String>(
+                        value: agent.id,
+                        child: Text(agent.appearance.name),
+                      ),
+                  ],
+                  onChanged: (String? id) => setState(() => _agentId = id),
                 ),
-                items: <DropdownMenuItem<String>>[
-                  for (final AgentSummary agent in _agents)
-                    DropdownMenuItem<String>(
-                      value: agent.id,
-                      child: Text(agent.appearance.name),
-                    ),
-                ],
-                onChanged: (String? id) => setState(() => _agentId = id),
-              ),
               const SizedBox(height: 12),
               TextField(
                 key: const ValueKey<String>('trigger-instructions'),
@@ -331,13 +368,11 @@ class _TriggerFormState extends State<TriggerForm> {
                 onChanged: (_) => setState(() {}),
               ),
               const SizedBox(height: 12),
-              OutlinedButton.icon(
-                key: const ValueKey<String>('trigger-time'),
-                icon: const Icon(PhosphorIconsLight.clock),
-                label: Text(
-                  'Every day at ${formatClock(_time.hour, _time.minute)}',
-                ),
-                onPressed: () => unawaited(_pickTime()),
+              TriggerScheduleFields(
+                initial: widget.trigger?.schedule,
+                showErrors: _submitted,
+                onChanged: (TriggerSchedule? schedule) =>
+                    setState(() => _schedule = schedule),
               ),
               if (_error case final String error) ...<Widget>[
                 const SizedBox(height: 12),
@@ -359,7 +394,7 @@ class _TriggerFormState extends State<TriggerForm> {
         FilledButton(
           key: const ValueKey<String>('trigger-save'),
           onPressed: _busy ? null : () => unawaited(_save()),
-          child: const Text('Add'),
+          child: Text(widget.trigger == null ? 'Add' : 'Save'),
         ),
       ],
     );

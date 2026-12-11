@@ -91,24 +91,30 @@ class _FakeDaemon {
   List<Map<String, Object?>> runs = <Map<String, Object?>>[];
   final List<String> calls = <String>[];
   final List<Map<String, Object?>> created = <Map<String, Object?>>[];
+  final List<Map<String, Object?>> patched = <Map<String, Object?>>[];
 
   /// The `{error}` code the next create answers 400 with.
   String? createError;
 
-  Map<String, Object?> trigger({Map<String, Object?>? lastRun}) =>
-      <String, Object?>{
-        'id': 'trigger-1',
-        'name': 'Morning digest',
-        'agentId': 'main',
-        'agentName': 'Alfred',
-        'instructions': 'Summarise my day.',
-        'schedule': <String, Object?>{'kind': 'daily', 'time': '07:30'},
-        'threadId': 'trigger:trigger-1',
-        'nextRunAt': _iso(DateTime.now().add(const Duration(hours: 30))),
-        'lastRun': lastRun,
-        'createdAt': '2026-12-01T08:00:00.000Z',
-        'updatedAt': '2026-12-01T08:00:00.000Z',
-      };
+  Map<String, Object?> trigger({
+    Map<String, Object?>? lastRun,
+    Map<String, Object?>? schedule,
+    bool paused = false,
+  }) => <String, Object?>{
+    'id': 'trigger-1',
+    'name': 'Morning digest',
+    'agentId': 'main',
+    'agentName': 'Alfred',
+    'instructions': 'Summarise my day.',
+    'schedule': schedule ?? <String, Object?>{'kind': 'daily', 'time': '07:30'},
+    'paused': paused,
+    'finished': false,
+    'threadId': 'trigger:trigger-1',
+    'nextRunAt': _iso(DateTime.now().add(const Duration(hours: 30))),
+    'lastRun': lastRun,
+    'createdAt': '2026-12-01T08:00:00.000Z',
+    'updatedAt': '2026-12-01T08:00:00.000Z',
+  };
 
   http.Response handle(http.Request request) {
     final String path = request.url.path;
@@ -151,6 +157,17 @@ class _FakeDaemon {
       final Map<String, Object?> made = trigger()..['name'] = body['name'];
       triggers.add(made);
       return json(made, 201);
+    }
+    if (path == '/auth/triggers/trigger-1' && request.method == 'PATCH') {
+      final Map<String, Object?> body =
+          jsonDecode(request.body) as Map<String, Object?>;
+      patched.add(body);
+      final Map<String, Object?> changed = triggers.isEmpty
+          ? trigger()
+          : triggers.single;
+      changed.addAll(body);
+      triggers = <Map<String, Object?>>[changed];
+      return json(changed);
     }
     if (path == '/auth/triggers/trigger-1/runs') {
       return json(<String, Object?>{'runs': runs});
@@ -535,5 +552,340 @@ void main() {
         findsNothing,
       );
     });
+
+    Future<void> fillBasics(WidgetTester tester) async {
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('trigger-name')),
+        'Evening recap',
+      );
+      await tester.tap(find.byKey(const ValueKey<String>('trigger-agent')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Alfred').last);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('trigger-instructions')),
+        'Recap the day.',
+      );
+    }
+
+    Future<void> chooseKind(WidgetTester tester, String label) async {
+      await tester.ensureVisible(
+        find.byKey(const ValueKey<String>('trigger-kind')),
+      );
+      await tester.tap(find.byKey(const ValueKey<String>('trigger-kind')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(label).last);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> save(WidgetTester tester) async {
+      await tester.ensureVisible(
+        find.byKey(const ValueKey<String>('trigger-save')),
+      );
+      await tester.tap(find.byKey(const ValueKey<String>('trigger-save')));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> tapKey(WidgetTester tester, String key) async {
+      await tester.ensureVisible(find.byKey(ValueKey<String>(key)));
+      await tester.tap(find.byKey(ValueKey<String>(key)));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('the form schedules chosen weekdays, on $layout', (
+      WidgetTester tester,
+    ) async {
+      final _FakeDaemon daemon = _FakeDaemon();
+      await _open(tester, daemon, layout);
+      await _openTriggers(tester, layout);
+      await tester.tap(find.byKey(const ValueKey<String>('trigger-add')));
+      await tester.pumpAndSettle();
+      await fillBasics(tester);
+
+      await chooseKind(tester, 'On chosen weekdays');
+      // Monday to Friday start chosen; drop Tuesday and add Saturday.
+      await tapKey(tester, 'trigger-weekday-2');
+      await tapKey(tester, 'trigger-weekday-6');
+      await save(tester);
+
+      expect(daemon.created.single['schedule'], <String, Object?>{
+        'kind': 'weekdays',
+        'days': <int>[1, 3, 4, 5, 6],
+        'time': '08:00',
+      });
+    });
+
+    testWidgets('the form asks for at least one weekday, on $layout', (
+      WidgetTester tester,
+    ) async {
+      final _FakeDaemon daemon = _FakeDaemon();
+      await _open(tester, daemon, layout);
+      await _openTriggers(tester, layout);
+      await tester.tap(find.byKey(const ValueKey<String>('trigger-add')));
+      await tester.pumpAndSettle();
+      await fillBasics(tester);
+      await chooseKind(tester, 'On chosen weekdays');
+      for (int day = 1; day <= 5; day++) {
+        await tapKey(tester, 'trigger-weekday-$day');
+      }
+      await save(tester);
+
+      expect(find.text('Choose at least one weekday.'), findsOneWidget);
+      expect(daemon.created, isEmpty);
+    });
+
+    testWidgets('the form schedules chosen months on the last day, on '
+        '$layout', (WidgetTester tester) async {
+      final _FakeDaemon daemon = _FakeDaemon();
+      await _open(tester, daemon, layout);
+      await _openTriggers(tester, layout);
+      await tester.tap(find.byKey(const ValueKey<String>('trigger-add')));
+      await tester.pumpAndSettle();
+      await fillBasics(tester);
+
+      await chooseKind(tester, 'On a day of chosen months');
+      final int thisMonth = DateTime.now().month;
+      // The current month starts chosen; drop it, then choose January and April.
+      await tapKey(tester, 'trigger-month-$thisMonth');
+      await tapKey(tester, 'trigger-month-1');
+      await tapKey(tester, 'trigger-month-4');
+      await tester.ensureVisible(
+        find.byKey(const ValueKey<String>('trigger-day')),
+      );
+      await tester.tap(find.byKey(const ValueKey<String>('trigger-day')));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('Last day'),
+        100,
+        scrollable: find.byType(Scrollable).last,
+      );
+      // Bring it clear of the screen edge.
+      await tester.drag(find.byType(Scrollable).last, const Offset(0, -80));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Last day').last);
+      await tester.pumpAndSettle();
+      await save(tester);
+
+      expect(daemon.created.single['schedule'], <String, Object?>{
+        'kind': 'monthly',
+        'months': <int>[1, 4],
+        'day': 'last',
+        'time': '08:00',
+      });
+    });
+
+    testWidgets('the form schedules a yearly date, on $layout', (
+      WidgetTester tester,
+    ) async {
+      final _FakeDaemon daemon = _FakeDaemon();
+      await _open(tester, daemon, layout);
+      await _openTriggers(tester, layout);
+      await tester.tap(find.byKey(const ValueKey<String>('trigger-add')));
+      await tester.pumpAndSettle();
+      await fillBasics(tester);
+
+      await chooseKind(tester, 'Every year on a date');
+      await tester.ensureVisible(
+        find.byKey(const ValueKey<String>('trigger-year-month')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey<String>('trigger-year-month')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Jul').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('trigger-year-day')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('4').last);
+      await tester.pumpAndSettle();
+      await save(tester);
+
+      expect(daemon.created.single['schedule'], <String, Object?>{
+        'kind': 'yearly',
+        'month': 7,
+        'day': 4,
+        'time': '08:00',
+      });
+    });
+
+    testWidgets('the form schedules a one-time date and time, on $layout', (
+      WidgetTester tester,
+    ) async {
+      final _FakeDaemon daemon = _FakeDaemon();
+      await _open(tester, daemon, layout);
+      await _openTriggers(tester, layout);
+      await tester.tap(find.byKey(const ValueKey<String>('trigger-add')));
+      await tester.pumpAndSettle();
+      await fillBasics(tester);
+
+      await chooseKind(tester, 'Once');
+      await tapKey(tester, 'trigger-date');
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+      await save(tester);
+
+      final DateTime tomorrow = DateTime.now().add(const Duration(days: 1));
+      final String date =
+          '${tomorrow.year.toString().padLeft(4, '0')}-'
+          '${tomorrow.month.toString().padLeft(2, '0')}-'
+          '${tomorrow.day.toString().padLeft(2, '0')}';
+      expect(daemon.created.single['schedule'], <String, Object?>{
+        'kind': 'once',
+        'date': date,
+        'time': '08:00',
+      });
+    });
+
+    testWidgets('the list says Paused and the schedule kind, on $layout', (
+      WidgetTester tester,
+    ) async {
+      final _FakeDaemon daemon = _FakeDaemon();
+      daemon.triggers = <Map<String, Object?>>[
+        daemon.trigger(
+          paused: true,
+          schedule: <String, Object?>{
+            'kind': 'weekdays',
+            'days': <int>[1, 3],
+            'time': '07:30',
+          },
+        ),
+      ];
+      await _open(tester, daemon, layout);
+      await _openTriggers(tester, layout);
+
+      expect(find.text('Paused'), findsOneWidget);
+      expect(find.textContaining('Mon, Wed 07:30'), findsOneWidget);
+      expect(find.textContaining('Next: paused'), findsOneWidget);
+    });
+
+    testWidgets('Pause and Resume sit next to Run now in the Thread, on '
+        '$layout', (WidgetTester tester) async {
+      final _FakeDaemon daemon = _FakeDaemon();
+      daemon.triggers = <Map<String, Object?>>[daemon.trigger()];
+      final _Harness harness = await _open(tester, daemon, layout);
+      await _openTriggers(tester, layout);
+      await _openTriggerThread(tester, harness, <ThreadMessage>[]);
+
+      await tester.tap(find.byKey(const ValueKey<String>('trigger-pause')));
+      await tester.pumpAndSettle();
+      expect(daemon.patched, <Map<String, Object?>>[
+        <String, Object?>{'paused': true},
+      ]);
+      expect(find.text('Resume'), findsOneWidget);
+      expect(find.textContaining('(paused)'), findsOneWidget);
+      final OutlinedButton runNow = tester.widget<OutlinedButton>(
+        find.byKey(const ValueKey<String>('trigger-run-now')),
+      );
+      expect(runNow.onPressed, isNull);
+
+      await tester.tap(find.byKey(const ValueKey<String>('trigger-pause')));
+      await tester.pumpAndSettle();
+      expect(daemon.patched.last, <String, Object?>{'paused': false});
+      expect(find.text('Pause'), findsOneWidget);
+    });
+
+    testWidgets('Edit reuses the form with the Trigger filled in, on '
+        '$layout', (WidgetTester tester) async {
+      final _FakeDaemon daemon = _FakeDaemon();
+      daemon.triggers = <Map<String, Object?>>[
+        daemon.trigger(
+          schedule: <String, Object?>{
+            'kind': 'monthly',
+            'months': <int>[2, 4],
+            'day': 'last',
+            'time': '09:15',
+          },
+        ),
+      ];
+      final _Harness harness = await _open(tester, daemon, layout);
+      await _openTriggers(tester, layout);
+      await _openTriggerThread(tester, harness, <ThreadMessage>[]);
+
+      await tester.tap(find.byKey(const ValueKey<String>('trigger-edit')));
+      await tester.pumpAndSettle();
+      expect(find.text('Edit Trigger'), findsOneWidget);
+      expect(find.text('Summarise my day.'), findsOneWidget);
+      expect(find.text('Last day'), findsWidgets);
+      expect(find.text('At 09:15'), findsOneWidget);
+
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('trigger-name')),
+        'Month end',
+      );
+      await tapKey(tester, 'trigger-month-3');
+      await tester.ensureVisible(
+        find.byKey(const ValueKey<String>('trigger-save')),
+      );
+      await tester.tap(find.byKey(const ValueKey<String>('trigger-save')));
+      await tester.pumpAndSettle();
+
+      expect(daemon.patched.single, <String, Object?>{
+        'name': 'Month end',
+        'agentId': 'main',
+        'instructions': 'Summarise my day.',
+        'schedule': <String, Object?>{
+          'kind': 'monthly',
+          'months': <int>[2, 3, 4],
+          'day': 'last',
+          'time': '09:15',
+        },
+      });
+      expect(find.text('Edit Trigger'), findsNothing);
+      expect(find.textContaining('Month end'), findsOneWidget);
+    });
   }
+
+  test('TriggerSchedule words and encodes every kind', () {
+    for (final (Map<String, Object?> json, String words)
+        in <(Map<String, Object?>, String)>[
+          (<String, Object?>{'kind': 'daily', 'time': '07:30'}, 'daily 07:30'),
+          (
+            <String, Object?>{
+              'kind': 'weekdays',
+              'days': <int>[1, 5],
+              'time': '07:30',
+            },
+            'Mon, Fri 07:30',
+          ),
+          (
+            <String, Object?>{
+              'kind': 'monthly',
+              'months': <int>[1, 7],
+              'day': 31,
+              'time': '09:00',
+            },
+            'day 31 of Jan, Jul 09:00',
+          ),
+          (
+            <String, Object?>{
+              'kind': 'monthly',
+              'months': <int>[2],
+              'day': 'last',
+              'time': '09:00',
+            },
+            'last day of Feb 09:00',
+          ),
+          (
+            <String, Object?>{
+              'kind': 'yearly',
+              'month': 7,
+              'day': 4,
+              'time': '08:00',
+            },
+            'every year on 4 Jul 08:00',
+          ),
+          (
+            <String, Object?>{
+              'kind': 'once',
+              'date': '2027-05-01',
+              'time': '18:00',
+            },
+            'once on 2027-05-01 18:00',
+          ),
+        ]) {
+      final TriggerSchedule schedule = TriggerSchedule.fromJson(json);
+      expect(schedule.describe(), words);
+      expect(schedule.toJson(), json);
+    }
+  });
 }

@@ -217,6 +217,7 @@ export {
 } from "./lib/connector.ts";
 export {
   TriggerCreateRequestSchema,
+  TriggerUpdateRequestSchema,
   TriggerInstructionsSchema,
   TriggerNameSchema,
   TriggerRunCardSchema,
@@ -230,6 +231,7 @@ export {
   TriggersListSchema,
   type Trigger,
   type TriggerCreateRequest,
+  type TriggerUpdateRequest,
   type TriggerRun,
   type TriggerRunCard,
   type TriggerRunReason,

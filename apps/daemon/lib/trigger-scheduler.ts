@@ -37,8 +37,16 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
 
   /** When `trigger` runs next: the first due time after the last one handled. */
   function nextRunAt(trigger: StoredTrigger): number | undefined {
-    if (trigger.deleted) return undefined;
+    if (trigger.deleted || trigger.paused) return undefined;
     return nextDue(trigger.schedule, trigger.lastDueAt ?? trigger.createdAt, timeZone);
+  }
+
+  /** Whether a "once" Trigger has nothing left to run, a paused one included. */
+  function finished(trigger: StoredTrigger): boolean {
+    return (
+      trigger.schedule.kind === "once" &&
+      nextDue(trigger.schedule, trigger.lastDueAt ?? trigger.createdAt, timeZone) === undefined
+    );
   }
 
   /** Admit a run into the Trigger's Thread and record how it ends. */
@@ -178,6 +186,7 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
 
   return {
     nextRunAt,
+    finished,
 
     /** Start running Triggers, admitting their runs through `workAdmission` when given. */
     start(workAdmission?: WorkAdmission): void {

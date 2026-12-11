@@ -18,6 +18,7 @@ export {
   type PiDurableAgentRuntimeOptions,
 } from "./lib/pi-durable-runtime.ts";
 export { describeDaemon } from "./lib/describe.ts";
+export { latestDue, nextDue } from "./lib/trigger-schedule.ts";
 export {
   openProfiles,
   type AgentListing,
