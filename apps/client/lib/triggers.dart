@@ -26,6 +26,8 @@ class TriggerRun {
       'waiting_approval',
       'done',
       'failed',
+      'missed',
+      'skipped',
     }.contains(status)) {
       throw FormatException('Unknown run status: $status');
     }
@@ -58,7 +60,8 @@ class TriggerRun {
   final DateTime startedAt;
   final DateTime? finishedAt;
 
-  /// `running`, `waiting_approval`, `done` or `failed`.
+  /// `running`, `waiting_approval`, `done`, `failed`, `missed` (waiting for
+  /// Run now or Skip) or `skipped`.
   final String status;
 
   /// Why a failed run failed, in plain words.
@@ -67,6 +70,8 @@ class TriggerRun {
   bool get running => status == 'running' || status == 'waiting_approval';
   bool get waitingApproval => status == 'waiting_approval';
   bool get failed => status == 'failed';
+  bool get missed => status == 'missed';
+  bool get skipped => status == 'skipped';
 }
 
 /// When a Trigger runs, in the host's time zone: one of `daily`, `weekdays`,
@@ -505,6 +510,8 @@ String describeLastResult(Trigger trigger) {
     'running' => 'Running',
     'waiting_approval' => 'Waiting for Approval',
     'failed' => 'Last run failed',
+    'missed' => 'Missed, waiting for you',
+    'skipped' => 'Last run skipped',
     _ => 'Last run done',
   };
 }

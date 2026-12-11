@@ -414,6 +414,80 @@ export function createTriggerStore(db: DatabaseSync) {
       return this.run(id) as StoredTriggerRun;
     },
 
+    /**
+     * Record a due time that did not run: `missed` waits for the Profile's answer, `skipped` is
+     * final (`error` says why).
+     */
+    recordUnrun(
+      trigger: StoredTrigger,
+      status: "missed" | "skipped",
+      at: number,
+      scheduledFor: number,
+      reason?: string,
+    ): StoredTriggerRun {
+      const id = randomUUID();
+      db.prepare(
+        `INSERT INTO trigger_runs (id, trigger_id, profile_id, reason, scheduled_for, started_at, finished_at, status, error)
+         VALUES (?, ?, ?, 'scheduled', ?, ?, ?, ?, ?)`,
+      ).run(
+        id,
+        trigger.id,
+        trigger.profileId,
+        scheduledFor,
+        at,
+        status === "skipped" ? at : null,
+        status,
+        reason ?? null,
+      );
+      changed();
+      return this.run(id) as StoredTriggerRun;
+    },
+
+    /** Whether a run of the Trigger is still going (running or waiting for an Approval). */
+    hasUnfinishedRun(triggerId: string): boolean {
+      return (
+        db
+          .prepare(
+            "SELECT 1 FROM trigger_runs WHERE trigger_id = ? AND status IN ('running', 'waiting_approval') LIMIT 1",
+          )
+          .get(triggerId) !== undefined
+      );
+    },
+
+    /** The Trigger's missed runs still waiting for an answer. */
+    missedRuns(triggerId: string): StoredTriggerRun[] {
+      return (
+        db
+          .prepare("SELECT * FROM trigger_runs WHERE trigger_id = ? AND status = 'missed'")
+          .all(triggerId) as unknown as RunRow[]
+      ).map(toRun);
+    },
+
+    /** Answer a missed run with "Skip"; `false` when it was not waiting any more. */
+    skipMissed(id: string, at: number): boolean {
+      const done =
+        db
+          .prepare(
+            "UPDATE trigger_runs SET status = 'skipped', finished_at = ? WHERE id = ? AND status = 'missed'",
+          )
+          .run(at, id).changes === 1;
+      if (done) changed();
+      return done;
+    },
+
+    /** Answer a missed run with "Run now": it becomes a manual run starting at `at`. */
+    takeMissed(id: string, at: number): StoredTriggerRun | undefined {
+      const done =
+        db
+          .prepare(
+            "UPDATE trigger_runs SET status = 'running', reason = 'manual', started_at = ? WHERE id = ? AND status = 'missed'",
+          )
+          .run(at, id).changes === 1;
+      if (!done) return undefined;
+      changed();
+      return this.run(id);
+    },
+
     /** The ids of the items an event Trigger already saw. */
     seenItems(triggerId: string): Set<string> {
       return new Set(
@@ -455,8 +529,12 @@ export function createTriggerStore(db: DatabaseSync) {
      */
     recordNotice(profileId: string, threadId: string, title: string, text?: string): boolean {
       const trigger = this.byThread(profileId, threadId);
-      const running = trigger === undefined ? undefined : this.runs(trigger.id)[0];
-      if (running?.status !== "running") return false;
+      // A skipped or missed record can be newer than the run going, so look for the running one.
+      const running =
+        trigger === undefined
+          ? undefined
+          : this.runs(trigger.id).find((candidate) => candidate.status === "running");
+      if (running === undefined) return false;
       db.prepare(
         "INSERT OR REPLACE INTO trigger_notices (run_id, title, text) VALUES (?, ?, ?)",
       ).run(running.id, title, text ?? null);

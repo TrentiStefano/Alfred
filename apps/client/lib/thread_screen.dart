@@ -1057,6 +1057,31 @@ class _ThreadScreenState extends State<ThreadScreen>
     }
   }
 
+  /// Answers a missed run's card: "Run now" when [run] is true, else "Skip".
+  Future<void> _answerMissed(TriggerNoteCard card, {required bool run}) async {
+    final String? token = widget.sessionToken;
+    if (token == null) return;
+    try {
+      if (run) {
+        await _profiles!.runMissedTrigger(token, card.triggerId, card.runId);
+      } else {
+        await _profiles!.skipMissedTrigger(token, card.triggerId, card.runId);
+      }
+      await _refreshTriggerRuns();
+    } on Object {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              run ? 'Could not start the run.' : 'Could not skip the run.',
+            ),
+          ),
+        );
+      }
+      await _refreshTriggerRuns();
+    }
+  }
+
   Future<void> _editTrigger() async {
     final Trigger? trigger = _trigger;
     final String? token = widget.sessionToken;
@@ -1788,6 +1813,14 @@ class _ThreadScreenState extends State<ThreadScreen>
             card: card,
             startedAt: message.createdAt,
             run: _triggerRuns[card.runId],
+          );
+        }
+        if (message.triggerNote case final TriggerNoteCard card) {
+          return TriggerNoteCardView(
+            card: card,
+            run: _triggerRuns[card.runId],
+            onRunNow: () => unawaited(_answerMissed(card, run: true)),
+            onSkip: () => unawaited(_answerMissed(card, run: false)),
           );
         }
         if (message.triggerCard case final TriggerResultCard card) {

@@ -96,6 +96,9 @@ _Avoid_: permission, scope
 Work a **Profile** sets up for one of its **Agents** to start without anyone asking: on a schedule, on an event from a **Connector**, or on an event in Alfred itself such as a new **Attachment**. Each Trigger has its own **Thread**, where its runs go.
 _Avoid_: hook, job, automation, routine
 
+**Missed run**:
+A **Trigger**'s scheduled time that passed more than 6 hours ago while Alfred was off. It does not run on its own: the **Profile** is told, and its **Thread** asks "Run now" or "Skip". Unanswered, it counts as skipped at the Trigger's next scheduled time. A scheduled time that comes while the Trigger's previous run is still going is skipped too.
+
 **Follow-up**:
 A one-time continuation an **Agent** schedules in its own **Thread**, such as a reminder for tomorrow. It needs no **Approval**; what the Agent does when it continues is gated as usual.
 _Avoid_: reminder, commitment, callback

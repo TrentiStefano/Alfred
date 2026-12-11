@@ -414,6 +414,23 @@ class AlfredWsClient extends ChangeNotifier {
             ),
           );
         }
+      case DeltaTriggerNoteEvent(
+        :final String messageId,
+        :final TriggerNoteCard triggerNote,
+        :final String createdAt,
+      ):
+        if (!messages.any((ThreadMessage m) => m.id == messageId)) {
+          messages.add(
+            ThreadMessage(
+              id: messageId,
+              role: ThreadMessageRole.agent,
+              text: triggerNote.text,
+              status: ThreadMessageStatus.complete,
+              triggerNote: triggerNote,
+              createdAt: createdAt,
+            ),
+          );
+        }
       case DeltaTurnStartEvent(:final String messageId):
         final DeltaTurnStartEvent start = message.event as DeltaTurnStartEvent;
         if (start.requestId != null &&

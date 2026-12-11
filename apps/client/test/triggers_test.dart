@@ -172,6 +172,24 @@ class _FakeDaemon {
       triggers = <Map<String, Object?>>[changed];
       return json(changed);
     }
+    final RegExpMatch? answer = RegExp(
+      r'^/auth/triggers/trigger-1/runs/([^/]+)/(run|skip)$',
+    ).firstMatch(path);
+    if (answer != null) {
+      final String runId = answer.group(1)!;
+      final bool skip = answer.group(2) == 'skip';
+      calls.add('${skip ? 'skip' : 'run-missed'}:$runId');
+      final Map<String, Object?> answered = _run(
+        runId,
+        skip ? 'skipped' : 'running',
+        reason: skip ? 'scheduled' : 'manual',
+      );
+      runs = <Map<String, Object?>>[
+        for (final Map<String, Object?> run in runs)
+          run['id'] == runId ? answered : run,
+      ];
+      return json(answered, skip ? 200 : 202);
+    }
     if (path == '/auth/triggers/trigger-1/runs') {
       return json(<String, Object?>{'runs': runs});
     }
@@ -226,6 +244,23 @@ ThreadMessage _card(String runId, String reason, String createdAt) =>
         scheduledFor: reason == 'scheduled' ? '2026-12-10T07:30:00.000Z' : null,
       ),
     );
+
+/// The card of a due time missed while Alfred was off, for run `run-m`.
+ThreadMessage _missed() => const ThreadMessage(
+  id: 'note-run-m',
+  role: ThreadMessageRole.agent,
+  text: "Morning digest didn't run at 07:30 (Alfred was off).",
+  status: ThreadMessageStatus.complete,
+  createdAt: '2026-12-10T07:30:00.000Z',
+  triggerNote: TriggerNoteCard(
+    kind: 'missed',
+    triggerId: 'trigger-1',
+    runId: 'run-m',
+    triggerName: 'Morning digest',
+    scheduledFor: '2026-12-10T07:30:00.000Z',
+    text: "Morning digest didn't run at 07:30 (Alfred was off).",
+  ),
+);
 
 class _Harness {
   final List<_Socket> sockets = <_Socket>[];
@@ -663,6 +698,168 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(daemon.calls, <String>['run']);
+    });
+
+    testWidgets('a missed card offers Run now and Skip, on $layout', (
+      WidgetTester tester,
+    ) async {
+      final _FakeDaemon daemon = _FakeDaemon();
+      daemon.triggers = <Map<String, Object?>>[daemon.trigger()];
+      daemon.runs = <Map<String, Object?>>[_run('run-m', 'missed')];
+      final _Harness harness = await _open(tester, daemon, layout);
+      await _openTriggers(tester, layout);
+      await _openTriggerThread(tester, harness, <ThreadMessage>[_missed()]);
+
+      expect(
+        find.text("Morning digest didn't run at 07:30 (Alfred was off)."),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('note-run-run-m')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('note-skip-run-m')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const ValueKey<String>('note-run-run-m')));
+      await tester.pumpAndSettle();
+
+      expect(daemon.calls, <String>['run-missed:run-m']);
+      expect(
+        find.byKey(const ValueKey<String>('note-run-run-m')),
+        findsNothing,
+      );
+      expect(find.text('Run now'), findsNWidgets(2));
+    });
+
+    testWidgets('Skip on a missed card records it skipped, on $layout', (
+      WidgetTester tester,
+    ) async {
+      final _FakeDaemon daemon = _FakeDaemon();
+      daemon.triggers = <Map<String, Object?>>[daemon.trigger()];
+      daemon.runs = <Map<String, Object?>>[_run('run-m', 'missed')];
+      final _Harness harness = await _open(tester, daemon, layout);
+      await _openTriggers(tester, layout);
+      await _openTriggerThread(tester, harness, <ThreadMessage>[_missed()]);
+
+      await tester.tap(find.byKey(const ValueKey<String>('note-skip-run-m')));
+      await tester.pumpAndSettle();
+
+      expect(daemon.calls, <String>['skip:run-m']);
+      expect(
+        find.byKey(const ValueKey<String>('note-skip-run-m')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('note-answer-run-m')),
+        findsOneWidget,
+      );
+      expect(find.text('Skipped'), findsOneWidget);
+    });
+
+    testWidgets('an answered missed card has no buttons, on $layout', (
+      WidgetTester tester,
+    ) async {
+      final _FakeDaemon daemon = _FakeDaemon();
+      daemon.triggers = <Map<String, Object?>>[daemon.trigger()];
+      daemon.runs = <Map<String, Object?>>[_run('run-m', 'skipped')];
+      final _Harness harness = await _open(tester, daemon, layout);
+      await _openTriggers(tester, layout);
+      await _openTriggerThread(tester, harness, <ThreadMessage>[_missed()]);
+
+      expect(
+        find.byKey(const ValueKey<String>('note-run-run-m')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('note-skip-run-m')),
+        findsNothing,
+      );
+      expect(find.text('Skipped'), findsOneWidget);
+    });
+
+    testWidgets('a skipped run card says the previous run was going, on '
+        '$layout', (WidgetTester tester) async {
+      final _FakeDaemon daemon = _FakeDaemon();
+      daemon.triggers = <Map<String, Object?>>[
+        daemon.trigger(lastRun: _run('run-s', 'skipped')),
+      ];
+      daemon.runs = <Map<String, Object?>>[_run('run-s', 'skipped')];
+      final _Harness harness = await _open(tester, daemon, layout);
+      await _openTriggers(tester, layout);
+      expect(find.text('Last run skipped'), findsOneWidget);
+      await _openTriggerThread(tester, harness, <ThreadMessage>[
+        const ThreadMessage(
+          id: 'note-run-s',
+          role: ThreadMessageRole.agent,
+          text: 'Morning digest skipped its 07:30 run.',
+          status: ThreadMessageStatus.complete,
+          createdAt: '2026-12-10T07:30:00.000Z',
+          triggerNote: TriggerNoteCard(
+            kind: 'skipped',
+            triggerId: 'trigger-1',
+            runId: 'run-s',
+            triggerName: 'Morning digest',
+            scheduledFor: '2026-12-10T07:30:00.000Z',
+            text:
+                'Morning digest skipped its 07:30 run: the previous run was '
+                'still going.',
+          ),
+        ),
+      ]);
+
+      expect(
+        find.text(
+          'Morning digest skipped its 07:30 run: the previous run was still '
+          'going.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Skipped'), findsOneWidget);
+      expect(find.byType(FilledButton), findsNothing);
+    });
+
+    testWidgets('a missed card arriving live joins the Thread, on $layout', (
+      WidgetTester tester,
+    ) async {
+      final _FakeDaemon daemon = _FakeDaemon();
+      daemon.triggers = <Map<String, Object?>>[daemon.trigger()];
+      final _Harness harness = await _open(tester, daemon, layout);
+      await _openTriggers(tester, layout);
+      await _openTriggerThread(tester, harness, <ThreadMessage>[]);
+
+      daemon.runs = <Map<String, Object?>>[_run('run-m', 'missed')];
+      harness.socket.send(
+        const DaemonDeltaMessage(
+          protocolVersion: 1,
+          threadId: 'trigger:trigger-1',
+          seq: 2,
+          event: DeltaTriggerNoteEvent(
+            messageId: 'note-run-m',
+            createdAt: '2026-12-10T07:30:00.000Z',
+            triggerNote: TriggerNoteCard(
+              kind: 'missed',
+              triggerId: 'trigger-1',
+              runId: 'run-m',
+              triggerName: 'Morning digest',
+              scheduledFor: '2026-12-10T07:30:00.000Z',
+              text: "Morning digest didn't run at 07:30 (Alfred was off).",
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey<String>('note-card-run-m')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('note-run-run-m')),
+        findsOneWidget,
+      );
     });
 
     testWidgets('Delete asks first and says the Thread is kept, on $layout', (

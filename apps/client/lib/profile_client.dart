@@ -819,6 +819,33 @@ class ProfileClient {
         ),
       );
 
+  /// Answers a missed run's card with "Run now": the missed due time runs.
+  Future<TriggerRun> runMissedTrigger(
+    String token,
+    String triggerId,
+    String runId,
+  ) async => TriggerRun.fromJson(
+    await _request(
+      '/auth/triggers/$triggerId/runs/$runId/run',
+      token: token,
+      body: <String, Object?>{},
+      success: 202,
+    ),
+  );
+
+  /// Answers a missed run's card with "Skip": the due time is recorded skipped.
+  Future<TriggerRun> skipMissedTrigger(
+    String token,
+    String triggerId,
+    String runId,
+  ) async => TriggerRun.fromJson(
+    await _request(
+      '/auth/triggers/$triggerId/runs/$runId/skip',
+      token: token,
+      body: <String, Object?>{},
+    ),
+  );
+
   /// A Trigger's runs, newest first.
   Future<List<TriggerRun>> loadTriggerRuns(String token, String id) async {
     final Map<String, Object?> result = await _request(
