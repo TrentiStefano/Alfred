@@ -77,6 +77,7 @@ export {
 } from "./lib/web-push.ts";
 export { applePushEndpoints, type PushEndpointPolicy } from "./lib/push-http.ts";
 export { startApprovalNotifications } from "./lib/push-notifications.ts";
+export { startConnectorOutageNotifications } from "./lib/connector-outage-notifications.ts";
 export { createHostReleaseChecker } from "./lib/host-release-checker.ts";
 export { createWorkAdmission, type WorkAdmission } from "./lib/work-admission.ts";
 export { watchHostDrainControl } from "./lib/host-drain-control.ts";
@@ -87,7 +88,9 @@ export {
   connectorToolName,
   createRemoteConnectors,
   type ConnectorAccess,
+  type ConnectorClock,
   type ConnectorExtension,
+  type ConnectorStatusChange,
   type RemoteConnectors,
 } from "./lib/remote-connectors.ts";
 export { openFileSecretStore } from "./lib/secret-store.ts";

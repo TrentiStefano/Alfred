@@ -74,9 +74,10 @@ class _FakeDaemon {
 
   final bool owner;
   String? configError;
+  String status = 'token_rejected';
   final List<String> connectorRequests = <String>[];
 
-  List<Map<String, Object?>> connectors = <Map<String, Object?>>[
+  List<Map<String, Object?>> get connectors => <Map<String, Object?>>[
     <String, Object?>{
       'id': 'searxng',
       'name': 'SearXNG',
@@ -91,7 +92,7 @@ class _FakeDaemon {
       'id': 'archive',
       'name': 'Example archive',
       'url': 'http://archive.example.invalid/mcp',
-      'status': 'token_rejected',
+      'status': status,
       'builtIn': false,
       'toolCount': 12,
       'unclassifiedCount': 5,
@@ -220,6 +221,16 @@ void main() {
         expect(find.text('Open Permissions'), findsOneWidget);
       },
     );
+
+    testWidgets('a Connector that is down shows as Unavailable on $layout', (
+      WidgetTester tester,
+    ) async {
+      final _FakeDaemon daemon = _FakeDaemon()..status = 'unreachable';
+      await _openConnectors(tester, daemon, layout);
+
+      expect(find.text('Unavailable'), findsOneWidget);
+      expect(find.text('Token rejected'), findsNothing);
+    });
 
     testWidgets('an invalid connectors.yaml is reported on $layout', (
       WidgetTester tester,

@@ -15,6 +15,7 @@ import {
   openProfiles,
   rotateVapidKeys,
   startApprovalNotifications,
+  startConnectorOutageNotifications,
   startDaemonServer,
   vapidKeySource,
   type AgentEnvironment,
@@ -178,6 +179,17 @@ async function serve() {
       );
     },
   });
+  const stopOutageNotifications = startConnectorOutageNotifications({
+    connectors: remoteConnectors,
+    subscriptions: profiles.store.pushSubscriptions,
+    ownerId: OWNER_ID,
+    keys: vapidKeys,
+    onError: (error) => {
+      process.stderr.write(
+        `alfred-daemon could not send a Connector notification: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+    },
+  });
   const recognitionUrl = process.env.ALFRED_SPEECH_RECOGNITION_URL?.trim();
   const synthesisUrl = process.env.ALFRED_SPEECH_SYNTHESIS_URL?.trim();
   const server = await startDaemonServer({
@@ -205,6 +217,7 @@ async function serve() {
   installSignalShutdown({
     close: () => {
       stopNotifications();
+      stopOutageNotifications();
       return server.close().finally(() => remoteConnectors.close());
     },
     onSignal: (signal) => process.stdout.write(`alfred-daemon shutting down on ${signal}\n`),
@@ -212,7 +225,10 @@ async function serve() {
   watchHostDrainControl({
     directory: resolve(process.env.ALFRED_HOST_CONTROL_DIR ?? join(dataDir, "host-control")),
     server,
-    beforeClose: stopNotifications,
+    beforeClose: () => {
+      stopNotifications();
+      stopOutageNotifications();
+    },
     onError: (error) => {
       process.stderr.write(
         `alfred-daemon host update control error: ${error instanceof Error ? error.message : String(error)}\n`,

@@ -8,7 +8,7 @@ import 'profile_client.dart';
 
 String _statusLabel(String status) => switch (status) {
   'connected' => 'Connected',
-  'unreachable' => 'Unreachable',
+  'unreachable' => 'Unavailable',
   'token_rejected' => 'Token rejected',
   'not_enabled' => 'Not enabled',
   final String other => other,

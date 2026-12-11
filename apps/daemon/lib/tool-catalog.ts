@@ -122,6 +122,13 @@ export interface ToolCatalog {
   isInstalled(name: string): boolean;
   /** Whether `name` is a Tool a remote Connector registers now, which the Owner must classify. */
   isRemote(name: string): boolean;
+  /**
+   * Why a remote Connector's Tool can't be used now (its server is down or refuses the token), or
+   * `undefined` when it can. The Tool stays in the catalog so its rules stay visible.
+   */
+  unavailableReason(name: string): string | undefined;
+  /** Mark a remote Connector's Tools unusable for `reason`, or usable again with `null`. */
+  setConnectorUnavailable(connector: string, reason: string | null): void;
   /** Replace the Tools a remote Connector registers, by its source name; `[]` removes them. */
   setConnectorTools(connector: string, tools: readonly CatalogTool[]): void;
   /** Hear every change to the registered Tools; returns a function that stops listening. */
@@ -131,6 +138,7 @@ export interface ToolCatalog {
 /** A catalog holding the built-in Tools; `enabledConnectors` names the built-in Connectors installed. */
 export function createToolCatalog(enabledConnectors: readonly string[] = []): ToolCatalog {
   const connectorTools = new Map<string, readonly CatalogTool[]>();
+  const unavailable = new Map<string, string>();
   const listeners = new Set<() => void>();
   let byName = new Map(BUILT_IN_TOOLS.map((tool) => [tool.name, tool]));
   let remote = new Set<string>();
@@ -149,12 +157,21 @@ export function createToolCatalog(enabledConnectors: readonly string[] = []): To
     gated,
     isGoverned: (name) => gated(name) !== undefined || name === SHOPPING_BATCH_TOOL.name,
     isRemote: (name) => remote.has(name),
+    unavailableReason(name) {
+      const tool = byName.get(name);
+      return tool !== undefined && remote.has(name) ? unavailable.get(tool.source.name) : undefined;
+    },
+    setConnectorUnavailable(connector, reason) {
+      if (reason === null) unavailable.delete(connector);
+      else unavailable.set(connector, reason);
+      for (const listener of listeners) listener();
+    },
     isInstalled(name) {
       const tool = byName.get(name);
       if (tool === undefined) return false;
       return (
         tool.source.kind === "module" ||
-        remote.has(name) ||
+        (remote.has(name) && !unavailable.has(tool.source.name)) ||
         enabledConnectors.includes(tool.source.name)
       );
     },

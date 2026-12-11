@@ -24,6 +24,11 @@ export const ToolRulesSchema = z.strictObject({
   label: z.string().min(1),
   available: z.boolean(),
   /**
+   * For a remote Connector's Tool that can't be used now: why, in plain words (its server can't be
+   * reached, or it refuses the token). The Tool and its rules stay listed.
+   */
+  unavailableReason: z.string().exactOptional(),
+  /**
    * Whether these rules decide the Tool's calls. A Tool they never route (such as a Shopping List
    * Tool whose batch asks when it is added) is listed, but its rules can't be changed.
    */

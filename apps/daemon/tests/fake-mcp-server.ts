@@ -32,6 +32,8 @@ export interface FakeMcpServer {
   readonly url: string;
   readonly calls: FakeMcpCall[];
   setTools(tools: FakeMcpTool[]): void;
+  /** Require another bearer token from now on (or none), as if the Owner rotated it. */
+  setToken(token: string | undefined): void;
   stop(): Promise<void>;
   start(): Promise<void>;
 }
@@ -51,6 +53,7 @@ interface JsonRpcRequest {
 
 export async function startFakeMcpServer(options: FakeMcpServerOptions): Promise<FakeMcpServer> {
   let tools = options.tools;
+  let token = options.token;
   const calls: FakeMcpCall[] = [];
   let server: Server | undefined;
   let port = 0;
@@ -96,7 +99,7 @@ export async function startFakeMcpServer(options: FakeMcpServerOptions): Promise
     server = createServer((request, response) => {
       void (async () => {
         const authorization = request.headers.authorization;
-        if (options.token !== undefined && authorization !== `Bearer ${options.token}`) {
+        if (token !== undefined && authorization !== `Bearer ${token}`) {
           response.writeHead(401, { "content-type": "application/json" });
           response.end(JSON.stringify({ error: "unauthorized" }));
           return;
@@ -138,6 +141,9 @@ export async function startFakeMcpServer(options: FakeMcpServerOptions): Promise
     calls,
     setTools(next) {
       tools = next;
+    },
+    setToken(next) {
+      token = next;
     },
     async stop() {
       const closing = server;

@@ -112,6 +112,7 @@ class ToolRules {
     required this.tool,
     required this.label,
     required this.available,
+    this.unavailableReason,
     this.governed = true,
     required this.builtInRisk,
     required this.source,
@@ -136,6 +137,7 @@ class ToolRules {
       tool: data['tool'] as String,
       label: data['label'] as String,
       available: data['available'] as bool,
+      unavailableReason: data['unavailableReason'] as String?,
       governed: data['governed'] as bool,
       builtInRisk: data['builtInRisk'] as String?,
       source: source == null
@@ -171,6 +173,10 @@ class ToolRules {
   /// False when the daemon doesn't install the Tool now, such as one of a
   /// disabled Connector or one Alfred no longer knows; its rules are kept.
   final bool available;
+
+  /// Why a Connector Tool can't be used now (its server is down or refuses
+  /// the token); null when it can, or when the Tool is simply not registered.
+  final String? unavailableReason;
 
   /// Whether the Approval rules decide this Tool's calls. One they never route
   /// is listed, but its rules can't be changed.
