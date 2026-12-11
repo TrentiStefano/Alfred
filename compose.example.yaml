@@ -1,0 +1,62 @@
+# Placeholder only. Copy to `compose.yaml` next to a `.env` of your own (both gitignored), for
+# example in `<data dir>/services/paperless/`. Passwords and tokens below come from that `.env`;
+# nothing real belongs in this file. See docs/connectors-setup.md.
+#
+# Works with `docker compose` and `podman compose`. Every published port is bound to 127.0.0.1,
+# so only the Alfred daemon on this host reaches the services.
+
+services:
+  # ---------------------------------------------------------------------------------------------
+  # Paperless-ngx (documents). Section owned by the Paperless Connector.
+  # ---------------------------------------------------------------------------------------------
+  paperless-redis:
+    image: redis:8-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
+    restart: unless-stopped
+    volumes:
+      - paperless-redis:/data
+
+  paperless:
+    # 3.6.0
+    image: ghcr.io/paperless-ngx/paperless-ngx@sha256:1b19c2776eac9188d3ce2dde9795ef97260c190ba8ad5abf77a3f8a74e2125d0
+    restart: unless-stopped
+    depends_on:
+      - paperless-redis
+    ports:
+      - "127.0.0.1:${PAPERLESS_PORT:-8010}:8000"
+    environment:
+      PAPERLESS_REDIS: redis://paperless-redis:6379
+      PAPERLESS_URL: http://127.0.0.1:${PAPERLESS_PORT:-8010}
+      PAPERLESS_SECRET_KEY: ${PAPERLESS_SECRET_KEY:?set in .env}
+      PAPERLESS_ADMIN_USER: ${PAPERLESS_ADMIN_USER:-admin}
+      PAPERLESS_ADMIN_PASSWORD: ${PAPERLESS_ADMIN_PASSWORD:?set in .env}
+      PAPERLESS_TIME_ZONE: ${PAPERLESS_TIME_ZONE:-UTC}
+    volumes:
+      - paperless-data:/usr/src/paperless/data
+      - paperless-media:/usr/src/paperless/media
+      - paperless-consume:/usr/src/paperless/consume
+
+  # The MCP server. Built from this repo (the project publishes no image): base image pinned by
+  # digest, every dependency pinned by hash. It holds only the Paperless API token and the bearer
+  # token the Alfred daemon presents.
+  paperless-mcp:
+    build:
+      context: ${PAPERLESS_MCP_BUILD_CONTEXT:-./docker/paperless-mcp}
+    image: alfred-paperless-mcp:0.1.1
+    restart: unless-stopped
+    depends_on:
+      - paperless
+    ports:
+      - "127.0.0.1:${PAPERLESS_MCP_PORT:-8765}:8000"
+    environment:
+      PAPERLESS_URL: http://paperless:8000
+      PAPERLESS_TOKEN: ${PAPERLESS_API_TOKEN:?create in Paperless, set in .env}
+      PAPERLESS_MCP_AUTH_TOKEN: ${PAPERLESS_MCP_BEARER_TOKEN:?set in .env}
+      # Delete tools are not offered unless you set this to true. Alfred asks for the Owner's
+      # password before any delete either way.
+      PAPERLESS_MCP_ENABLE_DELETE: ${PAPERLESS_MCP_ENABLE_DELETE:-false}
+
+volumes:
+  paperless-redis:
+  paperless-data:
+  paperless-media:
+  paperless-consume:
