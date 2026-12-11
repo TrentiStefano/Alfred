@@ -733,6 +733,7 @@ class ProfileClient {
     TriggerSchedule? schedule,
     TriggerEventChoice? event,
     TriggerAlfredEventChoice? alfredEvent,
+    bool webhook = false,
     String notify = 'always',
     bool showContent = false,
     bool postInMainChat = false,
@@ -748,6 +749,7 @@ class ProfileClient {
         'schedule': ?schedule?.toJson(),
         'event': ?event?.toJson(),
         'alfredEvent': ?alfredEvent?.toJson(),
+        if (webhook) 'webhook': <String, Object?>{},
         'notify': notify,
         'showContent': showContent,
         if (postInMainChat) 'postInMainChat': true,
@@ -798,6 +800,20 @@ class ProfileClient {
         .toList(growable: false);
   }
 
+  /// Replaces a webhook Trigger's token. The returned Trigger carries the new
+  /// token this once ([Trigger.webhookToken]); the old one stops working.
+  Future<Trigger> regenerateWebhookToken(String token, String id) async =>
+      Trigger.fromJson(
+        await _request(
+          '/auth/triggers/$id/webhook-token',
+          token: token,
+          body: <String, Object?>{},
+        ),
+      );
+
+  /// The full address a webhook Trigger is called at, from its [path].
+  String webhookUrl(String path) => baseUri.resolve(path).toString();
+
   /// Deletes a Trigger; its Thread is kept.
   Future<void> deleteTrigger(String token, String id) async {
     await _request('/auth/triggers/$id', token: token, method: 'DELETE');
@@ -818,6 +834,33 @@ class ProfileClient {
           success: 202,
         ),
       );
+
+  /// Answers a missed run's card with "Run now": the missed due time runs.
+  Future<TriggerRun> runMissedTrigger(
+    String token,
+    String triggerId,
+    String runId,
+  ) async => TriggerRun.fromJson(
+    await _request(
+      '/auth/triggers/$triggerId/runs/$runId/run',
+      token: token,
+      body: <String, Object?>{},
+      success: 202,
+    ),
+  );
+
+  /// Answers a missed run's card with "Skip": the due time is recorded skipped.
+  Future<TriggerRun> skipMissedTrigger(
+    String token,
+    String triggerId,
+    String runId,
+  ) async => TriggerRun.fromJson(
+    await _request(
+      '/auth/triggers/$triggerId/runs/$runId/skip',
+      token: token,
+      body: <String, Object?>{},
+    ),
+  );
 
   /// A Trigger's runs, newest first.
   Future<List<TriggerRun>> loadTriggerRuns(String token, String id) async {

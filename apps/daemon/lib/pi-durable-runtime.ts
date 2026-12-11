@@ -38,6 +38,7 @@ import {
   type ThreadSnapshot,
   type ThreadStatus,
   type TriggerResultCard,
+  type TriggerNoteCard,
   type TriggerRunCard,
 } from "@alfred/protocol";
 import {
@@ -61,6 +62,8 @@ import {
   type TriggerRunOutcome,
 } from "./agent-runtime.ts";
 import { isTriggerThread } from "./triggers.ts";
+import type { TriggerManager } from "./trigger-manage.ts";
+import { createTriggerTools, presentTriggerCall } from "./trigger-tools.ts";
 import { publicFollowUp, type FollowUpStore } from "./follow-ups.ts";
 import { createFollowUpTool } from "./follow-up-tool.ts";
 import {
@@ -68,6 +71,7 @@ import {
   ALFRED_INTERRUPTION_ENTRY_KIND,
   ALFRED_OWNER_ENTRY_KIND,
   ALFRED_TRIGGER_CARD_ENTRY_KIND,
+  ALFRED_TRIGGER_NOTE_ENTRY_KIND,
   ALFRED_TRIGGER_RUN_ENTRY_KIND,
   interruptionNote,
   interruptionOf,
@@ -152,6 +156,11 @@ export interface PiDurableAgentRuntimeOptions {
   agent?: Pick<ProfileAgent, "id" | "threadId" | "definition" | "subagents"> & {
     /** A Main Agent's way to its Profile's Subagents; with it, the Agent gets the `delegate` Tool. */
     delegation?: Delegation;
+    /**
+     * A Main Agent's way to manage its Profile's Triggers; with it, the Agent has the `trigger_*`
+     * Tools in chat. A Subagent never gets them, and a Trigger's own runs don't either.
+     */
+    triggerManager?: TriggerManager;
     /** The remote Connectors' Tools the Agent may use; their results reach it as untrusted data. */
     connectorTools?: readonly ConnectorExtension[];
     /**
@@ -223,7 +232,7 @@ function triggerRunPrompt(card: TriggerRunCard, instructions: string): string {
           "",
           `The event brought ${String(event.items.length)} item(s), from a System of record:`,
           untrustedData(
-            event.connectorName ?? "Connector",
+            event.connectorName ?? "Webhook",
             event.items
               .map((item) =>
                 [
@@ -318,6 +327,15 @@ function mapEntriesToMessages(
         text: "",
         status: "complete",
         handoff: projected.handoff,
+        createdAt: projected.createdAt,
+      });
+    } else if (projected.kind === "trigger_note") {
+      messages.push({
+        id: projected.messageId,
+        role: "agent",
+        text: projected.triggerNote.text,
+        status: "complete",
+        triggerNote: projected.triggerNote,
         createdAt: projected.createdAt,
       });
     } else if (projected.kind === "trigger_card") {
@@ -631,6 +649,12 @@ export async function createPiDurableAgentRuntime(
       }),
     );
   }
+  const triggerManager = agentId === MAIN_AGENT_ID ? options.agent?.triggerManager : undefined;
+  const triggerToolsExtension =
+    triggerManager === undefined || options.approvals === undefined
+      ? undefined
+      : createTriggerTools(triggerManager, options.approvals.profileId);
+  if (triggerToolsExtension !== undefined) registry.install(triggerToolsExtension);
   if (options.approvals !== undefined) {
     const { store, notes, profileId } = options.approvals;
     if (notes !== undefined) registry.install(createSaveNoteTool(notes, profileId, agentId));
@@ -642,6 +666,12 @@ export async function createPiDurableAgentRuntime(
         threadOf,
         isUnattended,
         tools: { get: (name) => store.catalog.gated(name) },
+        ...(triggerManager === undefined
+          ? {}
+          : {
+              present: (tool: string, args: Record<string, unknown>) =>
+                presentTriggerCall(triggerManager, profileId, tool, args),
+            }),
         ...(options.attachments !== undefined ? { attachments: options.attachments.store } : {}),
       }),
     );
@@ -699,6 +729,11 @@ export async function createPiDurableAgentRuntime(
     notifyExtension === undefined
       ? agentChange
       : { ...agentChange, extensions: { remove: [notifyExtension] } };
+  /** A Trigger's unattended runs never manage Triggers themselves. */
+  const triggerRunAgentChange: AgentChange =
+    triggerToolsExtension === undefined
+      ? agentChange
+      : { ...agentChange, extensions: { remove: [triggerToolsExtension] } };
   await conversation.configure(chatAgentChange, BACKGROUND_CONTEXT);
 
   /** Whether the Agent's model takes images; an unknown model is left to fail its run as before. */
@@ -874,6 +909,16 @@ export async function createPiDurableAgentRuntime(
             kind: "handoff",
             messageId: projected.messageId,
             handoff: projected.handoff,
+            createdAt: projected.createdAt,
+          });
+          continue;
+        }
+
+        if (projected.kind === "trigger_note") {
+          emitDelta({
+            kind: "trigger_note",
+            messageId: projected.messageId,
+            triggerNote: projected.triggerNote,
             createdAt: projected.createdAt,
           });
           continue;
@@ -1153,7 +1198,7 @@ export async function createPiDurableAgentRuntime(
         );
       }
       await delegated.configure(
-        isTriggerThread(threadId) ? agentChange : chatAgentChange,
+        isTriggerThread(threadId) ? triggerRunAgentChange : chatAgentChange,
         BACKGROUND_CONTEXT,
       );
       return openThreadView(delegated, threadId);
@@ -1588,6 +1633,28 @@ export async function createPiDurableAgentRuntime(
           entry: {
             kind: ALFRED_TRIGGER_CARD_ENTRY_KIND,
             data: { requestId: input.requestId, triggerCard: input.card },
+          },
+        });
+      }, BACKGROUND_CONTEXT);
+    },
+
+    async postTriggerNote(input: {
+      threadId: string;
+      requestId: string;
+      card: TriggerNoteCard;
+    }): Promise<void> {
+      if (!isTriggerThread(input.threadId)) return;
+      const thread = (await delegatedView(input.threadId)).conversation;
+      const requestId = `trigger-note:${input.requestId}`;
+      await thread.commit(async (tx) => {
+        const existing = await tx.submissionByRequest(thread.id, requestId);
+        if (existing !== undefined) return;
+        await thread.admit(tx, {
+          type: "write",
+          requestId,
+          entry: {
+            kind: ALFRED_TRIGGER_NOTE_ENTRY_KIND,
+            data: { requestId: input.requestId, triggerNote: input.card },
           },
         });
       }, BACKGROUND_CONTEXT);

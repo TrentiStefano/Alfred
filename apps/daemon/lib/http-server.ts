@@ -16,6 +16,8 @@ import { webAppHandler } from "./web-app.ts";
 import { pushHttp, type PushEndpointPolicy } from "./push-http.ts";
 import { connectorsHttp, isConnectorsPath } from "./connectors-http.ts";
 import { isTriggersPath, triggersHttp } from "./triggers-http.ts";
+import { isWebhookPath } from "./trigger-webhooks.ts";
+import { triggerWebhookHttp } from "./trigger-webhooks-http.ts";
 import { followUpsHttp, isFollowUpsPath } from "./follow-ups-http.ts";
 import { permissionsHttp } from "./permissions-http.ts";
 import { createWorkAdmission } from "./work-admission.ts";
@@ -90,6 +92,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     options.profiles === undefined ? undefined : permissionsHttp(options.profiles);
   const connectors = options.profiles === undefined ? undefined : connectorsHttp(options.profiles);
   const triggers = options.profiles === undefined ? undefined : triggersHttp(options.profiles);
+  const triggerWebhooks =
+    options.profiles?.triggerWebhooks === undefined
+      ? undefined
+      : triggerWebhookHttp(options.profiles.triggerWebhooks);
   const hostReleaseChecker =
     options.profiles === undefined
       ? undefined
@@ -177,6 +183,18 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     }
     if (connectors !== undefined && isConnectorsPath(path)) {
       void connectors(req, path, (status, payload) => {
+        sendJson(res, status, payload);
+      }).catch(() => {
+        sendFailure(res);
+      });
+      return;
+    }
+    if (isWebhookPath(path)) {
+      if (triggerWebhooks === undefined) {
+        sendNotFound(res);
+        return;
+      }
+      void triggerWebhooks(req, path, (status, payload) => {
         sendJson(res, status, payload);
       }).catch(() => {
         sendFailure(res);

@@ -26,6 +26,8 @@ class TriggerRun {
       'waiting_approval',
       'done',
       'failed',
+      'missed',
+      'skipped',
     }.contains(status)) {
       throw FormatException('Unknown run status: $status');
     }
@@ -58,7 +60,8 @@ class TriggerRun {
   final DateTime startedAt;
   final DateTime? finishedAt;
 
-  /// `running`, `waiting_approval`, `done` or `failed`.
+  /// `running`, `waiting_approval`, `done`, `failed`, `missed` (waiting for
+  /// Run now or Skip) or `skipped`.
   final String status;
 
   /// Why a failed run failed, in plain words.
@@ -67,6 +70,8 @@ class TriggerRun {
   bool get running => status == 'running' || status == 'waiting_approval';
   bool get waitingApproval => status == 'waiting_approval';
   bool get failed => status == 'failed';
+  bool get missed => status == 'missed';
+  bool get skipped => status == 'skipped';
 }
 
 /// When a Trigger runs, in the host's time zone: one of `daily`, `weekdays`,
@@ -175,6 +180,7 @@ class TriggerEventSource {
     required this.label,
     required this.intervalMinutes,
     this.minutes,
+    this.parameter,
   });
 
   factory TriggerEventSource.fromJson(Object? value) {
@@ -186,9 +192,12 @@ class TriggerEventSource {
       label: data['label']! as String,
       intervalMinutes: data['intervalMinutes']! as int,
       minutes: data['minutes'] as int?,
+      parameter: data['parameter'] as String?,
     );
   }
 
+  /// The name the event was set up with, such as a tag; null for most events.
+  final String? parameter;
   final String connectorId;
   final String connectorName;
   final String key;
@@ -231,6 +240,7 @@ class NamedEvent {
     this.defaultMinutes,
     this.minMinutes,
     this.maxMinutes,
+    this.parameterLabel,
   });
 
   factory NamedEvent.fromJson(Object? value) {
@@ -243,8 +253,15 @@ class NamedEvent {
       defaultMinutes: minutes?['default'] as int?,
       minMinutes: minutes?['min'] as int?,
       maxMinutes: minutes?['max'] as int?,
+      parameterLabel:
+          (data['parameter'] as Map<String, Object?>?)?['label'] as String?,
     );
   }
+
+  /// Set when the event asks for a name, such as a tag: the field's label.
+  final String? parameterLabel;
+
+  bool get takesParameter => parameterLabel != null;
 
   final String key;
 
@@ -266,6 +283,7 @@ class TriggerEventChoice {
     required this.key,
     required this.intervalMinutes,
     this.minutes,
+    this.parameter,
   });
 
   final String connectorId;
@@ -273,11 +291,15 @@ class TriggerEventChoice {
   final int intervalMinutes;
   final int? minutes;
 
+  /// The name an event that asks for one was given, such as a tag.
+  final String? parameter;
+
   Map<String, Object?> toJson() => <String, Object?>{
     'connectorId': connectorId,
     'key': key,
     'intervalMinutes': intervalMinutes,
     if (minutes != null) 'minutes': minutes,
+    if (parameter != null) 'parameter': parameter,
   };
 }
 
@@ -337,6 +359,8 @@ class Trigger {
     this.event,
     this.alfredEvent,
     this.pausedReason,
+    this.webhookPath,
+    this.webhookToken,
     this.nextRunAt,
     this.lastRun,
   });
@@ -345,10 +369,16 @@ class Trigger {
     final Map<String, Object?> data = value! as Map<String, Object?>;
     if (data['schedule'] == null &&
         data['event'] == null &&
-        data['alfredEvent'] == null) {
-      throw const FormatException('A Trigger has a schedule or an event.');
+        data['alfredEvent'] == null &&
+        data['webhook'] == null) {
+      throw const FormatException(
+        'A Trigger has a schedule, an event or a webhook.',
+      );
     }
     return Trigger(
+      webhookPath:
+          (data['webhook'] as Map<String, Object?>?)?['path'] as String?,
+      webhookToken: data['webhookToken'] as String?,
       id: data['id']! as String,
       name: data['name']! as String,
       agentId: data['agentId']! as String,
@@ -406,6 +436,16 @@ class Trigger {
   /// Why the Trigger paused itself, such as running too often; null when it
   /// was not paused or the Profile paused it.
   final String? pausedReason;
+
+  /// Where a webhook Trigger is called, relative to the daemon's address;
+  /// null for any other Trigger.
+  final String? webhookPath;
+
+  /// A webhook Trigger's token, only in the answer to creating it or to
+  /// regenerating it: the daemon never shows it again.
+  final String? webhookToken;
+
+  bool get isWebhook => webhookPath != null;
 
   /// Whether finished runs also post a Trigger card in the Main Agent Thread.
   final bool postInMainChat;
@@ -479,6 +519,7 @@ String describeSource(Trigger trigger) {
   final TriggerAlfredEvent? alfred = trigger.alfredEvent;
   if (alfred != null) return alfred.label;
   final TriggerEventSource? event = trigger.event;
+  if (trigger.isWebhook) return 'when its webhook is called';
   if (event == null) return trigger.schedule?.describe() ?? '';
   return '${event.connectorName}: ${event.label}, checked every '
       '${event.intervalMinutes} min';
@@ -491,6 +532,7 @@ String describeNextRun(Trigger trigger, {required DateTime now}) {
   if (trigger.event != null || trigger.alfredEvent != null) {
     return 'Next: when the event happens';
   }
+  if (trigger.isWebhook) return 'Next: when the webhook is called';
   final DateTime? next = trigger.nextRunAt;
   return next == null
       ? 'Next: nothing due'
@@ -505,6 +547,8 @@ String describeLastResult(Trigger trigger) {
     'running' => 'Running',
     'waiting_approval' => 'Waiting for Approval',
     'failed' => 'Last run failed',
+    'missed' => 'Missed, waiting for you',
+    'skipped' => 'Last run skipped',
     _ => 'Last run done',
   };
 }

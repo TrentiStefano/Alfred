@@ -63,6 +63,8 @@ export interface StoredTrigger {
   alfredEvent: TriggerAlfredEventView | undefined;
   /** Why the Trigger paused itself, when it did. */
   pausedReason: string | undefined;
+  /** Whether calls to the Trigger's webhook URL run it; its token is in the SecretStore. */
+  webhook: boolean;
   /** Whether what the Connector already had is recorded as seen, so only newer items fire. */
   baselined: boolean;
   /** Whether each finished run also posts a Trigger card in the Main Agent Thread. */
@@ -99,6 +101,7 @@ interface TriggerRow {
   baselined: number;
   alfred_event: string | null;
   paused_reason: string | null;
+  webhook: number;
 }
 
 interface RunRow {
@@ -127,7 +130,7 @@ function toTrigger(row: TriggerRow): StoredTrigger {
     agentId: row.agent_id,
     instructions: row.instructions,
     schedule:
-      row.event === null && row.alfred_event === null
+      row.event === null && row.alfred_event === null && row.webhook !== 1
         ? TriggerScheduleSchema.parse(JSON.parse(row.schedule))
         : undefined,
     alfredEvent:
@@ -135,6 +138,7 @@ function toTrigger(row: TriggerRow): StoredTrigger {
         ? undefined
         : TriggerAlfredEventViewSchema.parse(JSON.parse(row.alfred_event)),
     pausedReason: row.paused_reason ?? undefined,
+    webhook: row.webhook === 1,
     event:
       row.event === null ? undefined : TriggerEventSourceViewSchema.parse(JSON.parse(row.event)),
     baselined: row.baselined === 1,
@@ -214,6 +218,9 @@ export function createTriggerStore(db: DatabaseSync) {
     db.exec("ALTER TABLE triggers ADD COLUMN event TEXT");
     db.exec("ALTER TABLE triggers ADD COLUMN baselined INTEGER NOT NULL DEFAULT 0");
   }
+  if (!hasColumn("triggers", "webhook")) {
+    db.exec("ALTER TABLE triggers ADD COLUMN webhook INTEGER NOT NULL DEFAULT 0");
+  }
   if (!hasColumn("trigger_runs", "event")) {
     db.exec("ALTER TABLE trigger_runs ADD COLUMN event TEXT");
   }
@@ -261,8 +268,8 @@ export function createTriggerStore(db: DatabaseSync) {
       if (this.list(profileId).length >= TRIGGER_LIMIT_PER_PROFILE) throw new TriggerLimitError();
       const id = randomUUID();
       db.prepare(
-        `INSERT INTO triggers (id, profile_id, name, agent_id, instructions, schedule, created_at, updated_at, notify, show_content, event, post_in_main_chat, alfred_event)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO triggers (id, profile_id, name, agent_id, instructions, schedule, created_at, updated_at, notify, show_content, event, post_in_main_chat, alfred_event, webhook)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         id,
         profileId,
@@ -280,6 +287,7 @@ export function createTriggerStore(db: DatabaseSync) {
         request.alfredEvent === undefined
           ? null
           : JSON.stringify(alfredEventView(request.alfredEvent)),
+        request.webhook === undefined ? 0 : 1,
       );
       changed();
       return get(profileId, id) as StoredTrigger;
@@ -414,6 +422,80 @@ export function createTriggerStore(db: DatabaseSync) {
       return this.run(id) as StoredTriggerRun;
     },
 
+    /**
+     * Record a due time that did not run: `missed` waits for the Profile's answer, `skipped` is
+     * final (`error` says why).
+     */
+    recordUnrun(
+      trigger: StoredTrigger,
+      status: "missed" | "skipped",
+      at: number,
+      scheduledFor: number,
+      reason?: string,
+    ): StoredTriggerRun {
+      const id = randomUUID();
+      db.prepare(
+        `INSERT INTO trigger_runs (id, trigger_id, profile_id, reason, scheduled_for, started_at, finished_at, status, error)
+         VALUES (?, ?, ?, 'scheduled', ?, ?, ?, ?, ?)`,
+      ).run(
+        id,
+        trigger.id,
+        trigger.profileId,
+        scheduledFor,
+        at,
+        status === "skipped" ? at : null,
+        status,
+        reason ?? null,
+      );
+      changed();
+      return this.run(id) as StoredTriggerRun;
+    },
+
+    /** Whether a run of the Trigger is still going (running or waiting for an Approval). */
+    hasUnfinishedRun(triggerId: string): boolean {
+      return (
+        db
+          .prepare(
+            "SELECT 1 FROM trigger_runs WHERE trigger_id = ? AND status IN ('running', 'waiting_approval') LIMIT 1",
+          )
+          .get(triggerId) !== undefined
+      );
+    },
+
+    /** The Trigger's missed runs still waiting for an answer. */
+    missedRuns(triggerId: string): StoredTriggerRun[] {
+      return (
+        db
+          .prepare("SELECT * FROM trigger_runs WHERE trigger_id = ? AND status = 'missed'")
+          .all(triggerId) as unknown as RunRow[]
+      ).map(toRun);
+    },
+
+    /** Answer a missed run with "Skip"; `false` when it was not waiting any more. */
+    skipMissed(id: string, at: number): boolean {
+      const done =
+        db
+          .prepare(
+            "UPDATE trigger_runs SET status = 'skipped', finished_at = ? WHERE id = ? AND status = 'missed'",
+          )
+          .run(at, id).changes === 1;
+      if (done) changed();
+      return done;
+    },
+
+    /** Answer a missed run with "Run now": it becomes a manual run starting at `at`. */
+    takeMissed(id: string, at: number): StoredTriggerRun | undefined {
+      const done =
+        db
+          .prepare(
+            "UPDATE trigger_runs SET status = 'running', reason = 'manual', started_at = ? WHERE id = ? AND status = 'missed'",
+          )
+          .run(at, id).changes === 1;
+      if (!done) return undefined;
+      changed();
+      return this.run(id);
+    },
+
     /** The ids of the items an event Trigger already saw. */
     seenItems(triggerId: string): Set<string> {
       return new Set(
@@ -455,8 +537,12 @@ export function createTriggerStore(db: DatabaseSync) {
      */
     recordNotice(profileId: string, threadId: string, title: string, text?: string): boolean {
       const trigger = this.byThread(profileId, threadId);
-      const running = trigger === undefined ? undefined : this.runs(trigger.id)[0];
-      if (running?.status !== "running") return false;
+      // A skipped or missed record can be newer than the run going, so look for the running one.
+      const running =
+        trigger === undefined
+          ? undefined
+          : this.runs(trigger.id).find((candidate) => candidate.status === "running");
+      if (running === undefined) return false;
       db.prepare(
         "INSERT OR REPLACE INTO trigger_notices (run_id, title, text) VALUES (?, ?, ?)",
       ).run(running.id, title, text ?? null);
