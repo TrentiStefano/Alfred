@@ -34,6 +34,9 @@ import 'phone_route.dart';
 import 'push_bridge.dart';
 import 'profile_client.dart';
 import 'shopping_list_screen.dart';
+import 'trigger_thread.dart';
+import 'triggers.dart';
+import 'triggers_screen.dart';
 import 'ws_client.dart';
 import 'web_install.dart';
 import 'voice_input.dart';
@@ -148,6 +151,15 @@ class _ThreadScreenState extends State<ThreadScreen>
   bool _showPermissions = false;
   bool _showAttachments = false;
   bool _showConnectors = false;
+  bool _showTriggers = false;
+
+  /// The Trigger whose Thread is open; null otherwise.
+  Trigger? _trigger;
+
+  /// The open Trigger's runs by id, as last listed.
+  Map<String, TriggerRun> _triggerRuns = const <String, TriggerRun>{};
+  int _triggerRunsRequest = 0;
+  String? _triggerThreadSignature;
 
   /// Counts requests to show Settings on the desktop, such as to open
   /// Permissions from a link.
@@ -251,6 +263,7 @@ class _ThreadScreenState extends State<ThreadScreen>
     _client.addListener(_checkVoiceConnection);
     _client.addListener(_onRulesChanged);
     _client.addListener(_onRefusedSubmission);
+    _client.addListener(_onTriggerThreadChanged);
     _composerController.addListener(_onDraftChanged);
     _client.connect();
     if (_profiles != null) {
@@ -303,6 +316,7 @@ class _ThreadScreenState extends State<ThreadScreen>
     widget.permissionsRequests?.removeListener(_onPermissionsRequested);
     _client.removeListener(_onRulesChanged);
     _client.removeListener(_onRefusedSubmission);
+    _client.removeListener(_onTriggerThreadChanged);
     _attachments?.removeListener(_onAttachmentsChanged);
     _attachments?.dispose();
     _composerController.removeListener(_onDraftChanged);
@@ -847,7 +861,12 @@ class _ThreadScreenState extends State<ThreadScreen>
   /// With [delegated], opens the Subagent's read-only Thread of the questions
   /// the Main Agent delegated to it instead.
   void _openAgent(AgentSummary? subagent, {bool delegated = false}) {
-    if (subagent?.id == _subagent?.id && delegated == _delegated) return;
+    if (_trigger == null &&
+        !_showTriggers &&
+        subagent?.id == _subagent?.id &&
+        delegated == _delegated) {
+      return;
+    }
     final String threadId =
         (delegated ? subagent?.delegatedThreadId : null) ??
         subagent?.threadId ??
@@ -861,8 +880,147 @@ class _ThreadScreenState extends State<ThreadScreen>
       _delegated = delegated && subagent?.delegatedThreadId != null;
       _showShoppingList = false;
       _showApprovals = false;
+      _showTriggers = false;
+      _trigger = null;
     });
     _client.openThread(threadId);
+  }
+
+  /// Opens the Triggers page: a page on the phone, in place on the Desktop.
+  void _openTriggers() {
+    final String? token = widget.sessionToken;
+    final ProfileClient? profiles = _profiles;
+    if (token == null || profiles == null) return;
+    if (!isPhoneLayout(context)) {
+      setState(() {
+        _showShoppingList = false;
+        _showApprovals = false;
+        _showTriggers = true;
+      });
+      return;
+    }
+    unawaited(
+      pushPhonePage<void>(
+        context,
+        (BuildContext page) => TriggersScreen(
+          profiles: profiles,
+          token: token,
+          onBack: () => unawaited(Navigator.of(page).maybePop()),
+          onOpen: (Trigger trigger) {
+            Navigator.of(page).pop();
+            _openTrigger(trigger);
+          },
+        ),
+      ),
+    );
+  }
+
+  /// Opens [trigger]'s read-only Thread of its runs.
+  void _openTrigger(Trigger trigger) {
+    setState(() {
+      _trigger = trigger;
+      _triggerRuns = const <String, TriggerRun>{};
+      _triggerThreadSignature = null;
+      _subagent = null;
+      _delegated = false;
+      _showShoppingList = false;
+      _showApprovals = false;
+      _showTriggers = false;
+    });
+    _client.openThread(trigger.threadId);
+    unawaited(_refreshTriggerRuns());
+  }
+
+  Future<void> _refreshTriggerRuns() async {
+    final Trigger? trigger = _trigger;
+    final ProfileClient? profiles = _profiles;
+    final String? token = widget.sessionToken;
+    if (trigger == null || profiles == null || token == null) return;
+    final int request = ++_triggerRunsRequest;
+    try {
+      final List<TriggerRun> runs = await profiles.loadTriggerRuns(
+        token,
+        trigger.id,
+      );
+      if (!mounted || request != _triggerRunsRequest) return;
+      setState(
+        () => _triggerRuns = <String, TriggerRun>{
+          for (final TriggerRun run in runs) run.id: run,
+        },
+      );
+    } on Object {
+      // Run cards keep the statuses last read.
+    }
+  }
+
+  /// Reads the runs again whenever the open Trigger's Thread changes, such as
+  /// when a run starts or its Agent finishes replying.
+  void _onTriggerThreadChanged() {
+    final Trigger? trigger = _trigger;
+    final ThreadSnapshot? thread = _client.thread;
+    if (trigger == null || thread == null || thread.id != trigger.threadId) {
+      return;
+    }
+    final String signature = thread.messages
+        .map((ThreadMessage m) => '${m.id}:${m.status.wireValue}')
+        .join(',');
+    if (signature == _triggerThreadSignature) return;
+    _triggerThreadSignature = signature;
+    unawaited(_refreshTriggerRuns());
+  }
+
+  Future<void> _runTriggerNow() async {
+    final Trigger? trigger = _trigger;
+    final String? token = widget.sessionToken;
+    if (trigger == null || token == null) return;
+    try {
+      await _profiles!.runTrigger(token, trigger.id);
+      await _refreshTriggerRuns();
+    } on Object {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not start the run.')),
+        );
+      }
+    }
+  }
+
+  Future<void> _deleteTrigger() async {
+    final Trigger? trigger = _trigger;
+    final String? token = widget.sessionToken;
+    if (trigger == null || token == null) return;
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialog) => AlertDialog(
+        title: Text('Delete ${trigger.name}?'),
+        content: const Text(
+          'It stops running. Its Thread is kept, so you can still read it.',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialog).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const ValueKey<String>('trigger-delete-confirm'),
+            onPressed: () => Navigator.of(dialog).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await _profiles!.deleteTrigger(token, trigger.id);
+    } on Object {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not delete the Trigger.')),
+        );
+      }
+      return;
+    }
+    if (mounted) _openAgent(null);
   }
 
   /// The status line for [activity] in [thread]: tinted with the acting
@@ -1022,6 +1180,10 @@ class _ThreadScreenState extends State<ThreadScreen>
         final bool wide = MediaQuery.sizeOf(context).width >= kWideLayoutWidth;
         final TargetPlatform? menuPlatform = desktopMenuPlatform;
         final bool delegated = thread?.kind == ThreadKind.delegated;
+        final Trigger? openTrigger = thread?.kind == ThreadKind.trigger
+            ? _trigger
+            : null;
+        final bool readOnly = delegated || thread?.kind == ThreadKind.trigger;
         final List<Widget> banners = <Widget>[
           if (_client.errorMessage != null)
             _ErrorBanner(message: _client.errorMessage!),
@@ -1038,6 +1200,12 @@ class _ThreadScreenState extends State<ThreadScreen>
                   '$agentName could not finish the last reply: ${_client.turnErrorMessage!}',
             ),
           if (delegated) _DelegatedHeader(mainAgentName: mainAgent.name),
+          if (openTrigger != null)
+            TriggerHeader(
+              trigger: openTrigger,
+              onRunNow: () => unawaited(_runTriggerNow()),
+              onDelete: () => unawaited(_deleteTrigger()),
+            ),
         ];
         final List<Widget> turnStatus = <Widget>[
           if (thread?.activity case final AgentActivity activity)
@@ -1075,6 +1243,9 @@ class _ThreadScreenState extends State<ThreadScreen>
                   onShoppingList:
                       widget.sessionToken != null && _shoppingListPinned
                       ? _openShoppingList
+                      : null,
+                  onTriggers: widget.sessionToken != null && _profiles != null
+                      ? _openTriggers
                       : null,
                   onModules: () =>
                       _threadScaffoldKey.currentState?.openEndDrawer(),
@@ -1203,7 +1374,7 @@ class _ThreadScreenState extends State<ThreadScreen>
                                 child: Column(children: banners),
                               ),
                             Expanded(
-                              child: delegated
+                              child: readOnly
                                   ? Column(
                                       children: <Widget>[
                                         Expanded(
@@ -1217,10 +1388,13 @@ class _ThreadScreenState extends State<ThreadScreen>
                                           ),
                                         ),
                                         ...turnStatus,
-                                        _DelegatedNote(
-                                          agentName: agentName,
-                                          mainAgentName: mainAgent.name,
-                                        ),
+                                        if (delegated)
+                                          _DelegatedNote(
+                                            agentName: agentName,
+                                            mainAgentName: mainAgent.name,
+                                          )
+                                        else
+                                          const TriggerThreadNote(),
                                       ],
                                     )
                                   : _FloatingBottom(
@@ -1346,7 +1520,18 @@ class _ThreadScreenState extends State<ThreadScreen>
         if (!wide && menuPlatform == null) {
           return threadView;
         }
-        final Widget mainView = approvalsPage ?? shoppingListPage ?? threadView;
+        final Widget? triggersPage =
+            _showTriggers && token != null && profiles != null
+            ? TriggersScreen(
+                key: ValueKey<String>('triggers-$token'),
+                profiles: profiles,
+                token: token,
+                onBack: () => setState(() => _showTriggers = false),
+                onOpen: _openTrigger,
+              )
+            : null;
+        final Widget mainView =
+            approvalsPage ?? shoppingListPage ?? triggersPage ?? threadView;
         return DesktopShell(
           agent: mainAgent,
           onEditAgent: () => _editAgent(mainAgent),
@@ -1365,6 +1550,9 @@ class _ThreadScreenState extends State<ThreadScreen>
           toggleTheme: widget.toggleTheme,
           onProfile: widget.onProfile,
           onShoppingList: _openShoppingList,
+          onTriggers: widget.sessionToken != null && profiles != null
+              ? _openTriggers
+              : null,
           onApprovals: _openApprovals,
           approvalsCount: _client.pendingApprovals.length,
           shoppingListPinned:
@@ -1416,6 +1604,9 @@ class _ThreadScreenState extends State<ThreadScreen>
     if (messages.isEmpty && _shoppingDrafts.isEmpty) {
       final String emptyText = switch (status) {
         ThreadConnectionStatus.connecting => 'Connecting to Alfred...',
+        ThreadConnectionStatus.connected
+            when thread?.kind == ThreadKind.trigger =>
+          'No runs yet. Run now starts one.',
         ThreadConnectionStatus.connected =>
           'Send a message to start a Thread with $agentName.',
         ThreadConnectionStatus.streaming => 'Alfred is responding...',
@@ -1474,6 +1665,13 @@ class _ThreadScreenState extends State<ThreadScreen>
         final ThreadMessage message = messages[index];
         final HandoffSuggestion? handoff = message.handoff;
         if (handoff != null) return _buildHandoff(handoff);
+        if (message.triggerRun case final TriggerRunCard card) {
+          return TriggerRunCardView(
+            card: card,
+            startedAt: message.createdAt,
+            run: _triggerRuns[card.runId],
+          );
+        }
         return _MessageBubble(
           message: message,
           agent: agent,
@@ -2431,6 +2629,7 @@ class _MobileNavigationDrawer extends StatelessWidget {
     required this.onOpenAgent,
     required this.onEditAgent,
     required this.onShoppingList,
+    required this.onTriggers,
     required this.onModules,
     required this.onProfile,
     required this.onSettings,
@@ -2453,6 +2652,9 @@ class _MobileNavigationDrawer extends StatelessWidget {
 
   /// Opens the Shopping List, or null when it is not pinned.
   final VoidCallback? onShoppingList;
+
+  /// Opens the Triggers page, or null when signed out.
+  final VoidCallback? onTriggers;
   final VoidCallback onModules;
   final VoidCallback? onProfile;
   final VoidCallback onSettings;
@@ -2638,6 +2840,15 @@ class _MobileNavigationDrawer extends StatelessWidget {
                       size: 20,
                     ),
                     label: 'Shopping List',
+                    onTap: () {
+                      Navigator.of(context).pop();
+                      open();
+                    },
+                  ),
+                if (onTriggers case final VoidCallback open)
+                  navRow(
+                    leading: const Icon(PhosphorIconsLight.clock, size: 20),
+                    label: 'Triggers',
                     onTap: () {
                       Navigator.of(context).pop();
                       open();

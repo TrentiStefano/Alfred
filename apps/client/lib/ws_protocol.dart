@@ -57,12 +57,14 @@ enum ThreadStatus {
   }
 }
 
-/// The Main Agent Thread, a Subagent's direct Thread, or a Subagent's
-/// read-only Thread for questions a Main Agent Thread delegated.
+/// The Main Agent Thread, a Subagent's direct Thread, a Subagent's read-only
+/// Thread for questions a Main Agent Thread delegated, or a Trigger's
+/// read-only Thread of its runs.
 enum ThreadKind {
   main('main'),
   direct('direct'),
-  delegated('delegated');
+  delegated('delegated'),
+  trigger('trigger');
 
   const ThreadKind(this.wireValue);
   final String wireValue;
@@ -718,6 +720,76 @@ class HandoffSuggestion {
   }
 }
 
+/// What a run card at the start of a run in a Trigger's Thread says: which
+/// Trigger, when and why. Its status comes from the Trigger's runs list.
+class TriggerRunCard {
+  const TriggerRunCard({
+    required this.triggerId,
+    required this.runId,
+    required this.triggerName,
+    required this.reason,
+    this.scheduledFor,
+  });
+
+  final String triggerId;
+  final String runId;
+  final String triggerName;
+
+  /// `scheduled` when its time came due, `manual` for "Run now".
+  final String reason;
+
+  /// The due time a scheduled run was for, as an ISO-8601 timestamp.
+  final String? scheduledFor;
+
+  static TriggerRunCard fromJsonObject(Object? decoded, String context) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{
+        'triggerId',
+        'runId',
+        'triggerName',
+        'reason',
+        'scheduledFor',
+      },
+      context: context,
+    );
+    final String reason = _expectNonEmptyString(
+      map['reason'],
+      '$context.reason',
+    );
+    if (reason != 'scheduled' && reason != 'manual') {
+      throw FormatException('$context.reason is not a run reason: $reason');
+    }
+    final String? scheduledFor = _expectOptionalNonEmptyString(
+      map['scheduledFor'],
+      '$context.scheduledFor',
+    );
+    if (scheduledFor != null && DateTime.tryParse(scheduledFor) == null) {
+      throw FormatException(
+        '$context.scheduledFor must be an ISO-8601 timestamp: $scheduledFor',
+      );
+    }
+    return TriggerRunCard(
+      triggerId: _expectNonEmptyString(map['triggerId'], '$context.triggerId'),
+      runId: _expectNonEmptyString(map['runId'], '$context.runId'),
+      triggerName: _expectNonEmptyString(
+        map['triggerName'],
+        '$context.triggerName',
+      ),
+      reason: reason,
+      scheduledFor: scheduledFor,
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'triggerId': triggerId,
+    'runId': runId,
+    'triggerName': triggerName,
+    'reason': reason,
+    if (scheduledFor != null) 'scheduledFor': scheduledFor,
+  };
+}
+
 class ThreadMessage {
   const ThreadMessage({
     required this.id,
@@ -727,6 +799,7 @@ class ThreadMessage {
     required this.createdAt,
     this.requestId,
     this.handoff,
+    this.triggerRun,
     this.attachments = const <AttachmentRef>[],
   });
 
@@ -738,6 +811,9 @@ class ThreadMessage {
 
   /// Set on an Agent item that is a Handoff suggestion rather than a reply.
   final HandoffSuggestion? handoff;
+
+  /// Set on the item that starts a Trigger run: the run card.
+  final TriggerRunCard? triggerRun;
 
   /// Photos and files sent with the message.
   final List<AttachmentRef> attachments;
@@ -753,6 +829,7 @@ class ThreadMessage {
         'status',
         'requestId',
         'handoff',
+        'triggerRun',
         'attachments',
         'createdAt',
       },
@@ -786,6 +863,12 @@ class ThreadMessage {
               map['handoff'],
               'ThreadMessage.handoff',
             ),
+      triggerRun: map['triggerRun'] == null
+          ? null
+          : TriggerRunCard.fromJsonObject(
+              map['triggerRun'],
+              'ThreadMessage.triggerRun',
+            ),
       attachments: map['attachments'] == null
           ? const <AttachmentRef>[]
           : _expectAttachmentRefs(
@@ -804,6 +887,7 @@ class ThreadMessage {
       'status': status.wireValue,
       if (requestId != null) 'requestId': requestId,
       if (handoff != null) 'handoff': handoff!.toJson(),
+      if (triggerRun != null) 'triggerRun': triggerRun!.toJson(),
       if (attachments.isNotEmpty)
         'attachments': <Object?>[
           for (final AttachmentRef attachment in attachments)
@@ -1172,6 +1256,7 @@ final class DeltaTurnStartEvent extends DeltaEvent {
     required this.createdAt,
     this.text,
     this.requestId,
+    this.triggerRun,
     this.attachments = const <AttachmentRef>[],
   });
 
@@ -1179,6 +1264,9 @@ final class DeltaTurnStartEvent extends DeltaEvent {
   final ThreadMessageRole role;
   final String? text;
   final String? requestId;
+
+  /// Set when this item starts a Trigger run: the run card.
+  final TriggerRunCard? triggerRun;
   final List<AttachmentRef> attachments;
   final String createdAt;
 
@@ -1191,6 +1279,7 @@ final class DeltaTurnStartEvent extends DeltaEvent {
         'role',
         'text',
         'requestId',
+        'triggerRun',
         'attachments',
         'createdAt',
       },
@@ -1221,6 +1310,12 @@ final class DeltaTurnStartEvent extends DeltaEvent {
         map['requestId'],
         'delta.event.requestId',
       ),
+      triggerRun: map['triggerRun'] == null
+          ? null
+          : TriggerRunCard.fromJsonObject(
+              map['triggerRun'],
+              'delta.event.triggerRun',
+            ),
       attachments: map['attachments'] == null
           ? const <AttachmentRef>[]
           : _expectAttachmentRefs(
@@ -1239,6 +1334,7 @@ final class DeltaTurnStartEvent extends DeltaEvent {
       'role': role.wireValue,
       if (text != null) 'text': text,
       if (requestId != null) 'requestId': requestId,
+      if (triggerRun != null) 'triggerRun': triggerRun!.toJson(),
       if (attachments.isNotEmpty)
         'attachments': <Object?>[
           for (final AttachmentRef attachment in attachments)
