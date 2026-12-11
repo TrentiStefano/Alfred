@@ -57,6 +57,33 @@ function frozenClock(): ConnectorClock {
   };
 }
 
+/** A clock the test jumps ahead in one step: the timers due by then fire at once, late. */
+function jumpClock(): ConnectorClock & { jump(ms: number): void } {
+  let now = START + HOUR;
+  let nextId = 1;
+  const timers = new Map<number, { at: number; run: () => void }>();
+  return {
+    now: () => now,
+    setTimeout(run, ms) {
+      const id = nextId;
+      nextId += 1;
+      timers.set(id, { at: now + ms, run });
+      return id;
+    },
+    clearTimeout(handle) {
+      timers.delete(handle as number);
+    },
+    jump(ms) {
+      now += ms;
+      for (const [id, timer] of [...timers]) {
+        if (timer.at > now) continue;
+        timers.delete(id);
+        timer.run();
+      }
+    },
+  };
+}
+
 interface Received {
   headers: IncomingHttpHeaders;
   body: Buffer;
@@ -143,7 +170,7 @@ describe("Trigger notifications", () => {
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
-  async function startDaemon(replies: FauxResponseStep[]) {
+  async function startDaemon(replies: FauxResponseStep[], clock: ConnectorClock = frozenClock()) {
     const dir = mkdtempSync(join(tmpdir(), "alfred-trigger-notify-"));
     dirs.push(dir);
     const toolsSeen: string[][] = [];
@@ -176,7 +203,7 @@ describe("Trigger notifications", () => {
           triggerNotices: (threadId, title, text) =>
             store.triggers.recordNotice(profileId, threadId, title, text),
         }),
-      { triggers: { clock: frozenClock(), timeZone: "UTC" } },
+      { triggers: { clock, timeZone: "UTC" } },
     );
     await profiles.store.bootstrap("owner", OWNER_PASSWORD);
     const push = await startPushService();
@@ -388,6 +415,25 @@ describe("Trigger notifications", () => {
     const [push] = await daemon.pushes();
     expect(push?.message.title).toBe("Morning Briefing");
     expect(push?.message.body).toContain("didn't run");
+    expect(await daemon.quiet()).toBe(1);
+  });
+
+  it("notifies a missed due time once, whatever the setting, with its own text", async () => {
+    const clock = jumpClock();
+    const daemon = await startDaemon([], clock);
+    const trigger = await daemon.create({ notify: "never" });
+    // Alfred was off past 07:30 and more than 6 hours: the next check comes at 14:00.
+    clock.jump(7 * HOUR);
+    const [push] = await daemon.pushes();
+    expect(push?.message.title).toBe("Morning Briefing");
+    expect(push?.message.body).toBe(
+      "Morning Briefing didn't run at 07:30 (Alfred was off). Open it to run now or skip.",
+    );
+    expect(push?.message.navigate).toBe(`${APP_ORIGIN}/triggers/${trigger.id}`);
+    const runs = TriggerRunsListSchema.parse(
+      (await daemon.call("GET", `/auth/triggers/${trigger.id}/runs`)).json,
+    ).runs;
+    expect(runs.map((run) => run.status)).toEqual(["missed"]);
     expect(await daemon.quiet()).toBe(1);
   });
 

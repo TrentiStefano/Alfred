@@ -161,7 +161,19 @@ export type TriggerEventCatalog = z.infer<typeof TriggerEventCatalogSchema>;
 export const TriggerRunReasonSchema = z.enum(["scheduled", "manual", "event"]);
 export type TriggerRunReason = z.infer<typeof TriggerRunReasonSchema>;
 
-export const TriggerRunStatusSchema = z.enum(["running", "waiting_approval", "done", "failed"]);
+/**
+ * `missed`: its due time passed while Alfred was off and it waits for "Run now" or "Skip".
+ * `skipped`: it never ran: skipped by the Profile, unanswered until the next due time, or due while
+ * the previous run was still going.
+ */
+export const TriggerRunStatusSchema = z.enum([
+  "running",
+  "waiting_approval",
+  "done",
+  "failed",
+  "missed",
+  "skipped",
+]);
 export type TriggerRunStatus = z.infer<typeof TriggerRunStatusSchema>;
 
 /** One run of a Trigger, as its run card and the Triggers list show it. */
@@ -229,6 +241,23 @@ export const TriggerRunCardSchema = z.strictObject({
   event: TriggerRunEventSchema.exactOptional(),
 });
 export type TriggerRunCard = z.infer<typeof TriggerRunCardSchema>;
+
+/**
+ * A card in a Trigger's Thread for a due time that did not run: `missed` (Alfred was off; the
+ * Profile may run it now or skip it) or `skipped` (the previous run was still going). Whether a
+ * missed card is still open is the run's status, as the Trigger's runs list shows it.
+ */
+export const TriggerNoteCardSchema = z.strictObject({
+  kind: z.enum(["missed", "skipped"]),
+  triggerId: z.string().min(1),
+  runId: z.string().min(1),
+  triggerName: TriggerNameSchema,
+  /** The due time that did not run. */
+  scheduledFor: z.iso.datetime(),
+  /** What the card says, such as "Morning Briefing didn't run at 07:30 (Alfred was off)." */
+  text: z.string().min(1),
+});
+export type TriggerNoteCard = z.infer<typeof TriggerNoteCardSchema>;
 
 /** A finished Trigger run's card posted in the Profile's Main Agent Thread. */
 export const TriggerResultCardSchema = z.strictObject({

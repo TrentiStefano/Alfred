@@ -62,7 +62,7 @@ export function triggerNotification(
 }
 
 export interface TriggerNotifierOptions {
-  scheduler: Pick<TriggerScheduler, "onRunEnded">;
+  scheduler: Pick<TriggerScheduler, "onRunEnded" | "onRunMissed">;
   store: Pick<TriggerStore, "noticeOf">;
   subscriptions: PushSubscriptionStore;
   keys: () => VapidKeys;
@@ -141,8 +141,28 @@ export function startTriggerNotifications(options: TriggerNotifierOptions): () =
         ),
     ).then(() => options.onSettled?.(ended.run.id));
   });
+  // A due time missed while Alfred was off: one notification, sent whatever the Trigger's settings
+  // say, like a failed run; its Thread has the card with "Run now" and "Skip".
+  const unsubscribeMissed = options.scheduler.onRunMissed((missed) => {
+    const text = {
+      title: missed.trigger.name.slice(0, 120),
+      body: cut(`${missed.text} Open it to run now or skip.`),
+    };
+    void Promise.all(
+      options.subscriptions
+        .targets(missed.trigger.profileId)
+        .map((target) =>
+          deliver(
+            target,
+            triggerNotification(text, missed.trigger.id, target.appOrigin),
+            missed.trigger.id,
+          ).catch(onError),
+        ),
+    ).then(() => options.onSettled?.(missed.run.id));
+  });
   return () => {
     stopped = true;
     unsubscribe();
+    unsubscribeMissed();
   };
 }

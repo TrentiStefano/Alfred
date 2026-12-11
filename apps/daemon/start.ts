@@ -191,7 +191,10 @@ async function serve() {
     },
   });
   const stopTriggerNotifications = startTriggerNotifications({
-    scheduler: profiles.triggers ?? { onRunEnded: () => () => undefined },
+    scheduler: profiles.triggers ?? {
+      onRunEnded: () => () => undefined,
+      onRunMissed: () => () => undefined,
+    },
     store: profiles.store.triggers,
     subscriptions: profiles.store.pushSubscriptions,
     keys: vapidKeys,

@@ -19,6 +19,8 @@ import { sanitizeErrorMessage } from "./sanitize-error.ts";
 const MAX_WAIT_MS = 60 * 60 * 1000;
 /** How long to wait before trying again when a run could not start, such as during a host update. */
 const RETRY_MS = 60 * 1000;
+/** A due time more than this late (Alfred was off) is not run on its own: the Profile is asked. */
+export const MISSED_AFTER_MS = 6 * 60 * 60 * 1000;
 
 /** A run that just ended, as the notifier hears it. */
 export interface TriggerRunEnded {
@@ -26,6 +28,14 @@ export interface TriggerRunEnded {
   run: StoredTriggerRun;
   /** The Agent's final reply of a run that finished; empty for one that failed. */
   reply: string;
+}
+
+/** A due time that was not run because Alfred was off; its Profile is asked what to do. */
+export interface TriggerRunMissed {
+  trigger: StoredTrigger;
+  run: StoredTriggerRun;
+  /** What the notification says, such as "Morning Briefing didn't run at 07:30 (Alfred was off)." */
+  text: string;
 }
 
 export interface TriggerSchedulerOptions {
@@ -58,6 +68,7 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
   /** Set while due Triggers are being started; the pass plans the next wait itself when done. */
   let passing = false;
   const endListeners = new Set<(ended: TriggerRunEnded) => void>();
+  const missedListeners = new Set<(missed: TriggerRunMissed) => void>();
 
   /** Record how a run ended and tell the listeners, once: a run that had ended already is left alone. */
   function finish(
@@ -106,6 +117,84 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
     }
   }
 
+  /** `HH:MM` of `at` in the host's time zone, as a due time is shown. */
+  function clockTime(at: number): string {
+    return new Intl.DateTimeFormat("en-GB", {
+      timeZone,
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).format(at);
+  }
+
+  /** Put a missed or skipped due time's card in the Trigger's Thread; a failure is only reported. */
+  async function postNote(
+    trigger: StoredTrigger,
+    run: StoredTriggerRun,
+    kind: "missed" | "skipped",
+    text: string,
+  ): Promise<void> {
+    try {
+      if (!options.hasAgent(trigger.profileId, trigger.agentId)) return;
+      const runtime = await options.runtimeFor(trigger.profileId, trigger.agentId);
+      await runtime.postTriggerNote?.({
+        threadId: trigger.threadId,
+        requestId: run.id,
+        card: {
+          kind,
+          triggerId: trigger.id,
+          runId: run.id,
+          triggerName: trigger.name,
+          scheduledFor: run.scheduledFor ?? run.startedAt,
+          text,
+        },
+      });
+    } catch (noteError) {
+      options.onError(noteError);
+    }
+  }
+
+  /** A due time that comes while the previous run is unfinished is skipped, with a card saying so. */
+  async function skipOverlap(trigger: StoredTrigger, due: number): Promise<void> {
+    const run = store.recordUnrun(
+      trigger,
+      "skipped",
+      clock.now(),
+      due,
+      "The previous run was still going.",
+    );
+    await postNote(
+      trigger,
+      run,
+      "skipped",
+      `${trigger.name} skipped its ${clockTime(due)} run: the previous run was still going.`,
+    );
+  }
+
+  /** A due time long past: record it as missed, ask in the Thread, and notify once. */
+  async function recordMissed(trigger: StoredTrigger, due: number): Promise<void> {
+    const run = store.recordUnrun(trigger, "missed", clock.now(), due);
+    const text = `${trigger.name} didn't run at ${clockTime(due)} (Alfred was off).`;
+    await postNote(trigger, run, "missed", text);
+    for (const listener of [...missedListeners]) {
+      try {
+        listener({ trigger, run, text });
+      } catch (listenerError) {
+        options.onError(listenerError);
+      }
+    }
+  }
+
+  /** Missed runs nobody answered become skipped once the Trigger's next due time has come. */
+  function expireMissed(trigger: StoredTrigger, now: number): void {
+    if (trigger.schedule === undefined) return;
+    for (const run of store.missedRuns(trigger.id)) {
+      if (run.scheduledFor === undefined) continue;
+      const next = nextDue(trigger.schedule, Date.parse(run.scheduledFor), timeZone);
+      if (next !== undefined && next <= now) store.skipMissed(run.id, now);
+    }
+  }
+
   /** When `trigger` runs next: the first due time after the last one handled. */
   function nextRunAt(trigger: StoredTrigger): number | undefined {
     if (trigger.deleted || trigger.paused || trigger.schedule === undefined) return undefined;
@@ -126,10 +215,19 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
     reason: TriggerRunReason,
     scheduledFor?: number,
     event?: TriggerRunEvent,
+    /** A missed run the Profile answered with "Run now": it becomes this run. */
+    missedRunId?: string,
   ): Promise<StoredTriggerRun | undefined> {
     const leave = admission?.enter();
     if (admission !== undefined && leave === undefined) return undefined;
-    const run = store.startRun(trigger, reason, clock.now(), scheduledFor, event);
+    const run =
+      missedRunId === undefined
+        ? store.startRun(trigger, reason, clock.now(), scheduledFor, event)
+        : store.takeMissed(missedRunId, clock.now());
+    if (run === undefined) {
+      leave?.();
+      return undefined;
+    }
     try {
       if (!options.hasAgent(trigger.profileId, trigger.agentId)) {
         finish(trigger, run.id, "failed", "Its Agent no longer exists.");
@@ -239,6 +337,7 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
       const now = clock.now();
       for (const trigger of store.active()) {
         if (trigger.schedule === undefined) continue;
+        expireMissed(trigger, now);
         const due = latestDue(
           trigger.schedule,
           trigger.lastDueAt ?? trigger.createdAt,
@@ -252,7 +351,13 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
         }
         // Handled before the run starts, so its due time is never started twice.
         store.markDue(trigger.id, due);
-        await begin(trigger, "scheduled", due);
+        if (store.hasUnfinishedRun(trigger.id)) {
+          await skipOverlap(trigger, due);
+        } else if (now - due >= MISSED_AFTER_MS) {
+          await recordMissed(trigger, due);
+        } else {
+          await begin(trigger, "scheduled", due);
+        }
       }
       for (const item of followUps?.due(now) ?? []) {
         if (admission !== undefined && !admission.accepting) {
@@ -369,6 +474,33 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
     onRunEnded(listener: (ended: TriggerRunEnded) => void): () => void {
       endListeners.add(listener);
       return () => endListeners.delete(listener);
+    },
+
+    /** Hear each due time that was missed while Alfred was off; returns a function that stops listening. */
+    onRunMissed(listener: (missed: TriggerRunMissed) => void): () => void {
+      missedListeners.add(listener);
+      return () => missedListeners.delete(listener);
+    },
+
+    /**
+     * Answer a missed run with "Run now": it runs as a manual run, so its card says "Run now".
+     * `"not_missed"` when it was answered already.
+     */
+    async runMissed(
+      trigger: StoredTrigger,
+      runId: string,
+    ): Promise<TriggerRun | "not_missed" | undefined> {
+      const missed = store.run(runId);
+      if (missed?.triggerId !== trigger.id || missed.status !== "missed") return "not_missed";
+      const run = await begin(trigger, "manual", undefined, undefined, runId);
+      return run ?? (store.run(runId)?.status === "missed" ? undefined : "not_missed");
+    },
+
+    /** Answer a missed run with "Skip"; `false` when it was answered already. */
+    skipMissed(trigger: StoredTrigger, runId: string): boolean {
+      const missed = store.run(runId);
+      if (missed?.triggerId !== trigger.id) return false;
+      return store.skipMissed(runId, clock.now());
     },
 
     /** Start running Triggers, admitting their runs through `workAdmission` when given. */

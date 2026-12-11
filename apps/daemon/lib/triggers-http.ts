@@ -42,7 +42,8 @@ function publicRun(run: StoredTriggerRun): TriggerRun {
  * - `PATCH /auth/triggers/:id` changes any of its fields, and pauses or resumes it with `paused`;
  * - `DELETE /auth/triggers/:id` stops one for good, keeping its Thread;
  * - `POST /auth/triggers/:id/run` starts a run now;
- * - `GET /auth/triggers/:id/runs` lists its runs, newest first.
+ * - `GET /auth/triggers/:id/runs` lists its runs, newest first;
+ * - `POST /auth/triggers/:id/runs/:runId/run` and `.../skip` answer a missed run's card.
  */
 export function triggersHttp(
   profiles: Pick<
@@ -137,7 +138,9 @@ export function triggersHttp(
       return;
     }
 
-    const match = /^\/auth\/triggers\/([^/]+)(\/run|\/runs)?$/.exec(path);
+    const match = /^\/auth\/triggers\/([^/]+)(\/run|\/runs|\/runs\/[^/]+\/(?:run|skip))?$/.exec(
+      path,
+    );
     const trigger = match?.[1] === undefined ? undefined : store.triggers.get(profileId, match[1]);
     if (match === null || trigger === undefined || trigger.deleted) {
       reply(404, { error: "not_found" });
@@ -180,6 +183,39 @@ export function triggersHttp(
         return;
       }
       reply(202, publicRun(store.triggers.run(run.id) as StoredTriggerRun));
+      return;
+    }
+    // The missed card's answers: "Run now" runs the missed due time, "Skip" records it as skipped.
+    const answer = /^\/runs\/([^/]+)\/(run|skip)$/.exec(action ?? "");
+    if (answer?.[1] !== undefined && method === "POST") {
+      const runId = decodeURIComponent(answer[1]);
+      const missed = store.triggers.run(runId);
+      if (missed?.triggerId !== trigger.id) {
+        reply(404, { error: "not_found" });
+        return;
+      }
+      if (answer[2] === "skip") {
+        if (!profiles.triggers?.skipMissed(trigger, runId)) {
+          reply(409, { error: "not_missed" });
+          return;
+        }
+        reply(200, publicRun(store.triggers.run(runId) as StoredTriggerRun));
+        return;
+      }
+      if (trigger.paused) {
+        reply(409, { error: "paused" });
+        return;
+      }
+      const started = await profiles.triggers?.runMissed(trigger, runId);
+      if (started === "not_missed") {
+        reply(409, { error: "not_missed" });
+        return;
+      }
+      if (started === undefined) {
+        reply(409, { error: "preparing_update" });
+        return;
+      }
+      reply(202, publicRun(store.triggers.run(runId) as StoredTriggerRun));
       return;
     }
     if (action === "/runs" && method === "GET") {

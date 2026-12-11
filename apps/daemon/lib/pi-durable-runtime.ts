@@ -38,6 +38,7 @@ import {
   type ThreadSnapshot,
   type ThreadStatus,
   type TriggerResultCard,
+  type TriggerNoteCard,
   type TriggerRunCard,
 } from "@alfred/protocol";
 import {
@@ -68,6 +69,7 @@ import {
   ALFRED_INTERRUPTION_ENTRY_KIND,
   ALFRED_OWNER_ENTRY_KIND,
   ALFRED_TRIGGER_CARD_ENTRY_KIND,
+  ALFRED_TRIGGER_NOTE_ENTRY_KIND,
   ALFRED_TRIGGER_RUN_ENTRY_KIND,
   interruptionNote,
   interruptionOf,
@@ -318,6 +320,15 @@ function mapEntriesToMessages(
         text: "",
         status: "complete",
         handoff: projected.handoff,
+        createdAt: projected.createdAt,
+      });
+    } else if (projected.kind === "trigger_note") {
+      messages.push({
+        id: projected.messageId,
+        role: "agent",
+        text: projected.triggerNote.text,
+        status: "complete",
+        triggerNote: projected.triggerNote,
         createdAt: projected.createdAt,
       });
     } else if (projected.kind === "trigger_card") {
@@ -874,6 +885,16 @@ export async function createPiDurableAgentRuntime(
             kind: "handoff",
             messageId: projected.messageId,
             handoff: projected.handoff,
+            createdAt: projected.createdAt,
+          });
+          continue;
+        }
+
+        if (projected.kind === "trigger_note") {
+          emitDelta({
+            kind: "trigger_note",
+            messageId: projected.messageId,
+            triggerNote: projected.triggerNote,
             createdAt: projected.createdAt,
           });
           continue;
@@ -1588,6 +1609,28 @@ export async function createPiDurableAgentRuntime(
           entry: {
             kind: ALFRED_TRIGGER_CARD_ENTRY_KIND,
             data: { requestId: input.requestId, triggerCard: input.card },
+          },
+        });
+      }, BACKGROUND_CONTEXT);
+    },
+
+    async postTriggerNote(input: {
+      threadId: string;
+      requestId: string;
+      card: TriggerNoteCard;
+    }): Promise<void> {
+      if (!isTriggerThread(input.threadId)) return;
+      const thread = (await delegatedView(input.threadId)).conversation;
+      const requestId = `trigger-note:${input.requestId}`;
+      await thread.commit(async (tx) => {
+        const existing = await tx.submissionByRequest(thread.id, requestId);
+        if (existing !== undefined) return;
+        await thread.admit(tx, {
+          type: "write",
+          requestId,
+          entry: {
+            kind: ALFRED_TRIGGER_NOTE_ENTRY_KIND,
+            data: { requestId: input.requestId, triggerNote: input.card },
           },
         });
       }, BACKGROUND_CONTEXT);
