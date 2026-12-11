@@ -76,6 +76,15 @@ class _FakeDaemon {
   String? configError;
   final List<String> connectorRequests = <String>[];
 
+  /// Every add, edit, remove and test the app sent.
+  final List<Map<String, Object?>> changes = <Map<String, Object?>>[];
+
+  /// How the next test connection ends.
+  String testResult = 'ok';
+
+  /// The `{error}` code the next save answers with, if any.
+  String? saveError;
+
   List<Map<String, Object?>> connectors = <Map<String, Object?>>[
     <String, Object?>{
       'id': 'searxng',
@@ -112,7 +121,7 @@ class _FakeDaemon {
         200,
       );
     }
-    if (path == '/auth/connectors') {
+    if (path == '/auth/connectors' && request.method == 'GET') {
       connectorRequests.add(path);
       return http.Response(
         jsonEncode(<String, Object?>{
@@ -131,7 +140,89 @@ class _FakeDaemon {
         200,
       );
     }
-    if (path == '/auth/profiles') return http.Response('[]', 200);
+    if (path == '/auth/profiles') {
+      return http.Response(
+        jsonEncode(<Object?>[
+          <String, Object?>{
+            'username': 'fixture-owner',
+            'owner': true,
+            'passwordChangeRequired': false,
+          },
+          <String, Object?>{
+            'username': 'example-member',
+            'owner': false,
+            'passwordChangeRequired': false,
+          },
+        ]),
+        200,
+      );
+    }
+    if (path == '/auth/connectors/test') {
+      changes.add(<String, Object?>{
+        'method': request.method,
+        'path': path,
+        'body': jsonDecode(request.body),
+      });
+      return http.Response(
+        jsonEncode(<String, Object?>{
+          'result': testResult,
+          'tools': testResult == 'ok'
+              ? <String>['search_documents', 'delete_document']
+              : <String>[],
+          'toolCount': testResult == 'ok' ? 2 : 0,
+        }),
+        200,
+      );
+    }
+    if (path.startsWith('/auth/connectors/') ||
+        (path == '/auth/connectors' && request.method == 'POST')) {
+      final Object? body = request.body.isEmpty
+          ? null
+          : jsonDecode(request.body);
+      changes.add(<String, Object?>{
+        'method': request.method,
+        'path': path,
+        'body': body,
+      });
+      if (saveError != null) {
+        return http.Response(
+          jsonEncode(<String, Object?>{'error': saveError}),
+          409,
+        );
+      }
+      final Map<String, Object?> fields =
+          (body as Map<String, Object?>?) ?? <String, Object?>{};
+      if (request.method == 'DELETE') {
+        final String id = path.split('/').last;
+        connectors.removeWhere((Map<String, Object?> c) => c['id'] == id);
+        return http.Response(jsonEncode(<String, Object?>{'id': id}), 200);
+      }
+      final Map<String, Object?> entry;
+      if (request.method == 'PUT') {
+        final String id = path.split('/').last;
+        entry = connectors.firstWhere((Map<String, Object?> c) => c['id'] == id)
+          ..addAll(<String, Object?>{
+            'name': fields['name'],
+            'url': fields['url'],
+            'profiles': fields['profiles'],
+            if (fields.containsKey('token')) 'hasSecret': true,
+          });
+      } else {
+        entry = <String, Object?>{
+          'id': 'new-connector',
+          'name': fields['name'],
+          'url': fields['url'],
+          'status': 'connected',
+          'builtIn': false,
+          'toolCount': 2,
+          'unclassifiedCount': 2,
+          'hasSecret': fields.containsKey('token'),
+          'profiles': fields['profiles'],
+        };
+        connectors.add(entry);
+      }
+      return http.Response(jsonEncode(entry), 200);
+    }
     return http.Response('{}', 404);
   }
 }
@@ -244,6 +335,210 @@ void main() {
       expect(
         find.byKey(const ValueKey<String>('permissions-session-token')),
         findsOneWidget,
+      );
+    });
+
+    testWidgets('adds a Connector with a token and a Profile on $layout', (
+      WidgetTester tester,
+    ) async {
+      final _FakeDaemon daemon = _FakeDaemon();
+      await _openConnectors(tester, daemon, layout);
+
+      await tester.tap(find.byKey(const ValueKey<String>('connector-add')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('connector-name')),
+        'Example docs',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('connector-url')),
+        'http://docs.example.invalid/mcp',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('connector-token')),
+        'example-token-value',
+      );
+      // The token is a password field.
+      final TextField token = tester.widget<TextField>(
+        find.byKey(const ValueKey<String>('connector-token')),
+      );
+      expect(token.obscureText, isTrue);
+      // Only the Owner uses a new Connector until a Profile is chosen.
+      expect(find.text('fixture-owner'), findsNothing);
+      await tester.tap(
+        find.byKey(const ValueKey<String>('connector-profile-example-member')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('connector-save')));
+      await tester.pumpAndSettle();
+
+      expect(daemon.changes, hasLength(1));
+      expect(daemon.changes.single['method'], 'POST');
+      expect(daemon.changes.single['body'], <String, Object?>{
+        'name': 'Example docs',
+        'url': 'http://docs.example.invalid/mcp',
+        'token': 'example-token-value',
+        'profiles': <String>['example-member'],
+      });
+      expect(find.text('Example docs'), findsOneWidget);
+      expect(find.text('example-token-value'), findsNothing);
+    });
+
+    for (final (String result, String message) in <(String, String)>[
+      ('ok', 'Connected. 2 Tools: search_documents, delete_document.'),
+      ('unreachable', "Can't reach the server. Check the URL."),
+      ('token_rejected', 'The server rejected the token.'),
+      ('not_mcp', 'The URL answered, but it is not an MCP server.'),
+    ]) {
+      testWidgets('Test connection says "$result" plainly on $layout', (
+        WidgetTester tester,
+      ) async {
+        final _FakeDaemon daemon = _FakeDaemon()..testResult = result;
+        await _openConnectors(tester, daemon, layout);
+
+        await tester.tap(find.byKey(const ValueKey<String>('connector-add')));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('connector-url')),
+          'http://docs.example.invalid/mcp',
+        );
+        await tester.tap(find.byKey(const ValueKey<String>('connector-test')));
+        await tester.pumpAndSettle();
+
+        expect(
+          tester
+              .widget<Text>(
+                find.byKey(const ValueKey<String>('connector-test-result')),
+              )
+              .data,
+          message,
+        );
+        expect(daemon.changes.single['path'], '/auth/connectors/test');
+        // Testing saves nothing.
+        expect(daemon.connectors, hasLength(2));
+      });
+    }
+
+    testWidgets('edits a Connector and keeps its token unless replaced on '
+        '$layout', (WidgetTester tester) async {
+      final _FakeDaemon daemon = _FakeDaemon();
+      await _openConnectors(tester, daemon, layout);
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('connector-edit-archive')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Example archive'), findsWidgets);
+      final TextField token = tester.widget<TextField>(
+        find.byKey(const ValueKey<String>('connector-token')),
+      );
+      expect(token.controller?.text ?? '', isEmpty);
+      expect(
+        find.text('Leave empty to keep the current token'),
+        findsOneWidget,
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('connector-name')),
+        'Renamed archive',
+      );
+      await tester.tap(find.byKey(const ValueKey<String>('connector-save')));
+      await tester.pumpAndSettle();
+
+      expect(daemon.changes.single['method'], 'PUT');
+      expect(daemon.changes.single['path'], '/auth/connectors/archive');
+      final Map<String, Object?> body =
+          daemon.changes.single['body']! as Map<String, Object?>;
+      expect(body['name'], 'Renamed archive');
+      expect(body.containsKey('token'), isFalse);
+      expect(find.text('Renamed archive'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('connector-edit-archive')),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('connector-token')),
+        'a-replacement-token',
+      );
+      await tester.tap(find.byKey(const ValueKey<String>('connector-save')));
+      await tester.pumpAndSettle();
+      expect(
+        (daemon.changes.last['body']! as Map<String, Object?>)['token'],
+        'a-replacement-token',
+      );
+    });
+
+    testWidgets('a refused save is explained and keeps the form on $layout', (
+      WidgetTester tester,
+    ) async {
+      final _FakeDaemon daemon = _FakeDaemon()..saveError = 'config_invalid';
+      await _openConnectors(tester, daemon, layout);
+
+      await tester.tap(find.byKey(const ValueKey<String>('connector-add')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('connector-name')),
+        'Example docs',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('connector-url')),
+        'http://docs.example.invalid/mcp',
+      );
+      await tester.tap(find.byKey(const ValueKey<String>('connector-save')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('connectors.yaml is not valid. Fix the file first.'),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('connector-save')),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('removes a Connector only after confirmation on $layout', (
+      WidgetTester tester,
+    ) async {
+      final _FakeDaemon daemon = _FakeDaemon();
+      await _openConnectors(tester, daemon, layout);
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('connector-remove-archive')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Remove Example archive?'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(daemon.changes, isEmpty);
+      expect(find.text('Example archive'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('connector-remove-archive')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('connector-remove-confirm')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(daemon.changes.single['method'], 'DELETE');
+      expect(daemon.changes.single['path'], '/auth/connectors/archive');
+      expect(find.text('Example archive'), findsNothing);
+    });
+
+    testWidgets('the built-in row has no Edit or Remove on $layout', (
+      WidgetTester tester,
+    ) async {
+      await _openConnectors(tester, _FakeDaemon(), layout);
+
+      expect(
+        find.byKey(const ValueKey<String>('connector-edit-searxng')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('connector-remove-searxng')),
+        findsNothing,
       );
     });
 

@@ -7,6 +7,7 @@ import {
   agentSqlitePath,
   createPiDurableAgentRuntime,
   createPodmanEnvironmentHost,
+  createConnectorAdmin,
   createRemoteConnectors,
   createToolCatalog,
   openFileSecretStore,
@@ -144,9 +145,10 @@ async function serve() {
   // Reads every Profile's Subagent files now: an invalid one stops the daemon, naming the file.
   const enabledConnectors = searxngEnabled ? [SEARXNG_SEARCH_TOOL.source.name] : [];
   const toolCatalog = createToolCatalog(enabledConnectors);
+  const secrets = openFileSecretStore(secretsDir);
   const remoteConnectors = createRemoteConnectors({
     configPath: connectorsPath,
-    secrets: openFileSecretStore(secretsDir),
+    secrets,
     catalog: toolCatalog,
     // A valid edit of connectors.yaml applies without a restart.
     watch: {},
@@ -156,6 +158,11 @@ async function serve() {
   const profiles = openProfileRuntimes(dataDir, createAgentRuntime, {
     toolCatalog,
     remoteConnectors,
+    connectorAdmin: createConnectorAdmin({
+      configPath: connectorsPath,
+      secrets,
+      connectors: remoteConnectors,
+    }),
     // The Permissions page shows a Connector's Tools as available only while it is installed.
     enabledConnectors,
     ...(searxngEnabled ? { environments: environmentHost() } : {}),

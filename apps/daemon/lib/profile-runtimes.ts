@@ -26,6 +26,7 @@ import {
   type ProfileAccess,
   type ProfileStoreOptions,
 } from "./profiles.ts";
+import type { ConnectorAdmin } from "./connectors-config.ts";
 import type { ConnectorAccess, ConnectorExtension, RemoteConnectors } from "./remote-connectors.ts";
 import { SEARXNG_SEARCH_TOOL, agentHasTool, type ToolCatalog } from "./tool-catalog.ts";
 
@@ -37,6 +38,8 @@ export interface ProfileRuntimesOptions extends ProfileStoreOptions, AgentDefini
   environments?: EnvironmentHost;
   /** The remote Connectors the Owner configured; each Agent gets the ones it may use. */
   remoteConnectors?: RemoteConnectors;
+  /** Writes the Owner's Connector changes (Settings → Connectors); without it they are refused. */
+  connectorAdmin?: ConnectorAdmin;
 }
 
 /**
@@ -321,6 +324,7 @@ export function openProfileRuntimes(
     store,
     attachments,
     connectors: connectorsView,
+    ...(options.connectorAdmin === undefined ? {} : { connectorAdmin: options.connectorAdmin }),
     runtimeFor,
     agentsOf,
     agentOfThread: (profileId, threadId) => {
