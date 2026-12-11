@@ -1,13 +1,8 @@
 import type { IncomingMessage } from "node:http";
-import {
-  TriggerCreateRequestSchema,
-  TriggerUpdateRequestSchema,
-  type Trigger,
-  type TriggerRun,
-} from "@alfred/protocol";
 import { bearerToken, readJson } from "./profile-http.ts";
 import type { ProfileAccess } from "./profiles.ts";
-import { TriggerLimitError, type StoredTrigger, type StoredTriggerRun } from "./triggers.ts";
+import { createTriggerManager, publicRun } from "./trigger-manage.ts";
+import type { StoredTriggerRun } from "./triggers.ts";
 
 type Reply = (status: number, payload: unknown) => void;
 
@@ -18,21 +13,6 @@ export function isTriggersPath(path: string): boolean {
     path.startsWith("/auth/triggers/") ||
     path === "/auth/trigger-events"
   );
-}
-
-/** A run as its Profile sees it, without the daemon's own bookkeeping. */
-function publicRun(run: StoredTriggerRun): TriggerRun {
-  return {
-    id: run.id,
-    triggerId: run.triggerId,
-    reason: run.reason,
-    ...(run.scheduledFor === undefined ? {} : { scheduledFor: run.scheduledFor }),
-    startedAt: run.startedAt,
-    ...(run.finishedAt === undefined ? {} : { finishedAt: run.finishedAt }),
-    status: run.status,
-    ...(run.error === undefined ? {} : { error: run.error }),
-    ...(run.event === undefined ? {} : { event: run.event }),
-  };
 }
 
 /**
@@ -51,35 +31,7 @@ export function triggersHttp(
   >,
 ) {
   const { store } = profiles;
-  const now = () => profiles.triggerClock?.now() ?? Date.now();
-
-  function shown(trigger: StoredTrigger): Trigger {
-    const agent = profiles.agentsOf(trigger.profileId).find((a) => a.id === trigger.agentId);
-    const appearance = store.agentAppearance(trigger.profileId, trigger.agentId);
-    const next = profiles.triggers?.nextRunAt(trigger);
-    const lastRun = store.triggers.runs(trigger.id)[0];
-    return {
-      id: trigger.id,
-      name: trigger.name,
-      agentId: trigger.agentId,
-      agentName: appearance?.name ?? agent?.name ?? trigger.agentId,
-      instructions: trigger.instructions,
-      ...(trigger.schedule === undefined ? {} : { schedule: trigger.schedule }),
-      ...(trigger.event === undefined ? {} : { event: trigger.event }),
-      ...(trigger.alfredEvent === undefined ? {} : { alfredEvent: trigger.alfredEvent }),
-      paused: trigger.paused,
-      ...(trigger.pausedReason === undefined ? {} : { pausedReason: trigger.pausedReason }),
-      finished: profiles.triggers?.finished(trigger) ?? false,
-      notify: trigger.notify,
-      showContent: trigger.showContent,
-      postInMainChat: trigger.postInMainChat,
-      threadId: trigger.threadId,
-      nextRunAt: next === undefined ? null : new Date(next).toISOString(),
-      lastRun: lastRun === undefined ? null : publicRun(lastRun),
-      createdAt: new Date(trigger.createdAt).toISOString(),
-      updatedAt: new Date(trigger.updatedAt).toISOString(),
-    };
-  }
+  const manager = createTriggerManager(profiles);
 
   return async (req: IncomingMessage, path: string, reply: Reply): Promise<void> => {
     const identity = store.identity(bearerToken(req));
@@ -101,50 +53,25 @@ export function triggersHttp(
 
     if (path === "/auth/triggers") {
       if (method === "GET") {
-        reply(200, { triggers: store.triggers.list(profileId).map(shown) });
+        reply(200, { triggers: manager.list(profileId) });
         return;
       }
       if (method === "POST") {
-        const parsed = TriggerCreateRequestSchema.safeParse(await readJson(req));
-        if (!parsed.success) {
-          reply(400, { error: "invalid_request" });
+        const parsed = manager.parseCreate(profileId, await readJson(req));
+        if (!parsed.ok) {
+          reply(parsed.status, { error: parsed.error });
           return;
         }
-        if (!profiles.agentsOf(profileId).some((agent) => agent.id === parsed.data.agentId)) {
-          reply(400, { error: "unknown_agent" });
-          return;
-        }
-        if (parsed.data.event === undefined) {
-          try {
-            reply(201, shown(store.triggers.create(profileId, parsed.data, now())));
-          } catch (error) {
-            if (!(error instanceof TriggerLimitError)) throw error;
-            reply(409, { error: error.code, message: error.message });
-          }
-          return;
-        }
-        // A Connector event Trigger reaches only Connectors its Agent may use, and only named events.
-        const chosen = profiles.triggerEvents?.directory.resolve(
-          profileId,
-          parsed.data.agentId,
-          parsed.data.event,
-        );
-        if (chosen === undefined || !chosen.ok) {
-          const error = chosen?.error ?? "connector_not_available";
-          reply(error === "connector_not_available" ? 403 : 400, { error });
-          return;
-        }
-        let created: StoredTrigger;
-        try {
-          created = store.triggers.create(profileId, parsed.data, now(), chosen.view);
-        } catch (error) {
-          if (!(error instanceof TriggerLimitError)) throw error;
-          reply(409, { error: error.code, message: error.message });
-          return;
-        }
-        // What exists now is recorded as seen, so the Trigger only runs for what comes later.
-        await profiles.triggerEvents?.baseline(created);
-        reply(201, shown(created));
+        const created = await manager.create(profileId, parsed.value);
+        if (created.ok) reply(201, created.value);
+        else
+          reply(created.status, {
+            error: created.error,
+            // The limit says in plain words what to do.
+            ...(created.status === 409 && created.detail !== undefined
+              ? { message: created.detail }
+              : {}),
+          });
         return;
       }
       reply(405, { error: "method_not_allowed" });
@@ -159,29 +86,19 @@ export function triggersHttp(
     }
     const action = match[2];
     if (action === undefined && method === "DELETE") {
-      store.triggers.remove(profileId, trigger.id, now());
+      manager.remove(profileId, trigger);
       reply(200, { id: trigger.id });
       return;
     }
     if (action === undefined && method === "PATCH") {
-      const parsed = TriggerUpdateRequestSchema.safeParse(await readJson(req));
-      // A Connector event Trigger keeps its event: it never gains a schedule.
-      const hasEvent = trigger.event !== undefined || trigger.alfredEvent !== undefined;
-      if (!parsed.success || (hasEvent && parsed.data.schedule !== undefined)) {
-        reply(400, { error: "invalid_request" });
+      const parsed = manager.parseUpdate(profileId, trigger, await readJson(req));
+      if (!parsed.ok) {
+        reply(parsed.status, { error: parsed.error });
         return;
       }
-      const { agentId } = parsed.data;
-      if (agentId !== undefined && !profiles.agentsOf(profileId).some((a) => a.id === agentId)) {
-        reply(400, { error: "unknown_agent" });
-        return;
-      }
-      const updated = store.triggers.update(profileId, trigger.id, parsed.data, now());
-      if (updated === undefined) {
-        reply(404, { error: "not_found" });
-        return;
-      }
-      reply(200, shown(updated));
+      const updated = manager.update(profileId, trigger, parsed.value);
+      if (updated.ok) reply(200, updated.value);
+      else reply(updated.status, { error: updated.error });
       return;
     }
     if (action === "/run" && method === "POST") {
