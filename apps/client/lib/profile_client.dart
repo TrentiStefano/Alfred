@@ -722,6 +722,7 @@ class ProfileClient {
     required String agentId,
     required String instructions,
     required String time,
+    bool postInMainChat = false,
   }) async => Trigger.fromJson(
     await _request(
       '/auth/triggers',
@@ -732,6 +733,7 @@ class ProfileClient {
         'agentId': agentId,
         'instructions': instructions,
         'schedule': <String, Object?>{'kind': 'daily', 'time': time},
+        if (postInMainChat) 'postInMainChat': true,
       },
     ),
   );

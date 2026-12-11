@@ -50,6 +50,7 @@ export function triggersHttp(
       agentName: appearance?.name ?? agent?.name ?? trigger.agentId,
       instructions: trigger.instructions,
       schedule: trigger.schedule,
+      postInMainChat: trigger.postInMainChat,
       threadId: trigger.threadId,
       nextRunAt: next === undefined ? null : new Date(next).toISOString(),
       lastRun: lastRun === undefined ? null : publicRun(lastRun),

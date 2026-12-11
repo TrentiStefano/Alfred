@@ -27,6 +27,7 @@ export interface StoredTrigger {
   agentId: string;
   instructions: string;
   schedule: TriggerSchedule;
+  postInMainChat: boolean;
   threadId: string;
   createdAt: number;
   updatedAt: number;
@@ -43,6 +44,7 @@ interface TriggerRow {
   agent_id: string;
   instructions: string;
   schedule: string;
+  post_in_main_chat: number;
   created_at: number;
   updated_at: number;
   last_due_at: number | null;
@@ -74,6 +76,7 @@ function toTrigger(row: TriggerRow): StoredTrigger {
     agentId: row.agent_id,
     instructions: row.instructions,
     schedule: TriggerScheduleSchema.parse(JSON.parse(row.schedule)),
+    postInMainChat: row.post_in_main_chat === 1,
     threadId: triggerThreadId(row.id),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -107,7 +110,8 @@ export function createTriggerStore(db: DatabaseSync) {
     CREATE TABLE IF NOT EXISTS triggers (
       id TEXT PRIMARY KEY, profile_id TEXT NOT NULL REFERENCES profiles(id),
       name TEXT NOT NULL, agent_id TEXT NOT NULL, instructions TEXT NOT NULL,
-      schedule TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+      schedule TEXT NOT NULL, post_in_main_chat INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
       last_due_at INTEGER, deleted INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS triggers_by_profile ON triggers(profile_id);
@@ -119,6 +123,14 @@ export function createTriggerStore(db: DatabaseSync) {
     );
     CREATE INDEX IF NOT EXISTS trigger_runs_by_trigger ON trigger_runs(trigger_id, started_at);
   `);
+  const triggerColumns = new Set(
+    (db.prepare("PRAGMA table_info(triggers)").all() as unknown as { name: string }[]).map(
+      (column) => column.name,
+    ),
+  );
+  if (!triggerColumns.has("post_in_main_chat")) {
+    db.exec("ALTER TABLE triggers ADD COLUMN post_in_main_chat INTEGER NOT NULL DEFAULT 0");
+  }
   const listeners = new Set<() => void>();
   const changed = () => {
     for (const listener of [...listeners]) listener();
@@ -135,8 +147,8 @@ export function createTriggerStore(db: DatabaseSync) {
     create(profileId: string, request: TriggerCreateRequest, at: number): StoredTrigger {
       const id = randomUUID();
       db.prepare(
-        `INSERT INTO triggers (id, profile_id, name, agent_id, instructions, schedule, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO triggers (id, profile_id, name, agent_id, instructions, schedule, post_in_main_chat, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         id,
         profileId,
@@ -144,6 +156,7 @@ export function createTriggerStore(db: DatabaseSync) {
         request.agentId,
         request.instructions,
         JSON.stringify(request.schedule),
+        request.postInMainChat ? 1 : 0,
         at,
         at,
       );

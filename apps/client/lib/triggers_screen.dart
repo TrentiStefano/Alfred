@@ -194,6 +194,7 @@ class _TriggerFormState extends State<TriggerForm> {
   List<AgentSummary> _agents = const <AgentSummary>[];
   String? _agentId;
   TimeOfDay _time = const TimeOfDay(hour: 8, minute: 0);
+  bool _postInMainChat = false;
   bool _submitted = false;
   bool _busy = false;
   String? _error;
@@ -249,6 +250,7 @@ class _TriggerFormState extends State<TriggerForm> {
         agentId: _agentId!,
         instructions: _instructions.text.trim(),
         time: formatClock(_time.hour, _time.minute),
+        postInMainChat: _postInMainChat,
       );
       if (mounted) Navigator.of(context).pop(created);
     } on ProfileRequestFailure catch (failure) {
@@ -338,6 +340,15 @@ class _TriggerFormState extends State<TriggerForm> {
                   'Every day at ${formatClock(_time.hour, _time.minute)}',
                 ),
                 onPressed: () => unawaited(_pickTime()),
+              ),
+              const SizedBox(height: 8),
+              SwitchListTile(
+                key: const ValueKey<String>('trigger-post-main-chat'),
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Also post in the main chat'),
+                value: _postInMainChat,
+                onChanged: (bool value) =>
+                    setState(() => _postInMainChat = value),
               ),
               if (_error case final String error) ...<Widget>[
                 const SizedBox(height: 12),

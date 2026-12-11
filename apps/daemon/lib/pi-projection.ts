@@ -14,7 +14,9 @@ import {
 import {
   AttachmentRefSchema,
   InterruptionSchema,
+  TriggerResultCardSchema,
   TriggerRunCardSchema,
+  type TriggerResultCard,
   type TriggerRunCard,
   type AttachmentRef,
   type HandoffSuggestion,
@@ -33,6 +35,9 @@ export const ALFRED_OWNER_ENTRY_KIND = "alfred.owner";
 export const ALFRED_DELEGATION_ENTRY_KIND = "alfred.delegation";
 /** The input that starts a Trigger run: its data carries the run card and the instructions shown. */
 export const ALFRED_TRIGGER_RUN_ENTRY_KIND = "alfred.trigger-run";
+
+/** A finished Trigger run's card posted in the Main Agent's Thread. */
+export const ALFRED_TRIGGER_CARD_ENTRY_KIND = "alfred.trigger-card";
 
 /**
  * Entry kind of where the Profile stopped listening to a spoken reply. It carries data only, so it
@@ -98,6 +103,14 @@ export type ProjectedEntry =
       entryId: number;
       messageId: string;
       handoff: HandoffSuggestion;
+      createdAt: string;
+    }
+  | {
+      /** A finished Trigger run's card posted in the Main Agent's Thread. */
+      kind: "trigger_card";
+      entryId: number;
+      messageId: string;
+      triggerCard: TriggerResultCard;
       createdAt: string;
     }
   | {
@@ -176,6 +189,24 @@ function triggerRunOf(data: EntryRecord["data"]): TriggerRunCard | undefined {
   return parsed.success ? parsed.data : undefined;
 }
 
+/** The Trigger result card an `alfred.trigger-card` entry carries. */
+export function triggerCardOf(data: EntryRecord["data"]): TriggerResultCard | undefined {
+  if (typeof data !== "object" || data === null || Array.isArray(data)) return undefined;
+  const parsed = TriggerResultCardSchema.safeParse(data.triggerCard);
+  return parsed.success ? parsed.data : undefined;
+}
+
+/** What the Main Agent is told with the Profile's next turn for new Trigger cards. */
+export function triggerCardsNote(cards: readonly TriggerResultCard[]): string {
+  return cards
+    .map((card) => {
+      const time = new Date(card.finishedAt).toISOString().slice(11, 16);
+      const status = card.status === "failed" ? "failed" : "finished";
+      return `[Trigger "${card.triggerName}" (${time} UTC) ${status}:\n${card.text}]`;
+    })
+    .join("\n\n");
+}
+
 /** The Attachments an Owner entry's data says were sent with it. */
 export function attachmentsOf(data: EntryRecord["data"]): AttachmentRef[] | undefined {
   if (typeof data !== "object" || data === null || Array.isArray(data)) return undefined;
@@ -204,6 +235,18 @@ export function projectEntry(entry: EntryRecord): ProjectedEntry | undefined {
     return interruption === undefined
       ? undefined
       : { kind: "interruption", entryId: entry.id, interruption };
+  }
+  if (entry.kind === ALFRED_TRIGGER_CARD_ENTRY_KIND) {
+    const triggerCard = triggerCardOf(entry.data);
+    return triggerCard === undefined
+      ? undefined
+      : {
+          kind: "trigger_card",
+          entryId: entry.id,
+          messageId: entryMessageId(entry),
+          triggerCard,
+          createdAt: triggerCard.finishedAt,
+        };
   }
   if (
     entry.kind === ALFRED_OWNER_ENTRY_KIND ||

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { PROTOCOL_VERSION } from "./version.ts";
 import { AgentIdSchema, ProfileSessionTokenSchema } from "./profile.ts";
-import { TriggerRunCardSchema } from "./trigger.ts";
+import { TriggerRunCardSchema, TriggerResultCardSchema } from "./trigger.ts";
 import {
   ApprovalDecisionMessageSchema,
   ApprovalSchema,
@@ -125,6 +125,8 @@ export const ThreadMessageSchema = z.strictObject({
   attachments: z.array(AttachmentRefSchema).exactOptional(),
   /** Set on the item that starts a Trigger run: the run card in the Trigger's Thread. */
   triggerRun: TriggerRunCardSchema.exactOptional(),
+  /** Set on a finished Trigger run's card posted in the Profile's Main Agent Thread. */
+  triggerCard: TriggerResultCardSchema.exactOptional(),
   createdAt: z.iso.datetime(),
 });
 export type ThreadMessage = z.infer<typeof ThreadMessageSchema>;
@@ -258,6 +260,15 @@ export const DeltaHandoffEventSchema = z.strictObject({
 });
 export type DeltaHandoffEvent = z.infer<typeof DeltaHandoffEventSchema>;
 
+/** A finished Trigger run's card posted in the Profile's Main Agent Thread. */
+export const DeltaTriggerCardEventSchema = z.strictObject({
+  kind: z.literal("trigger_card"),
+  messageId: z.string().min(1),
+  triggerCard: TriggerResultCardSchema,
+  createdAt: z.iso.datetime(),
+});
+export type DeltaTriggerCardEvent = z.infer<typeof DeltaTriggerCardEventSchema>;
+
 /** The Agent's activity changed; without `activity` the Agent stopped working. */
 export const DeltaActivityEventSchema = z.strictObject({
   kind: z.literal("activity"),
@@ -280,6 +291,7 @@ export const DeltaEventSchema = z.discriminatedUnion("kind", [
   DeltaApprovalEventSchema,
   DeltaQueuedEventSchema,
   DeltaHandoffEventSchema,
+  DeltaTriggerCardEventSchema,
   DeltaActivityEventSchema,
   DeltaInterruptedEventSchema,
 ]);

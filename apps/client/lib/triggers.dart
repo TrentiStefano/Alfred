@@ -63,6 +63,7 @@ class Trigger {
     required this.agentName,
     required this.instructions,
     required this.time,
+    this.postInMainChat = false,
     required this.threadId,
     required this.createdAt,
     required this.updatedAt,
@@ -84,6 +85,7 @@ class Trigger {
       agentName: data['agentName']! as String,
       instructions: data['instructions']! as String,
       time: schedule['time']! as String,
+      postInMainChat: data['postInMainChat'] as bool? ?? false,
       threadId: data['threadId']! as String,
       nextRunAt: data['nextRunAt'] == null
           ? null
@@ -104,6 +106,9 @@ class Trigger {
 
   /// The daily time, `HH:MM`, in the host's time zone.
   final String time;
+
+  /// Whether finished runs also post a Trigger card in the Main Agent Thread.
+  final bool postInMainChat;
 
   /// The Trigger's own Thread, where its runs go.
   final String threadId;

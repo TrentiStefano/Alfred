@@ -19,6 +19,7 @@ export const TriggerCreateRequestSchema = z.strictObject({
   agentId: AgentIdSchema,
   instructions: TriggerInstructionsSchema,
   schedule: TriggerScheduleSchema,
+  postInMainChat: z.boolean().exactOptional(),
 });
 export type TriggerCreateRequest = z.infer<typeof TriggerCreateRequestSchema>;
 
@@ -53,6 +54,8 @@ export const TriggerSchema = z.strictObject({
   agentName: z.string().min(1),
   instructions: TriggerInstructionsSchema,
   schedule: TriggerScheduleSchema,
+  /** Whether each finished run also posts a Trigger card in the Profile's Main Agent Thread. */
+  postInMainChat: z.boolean(),
   /** The Trigger's own Thread, where its runs go. */
   threadId: z.string().min(1),
   /** When it runs next, or `null` when nothing is due. */
@@ -79,3 +82,16 @@ export const TriggerRunCardSchema = z.strictObject({
   scheduledFor: z.iso.datetime().exactOptional(),
 });
 export type TriggerRunCard = z.infer<typeof TriggerRunCardSchema>;
+
+/** A finished Trigger run's card posted in the Profile's Main Agent Thread. */
+export const TriggerResultCardSchema = z.strictObject({
+  triggerId: z.string().min(1),
+  runId: z.string().min(1),
+  triggerName: TriggerNameSchema,
+  threadId: z.string().min(1),
+  finishedAt: z.iso.datetime(),
+  status: z.enum(["done", "failed"]),
+  /** The Agent's reply (or failure reason), shown on the card and read by the Main Agent. */
+  text: z.string(),
+});
+export type TriggerResultCard = z.infer<typeof TriggerResultCardSchema>;

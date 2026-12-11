@@ -1,5 +1,6 @@
 import type { TriggerRun, TriggerRunReason } from "@alfred/protocol";
-import type { AgentRuntime } from "./agent-runtime.ts";
+import { MAIN_AGENT_ID } from "./agent-config.ts";
+import type { AgentRuntime, TriggerRunOutcome } from "./agent-runtime.ts";
 import type { ConnectorClock } from "./remote-connectors.ts";
 import { latestDue, nextDue } from "./trigger-schedule.ts";
 import type { StoredTrigger, StoredTriggerRun, TriggerStore } from "./triggers.ts";
@@ -74,7 +75,7 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
           instructions: trigger.instructions,
         },
       });
-      follow(run.id, settled);
+      follow(run.id, settled, trigger);
     } catch (error) {
       store.finishRun(run.id, "failed", clock.now(), plainReason(error));
     } finally {
@@ -83,11 +84,31 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
     return run;
   }
 
-  function follow(runId: string, settled: Promise<{ ok: true } | { ok: false; reason: string }>) {
+  function follow(runId: string, settled: Promise<TriggerRunOutcome>, trigger: StoredTrigger) {
     void settled
-      .then((outcome) => {
-        if (outcome.ok) store.finishRun(runId, "done", clock.now());
-        else store.finishRun(runId, "failed", clock.now(), outcome.reason);
+      .then(async (outcome) => {
+        const finishedAt = clock.now();
+        if (outcome.ok) store.finishRun(runId, "done", finishedAt);
+        else store.finishRun(runId, "failed", finishedAt, outcome.reason);
+        if (trigger.postInMainChat) {
+          try {
+            const mainRuntime = await options.runtimeFor(trigger.profileId, MAIN_AGENT_ID);
+            await mainRuntime.postTriggerCard?.({
+              requestId: runId,
+              card: {
+                triggerId: trigger.id,
+                runId,
+                triggerName: trigger.name,
+                threadId: trigger.threadId,
+                finishedAt: new Date(finishedAt).toISOString(),
+                status: outcome.ok ? "done" : "failed",
+                text: outcome.ok ? (outcome.reply ?? "") : outcome.reason,
+              },
+            });
+          } catch (error) {
+            options.onError(error);
+          }
+        }
       })
       .catch((error: unknown) => {
         // A wait cut short by a shutdown records nothing: the run is rejoined at the next start.
@@ -107,7 +128,7 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
           threadId: trigger.threadId,
           requestId: run.id,
         });
-        follow(run.id, settled);
+        follow(run.id, settled, trigger);
       } catch (error) {
         store.finishRun(run.id, "failed", clock.now(), plainReason(error));
       }
