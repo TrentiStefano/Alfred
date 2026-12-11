@@ -25,6 +25,7 @@ class DesktopShell extends StatefulWidget {
     this.onShoppingList,
     this.shoppingListPinned = false,
     this.onApprovals,
+    this.onTriggers,
     this.approvalsCount = 0,
     this.settingsRequest = 0,
     this.subagents = const <AgentSummary>[],
@@ -52,6 +53,9 @@ class DesktopShell extends StatefulWidget {
   /// Opens the Approvals inbox; its entry shows [approvalsCount] while any wait.
   final VoidCallback? onApprovals;
   final int approvalsCount;
+
+  /// Opens the Triggers page.
+  final VoidCallback? onTriggers;
 
   /// Shows [settings] whenever this changes, such as when a link elsewhere
   /// opens a page that lives in Settings.
@@ -283,6 +287,21 @@ class _DesktopShellState extends State<DesktopShell> {
                               onPressed: () {
                                 _selectSettings(false);
                                 onApprovals();
+                              },
+                            ),
+                          if (widget.onTriggers
+                              case final VoidCallback onTriggers)
+                            _NavigationButton(
+                              label: 'Triggers',
+                              icon: const Icon(
+                                PhosphorIconsLight.clock,
+                                size: 20,
+                              ),
+                              collapsed: _collapsed,
+                              selected: false,
+                              onPressed: () {
+                                _selectSettings(false);
+                                onTriggers();
                               },
                             ),
                           if (widget.onProfile

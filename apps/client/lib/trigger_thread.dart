@@ -1,0 +1,180 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:phosphor_icons/phosphor_icons.dart';
+
+import 'triggers.dart';
+import 'ws_protocol.dart' show TriggerRunCard;
+
+/// The card that starts a run in a Trigger's Thread: when it ran, why, and
+/// how the run is going. [run] is the run's entry in the Trigger's runs list,
+/// or null while that has not been read yet.
+class TriggerRunCardView extends StatelessWidget {
+  const TriggerRunCardView({
+    super.key,
+    required this.card,
+    required this.startedAt,
+    required this.run,
+    this.clock = DateTime.now,
+  });
+
+  final TriggerRunCard card;
+
+  /// When the card's message was created, as an ISO-8601 timestamp.
+  final String startedAt;
+  final TriggerRun? run;
+  final DateTime Function() clock;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme colors = theme.colorScheme;
+    final DateTime started = DateTime.tryParse(startedAt) ?? clock();
+    final String why = describeRunReason(
+      card.reason,
+      scheduledFor: card.scheduledFor,
+      startedAt: started,
+    );
+    final String when = describeMoment(started, now: clock());
+    final TriggerRun? known = run;
+    final (String, IconData, Color)? status = known == null
+        ? null
+        : switch (known.status) {
+            'running' => (
+              'Running',
+              PhosphorIconsLight.hourglass,
+              colors.onSurfaceVariant,
+            ),
+            'failed' => (
+              'Failed',
+              PhosphorIconsLight.warningCircle,
+              colors.error,
+            ),
+            _ => ('Done', PhosphorIconsLight.checkCircle, colors.primary),
+          };
+    return Semantics(
+      container: true,
+      label:
+          'Run of ${card.triggerName}: $why, $when'
+          '${status == null ? '' : ', ${status.$1}'}',
+      excludeSemantics: true,
+      child: Card(
+        key: ValueKey<String>('run-card-${card.runId}'),
+        margin: EdgeInsets.zero,
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(
+                card.triggerName,
+                style: theme.textTheme.titleSmall,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              const SizedBox(height: 2),
+              Text('$why, $when', style: theme.textTheme.bodySmall),
+              if (status != null) ...<Widget>[
+                const SizedBox(height: 6),
+                Row(
+                  children: <Widget>[
+                    Icon(status.$2, size: 16, color: status.$3),
+                    const SizedBox(width: 6),
+                    Text(
+                      status.$1,
+                      style: theme.textTheme.labelLarge?.copyWith(
+                        color: status.$3,
+                      ),
+                    ),
+                  ],
+                ),
+                if (known!.failed && known.error != null) ...<Widget>[
+                  const SizedBox(height: 4),
+                  Text(
+                    known.error!,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: colors.error,
+                    ),
+                  ),
+                ],
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Heads a Trigger's Thread: what it is, with Run now and Delete.
+class TriggerHeader extends StatelessWidget {
+  const TriggerHeader({
+    super.key,
+    required this.trigger,
+    required this.onRunNow,
+    required this.onDelete,
+  });
+
+  final Trigger trigger;
+  final VoidCallback onRunNow;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              const Icon(PhosphorIconsLight.clock, size: 18),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  '${trigger.name}: ${trigger.agentName}, daily ${trigger.time}',
+                  style: theme.textTheme.labelLarge,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Wrap(
+            spacing: 8,
+            children: <Widget>[
+              OutlinedButton(
+                key: const ValueKey<String>('trigger-run-now'),
+                onPressed: onRunNow,
+                child: const Text('Run now'),
+              ),
+              TextButton(
+                key: const ValueKey<String>('trigger-delete'),
+                onPressed: onDelete,
+                child: const Text('Delete'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Stands in for the composer in a Trigger's Thread.
+class TriggerThreadNote extends StatelessWidget {
+  const TriggerThreadNote({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+        child: Text(
+          'Read-only: the runs of this Trigger and the Agent\'s replies.',
+          style: Theme.of(context).textTheme.bodySmall,
+          textAlign: TextAlign.center,
+        ),
+      ),
+    );
+  }
+}
