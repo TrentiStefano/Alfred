@@ -1,4 +1,5 @@
 import type { TriggerRun, TriggerRunEvent, TriggerRunReason } from "@alfred/protocol";
+import { MAIN_AGENT_ID } from "./agent-config.ts";
 import type { AgentRuntime, TriggerRunOutcome } from "./agent-runtime.ts";
 import type { ApprovalStore } from "./approvals.ts";
 import type { ConnectorClock } from "./remote-connectors.ts";
@@ -72,6 +73,33 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
       } catch (listenerError) {
         options.onError(listenerError);
       }
+    }
+    if (trigger.postInMainChat)
+      void postInMainChat(trigger, run, status === "done" ? reply : (error ?? ""));
+  }
+
+  /** Post a finished run's Trigger card in the Profile's Main Agent Thread. */
+  async function postInMainChat(
+    trigger: StoredTrigger,
+    run: StoredTriggerRun,
+    text: string,
+  ): Promise<void> {
+    try {
+      const main = await options.runtimeFor(trigger.profileId, MAIN_AGENT_ID);
+      await main.postTriggerCard?.({
+        requestId: run.id,
+        card: {
+          triggerId: trigger.id,
+          runId: run.id,
+          triggerName: trigger.name,
+          threadId: trigger.threadId,
+          finishedAt: run.finishedAt ?? new Date(clock.now()).toISOString(),
+          status: run.status === "failed" ? "failed" : "done",
+          text,
+        },
+      });
+    } catch (postError) {
+      options.onError(postError);
     }
   }
 

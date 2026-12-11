@@ -39,6 +39,8 @@ export interface StoredTrigger {
   event: TriggerEventSourceView | undefined;
   /** Whether what the Connector already had is recorded as seen, so only newer items fire. */
   baselined: boolean;
+  /** Whether each finished run also posts a Trigger card in the Main Agent Thread. */
+  postInMainChat: boolean;
   threadId: string;
   notify: TriggerNotify;
   showContent: boolean;
@@ -59,6 +61,7 @@ interface TriggerRow {
   agent_id: string;
   instructions: string;
   schedule: string;
+  post_in_main_chat: number;
   created_at: number;
   updated_at: number;
   last_due_at: number | null;
@@ -100,6 +103,7 @@ function toTrigger(row: TriggerRow): StoredTrigger {
     event:
       row.event === null ? undefined : TriggerEventSourceViewSchema.parse(JSON.parse(row.event)),
     baselined: row.baselined === 1,
+    postInMainChat: row.post_in_main_chat === 1,
     threadId: triggerThreadId(row.id),
     notify: TriggerNotifySchema.catch("always").parse(row.notify),
     showContent: row.show_content === 1,
@@ -137,7 +141,8 @@ export function createTriggerStore(db: DatabaseSync) {
     CREATE TABLE IF NOT EXISTS triggers (
       id TEXT PRIMARY KEY, profile_id TEXT NOT NULL REFERENCES profiles(id),
       name TEXT NOT NULL, agent_id TEXT NOT NULL, instructions TEXT NOT NULL,
-      schedule TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+      schedule TEXT NOT NULL, post_in_main_chat INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
       last_due_at INTEGER, deleted INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS triggers_by_profile ON triggers(profile_id);
@@ -158,6 +163,9 @@ export function createTriggerStore(db: DatabaseSync) {
   }
   if (!columns.includes("notify")) {
     db.exec("ALTER TABLE triggers ADD COLUMN notify TEXT NOT NULL DEFAULT 'always'");
+  }
+  if (!columns.includes("post_in_main_chat")) {
+    db.exec("ALTER TABLE triggers ADD COLUMN post_in_main_chat INTEGER NOT NULL DEFAULT 0");
   }
   if (!columns.includes("show_content")) {
     db.exec("ALTER TABLE triggers ADD COLUMN show_content INTEGER NOT NULL DEFAULT 0");
@@ -208,8 +216,8 @@ export function createTriggerStore(db: DatabaseSync) {
     ): StoredTrigger {
       const id = randomUUID();
       db.prepare(
-        `INSERT INTO triggers (id, profile_id, name, agent_id, instructions, schedule, created_at, updated_at, notify, show_content, event)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO triggers (id, profile_id, name, agent_id, instructions, schedule, created_at, updated_at, notify, show_content, event, post_in_main_chat)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         id,
         profileId,
@@ -223,6 +231,7 @@ export function createTriggerStore(db: DatabaseSync) {
         request.notify ?? "always",
         request.showContent === true ? 1 : 0,
         event === undefined ? null : JSON.stringify(event),
+        request.postInMainChat === true ? 1 : 0,
       );
       changed();
       return get(profileId, id) as StoredTrigger;
@@ -271,12 +280,13 @@ export function createTriggerStore(db: DatabaseSync) {
         paused: changes.paused ?? current.paused,
         notify: changes.notify ?? current.notify,
         showContent: changes.showContent ?? current.showContent,
+        postInMainChat: changes.postInMainChat ?? current.postInMainChat,
       };
       const replanned =
         changes.schedule !== undefined || (current.paused && changes.paused === false);
       db.prepare(
         `UPDATE triggers SET name = ?, agent_id = ?, instructions = ?, schedule = ?, paused = ?,
-           notify = ?, show_content = ?, updated_at = ?, last_due_at = ? WHERE profile_id = ? AND id = ?`,
+           notify = ?, show_content = ?, post_in_main_chat = ?, updated_at = ?, last_due_at = ? WHERE profile_id = ? AND id = ?`,
       ).run(
         next.name,
         next.agentId,
@@ -285,6 +295,7 @@ export function createTriggerStore(db: DatabaseSync) {
         next.paused ? 1 : 0,
         next.notify,
         next.showContent ? 1 : 0,
+        next.postInMainChat ? 1 : 0,
         at,
         replanned ? at : (current.lastDueAt ?? null),
         profileId,

@@ -957,6 +957,37 @@ class _ThreadScreenState extends State<ThreadScreen>
     unawaited(_refreshTriggerRuns());
   }
 
+  /// Opens the Trigger's Thread from a Trigger result card in the main chat.
+  Future<void> _openTriggerResult(TriggerResultCard card) async {
+    final ProfileClient? profiles = _profiles;
+    final String? token = widget.sessionToken;
+    if (profiles != null && token != null) {
+      try {
+        final List<Trigger> triggers = await profiles.loadTriggers(token);
+        for (final Trigger trigger in triggers) {
+          if (trigger.id == card.triggerId) {
+            if (mounted) _openTrigger(trigger);
+            return;
+          }
+        }
+      } on Object {
+        // Fall through to opening the Trigger Thread directly by id.
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _trigger = null;
+      _triggerRuns = const <String, TriggerRun>{};
+      _triggerThreadSignature = null;
+      _subagent = null;
+      _delegated = false;
+      _showShoppingList = false;
+      _showApprovals = false;
+      _showTriggers = false;
+    });
+    _client.openThread(card.threadId);
+  }
+
   Future<void> _refreshTriggerRuns() async {
     final Trigger? trigger = _trigger;
     final ProfileClient? profiles = _profiles;
@@ -1736,6 +1767,12 @@ class _ThreadScreenState extends State<ThreadScreen>
             card: card,
             startedAt: message.createdAt,
             run: _triggerRuns[card.runId],
+          );
+        }
+        if (message.triggerCard case final TriggerResultCard card) {
+          return TriggerResultCardView(
+            card: card,
+            onOpen: () => unawaited(_openTriggerResult(card)),
           );
         }
         return _MessageBubble(

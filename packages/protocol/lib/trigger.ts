@@ -89,6 +89,8 @@ export const TriggerCreateRequestSchema = z
     notify: TriggerNotifySchema.exactOptional(),
     /** Whether a notification carries the reply or the `notify` text; default `false`. */
     showContent: z.boolean().exactOptional(),
+    /** Default `false`. */
+    postInMainChat: z.boolean().exactOptional(),
   })
   .refine((request) => (request.schedule === undefined) !== (request.event === undefined), {
     error: "A Trigger has exactly one source: a schedule or a Connector event.",
@@ -105,6 +107,7 @@ export const TriggerUpdateRequestSchema = z
     paused: z.boolean(),
     notify: TriggerNotifySchema,
     showContent: z.boolean(),
+    postInMainChat: z.boolean(),
   })
   .partial()
   .refine((update) => Object.keys(update).length > 0);
@@ -192,6 +195,8 @@ export const TriggerSchema = z.strictObject({
   event: TriggerEventSourceViewSchema.exactOptional(),
   notify: TriggerNotifySchema,
   showContent: z.boolean(),
+  /** Whether each finished run also posts a Trigger card in the Profile's Main Agent Thread. */
+  postInMainChat: z.boolean(),
   /** The Trigger's own Thread, where its runs go. */
   threadId: z.string().min(1),
   /** A paused Trigger never runs until it is resumed. */
@@ -224,3 +229,16 @@ export const TriggerRunCardSchema = z.strictObject({
   event: TriggerRunEventSchema.exactOptional(),
 });
 export type TriggerRunCard = z.infer<typeof TriggerRunCardSchema>;
+
+/** A finished Trigger run's card posted in the Profile's Main Agent Thread. */
+export const TriggerResultCardSchema = z.strictObject({
+  triggerId: z.string().min(1),
+  runId: z.string().min(1),
+  triggerName: TriggerNameSchema,
+  threadId: z.string().min(1),
+  finishedAt: z.iso.datetime(),
+  status: z.enum(["done", "failed"]),
+  /** The Agent's reply (or failure reason), shown on the card and read by the Main Agent. */
+  text: z.string(),
+});
+export type TriggerResultCard = z.infer<typeof TriggerResultCardSchema>;

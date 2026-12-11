@@ -1,6 +1,6 @@
 import { createECDH, randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -127,10 +127,20 @@ describe("Triggers", () => {
       dir?: string;
       clock?: ReturnType<typeof manualClock>;
       timeZone?: string;
+      subagents?: Record<string, string>;
     } = {},
   ) {
     const dir = options.dir ?? mkdtempSync(join(tmpdir(), "alfred-triggers-"));
     if (options.dir === undefined) dirs.push(dir);
+    if (options.subagents !== undefined) {
+      mkdirSync(join(dir, "agents"), { recursive: true });
+      for (const [id, name] of Object.entries(options.subagents)) {
+        writeFileSync(
+          join(dir, "agents", `${id}.md`),
+          `---\nname: ${name}\ndescription: Helper ${name}\n---\nYou are ${name}.\n`,
+        );
+      }
+    }
     const asked: string[] = [];
     const faux = fauxProvider({ tokensPerSecond: 10_000 });
     faux.setResponses(
@@ -1068,5 +1078,136 @@ describe("Triggers", () => {
       const runs = await daemon.runs(trigger.id);
       return runs.length === 3 && runs[0]?.status === "done" ? runs : undefined;
     });
+  });
+
+  it("posts a Trigger card in the Main Agent Thread when postInMainChat is on, and gives the Main Agent its content as context", async () => {
+    const daemon = await startDaemon({
+      subagents: { helper: "Helper" },
+      replies: [
+        fauxAssistantMessage("Off-chat result."),
+        fauxAssistantMessage("Two meetings and a parcel."),
+        fauxAssistantMessage("Filing the second item now."),
+        fauxAssistantMessage("Subagent check complete."),
+      ],
+    });
+
+    // 1. Trigger with postInMainChat off (default): nothing in main chat.
+    const quiet = await daemon.create({ name: "Quiet" });
+    expect(quiet.postInMainChat).toBe(false);
+    await daemon.call("POST", `/auth/triggers/${quiet.id}/run`);
+    await daemon.finished(quiet.id);
+    const mainBefore = await daemon.openThread(DEFAULT_MAIN_THREAD_ID);
+    expect(mainBefore.messages).toEqual([]);
+
+    // 2. Trigger with postInMainChat on: posts card to main chat, and Main Agent reads it.
+    const ws = new WebSocket(`ws://127.0.0.1:${String((server as DaemonServer).port)}/ws`);
+    closers.push(() => {
+      ws.close();
+    });
+    const inbox: DaemonMessage[] = [];
+    ws.on("message", (data: Buffer) => {
+      inbox.push(parseDaemonMessage(JSON.parse(data.toString("utf8"))));
+    });
+    await new Promise<void>((resolve) => {
+      ws.once("open", () => {
+        resolve();
+      });
+    });
+    ws.send(
+      JSON.stringify({
+        ...createHelloMessage(),
+        sessionToken: daemon.ownerToken,
+        threadId: DEFAULT_MAIN_THREAD_ID,
+      }),
+    );
+    await until(() => inbox.find((m) => m.type === "snapshot"));
+
+    const briefing = await daemon.create({ name: "Morning Briefing", postInMainChat: true });
+    expect(briefing.postInMainChat).toBe(true);
+    await daemon.call("POST", `/auth/triggers/${briefing.id}/run`);
+    await daemon.finished(briefing.id);
+    const afterBriefing = await daemon.openThread(DEFAULT_MAIN_THREAD_ID);
+    expect(afterBriefing.messages.some((m) => m.triggerCard?.triggerId === briefing.id)).toBe(true);
+
+    const cardDelta = await until(
+      () => inbox.find((m) => m.type === "delta" && m.event.kind === "trigger_card"),
+      "cardDelta",
+    );
+    expect(cardDelta).toMatchObject({
+      type: "delta",
+      event: {
+        kind: "trigger_card",
+        triggerCard: {
+          triggerId: briefing.id,
+          triggerName: "Morning Briefing",
+          threadId: briefing.threadId,
+          status: "done",
+          text: "Two meetings and a parcel.",
+        },
+      },
+    });
+
+    // Main Agent's next turn receives the card's content as context.
+    ws.send(
+      JSON.stringify(
+        createSubmitMessage({
+          threadId: DEFAULT_MAIN_THREAD_ID,
+          requestId: "follow-up-in-main",
+          text: "ok, file the second one",
+        }),
+      ),
+    );
+    await until(
+      () =>
+        inbox.find(
+          (m) => m.type === "delta" && m.event.kind === "turn_finish" && m.event.messageId !== "",
+        ) && (daemon.asked.length >= 3 ? true : undefined),
+      "mainTurn",
+    );
+    expect(daemon.asked[2]).toContain("Morning Briefing");
+    expect(daemon.asked[2]).toContain("Two meetings and a parcel.");
+    expect(daemon.asked[2]).toContain("ok, file the second one");
+
+    // 3. A Trigger run by a Subagent still posts its card to the Profile's Main Agent Thread.
+    const subTrigger = await daemon.create({
+      name: "Subagent Watch",
+      agentId: "helper",
+      postInMainChat: true,
+    });
+    await daemon.call("POST", `/auth/triggers/${subTrigger.id}/run`);
+    await daemon.finished(subTrigger.id);
+
+    const subCardDelta = await until(
+      () =>
+        inbox.find(
+          (m) =>
+            m.type === "delta" &&
+            m.event.kind === "trigger_card" &&
+            m.event.triggerCard.triggerId === subTrigger.id,
+        ),
+      "subCardDelta",
+    );
+    expect(subCardDelta).toMatchObject({
+      type: "delta",
+      event: {
+        kind: "trigger_card",
+        triggerCard: {
+          triggerId: subTrigger.id,
+          triggerName: "Subagent Watch",
+          threadId: subTrigger.threadId,
+          status: "done",
+          text: "Subagent check complete.",
+        },
+      },
+    });
+
+    // Snapshot also includes both Trigger cards.
+    const mainSnapshot = await daemon.openThread(DEFAULT_MAIN_THREAD_ID);
+    const cards = mainSnapshot.messages.filter((m) => m.triggerCard !== undefined);
+    expect(cards).toHaveLength(2);
+    expect(cards.map((c) => c.triggerCard?.triggerName)).toEqual([
+      "Morning Briefing",
+      "Subagent Watch",
+    ]);
   });
 });

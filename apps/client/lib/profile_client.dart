@@ -732,6 +732,7 @@ class ProfileClient {
     TriggerEventChoice? event,
     String notify = 'always',
     bool showContent = false,
+    bool postInMainChat = false,
   }) async => Trigger.fromJson(
     await _request(
       '/auth/triggers',
@@ -745,6 +746,7 @@ class ProfileClient {
         'event': ?event?.toJson(),
         'notify': notify,
         'showContent': showContent,
+        if (postInMainChat) 'postInMainChat': true,
       },
     ),
   );
@@ -762,6 +764,7 @@ class ProfileClient {
     bool? paused,
     String? notify,
     bool? showContent,
+    bool? postInMainChat,
   }) async => Trigger.fromJson(
     await _request(
       '/auth/triggers/$id',
@@ -775,6 +778,7 @@ class ProfileClient {
         'paused': ?paused,
         'notify': ?notify,
         'showContent': ?showContent,
+        'postInMainChat': ?postInMainChat,
       },
     ),
   );

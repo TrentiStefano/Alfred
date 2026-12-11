@@ -887,6 +887,85 @@ class TriggerRunCard {
   };
 }
 
+/// A finished Trigger run's card posted in the Profile's Main Agent Thread.
+class TriggerResultCard {
+  const TriggerResultCard({
+    required this.triggerId,
+    required this.runId,
+    required this.triggerName,
+    required this.threadId,
+    required this.finishedAt,
+    required this.status,
+    required this.text,
+  });
+
+  final String triggerId;
+  final String runId;
+  final String triggerName;
+  final String threadId;
+  final String finishedAt;
+
+  /// `done` or `failed`.
+  final String status;
+  final String text;
+
+  static TriggerResultCard fromJsonObject(Object? decoded, String context) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{
+        'triggerId',
+        'runId',
+        'triggerName',
+        'threadId',
+        'finishedAt',
+        'status',
+        'text',
+      },
+      context: context,
+    );
+    final String finishedAt = _expectNonEmptyString(
+      map['finishedAt'],
+      '$context.finishedAt',
+    );
+    if (DateTime.tryParse(finishedAt) == null) {
+      throw FormatException(
+        '$context.finishedAt must be an ISO-8601 timestamp: $finishedAt',
+      );
+    }
+    final String status = _expectNonEmptyString(
+      map['status'],
+      '$context.status',
+    );
+    if (status != 'done' && status != 'failed') {
+      throw FormatException('Unknown $context.status: $status');
+    }
+    return TriggerResultCard(
+      triggerId: _expectNonEmptyString(map['triggerId'], '$context.triggerId'),
+      runId: _expectNonEmptyString(map['runId'], '$context.runId'),
+      triggerName: _expectNonEmptyString(
+        map['triggerName'],
+        '$context.triggerName',
+      ),
+      threadId: _expectNonEmptyString(map['threadId'], '$context.threadId'),
+      finishedAt: finishedAt,
+      status: status,
+      text: map['text'] is String
+          ? map['text']! as String
+          : throw FormatException('$context.text must be a string'),
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'triggerId': triggerId,
+    'runId': runId,
+    'triggerName': triggerName,
+    'threadId': threadId,
+    'finishedAt': finishedAt,
+    'status': status,
+    'text': text,
+  };
+}
+
 class ThreadMessage {
   const ThreadMessage({
     required this.id,
@@ -897,6 +976,7 @@ class ThreadMessage {
     this.requestId,
     this.handoff,
     this.triggerRun,
+    this.triggerCard,
     this.attachments = const <AttachmentRef>[],
   });
 
@@ -911,6 +991,9 @@ class ThreadMessage {
 
   /// Set on the item that starts a Trigger run: the run card.
   final TriggerRunCard? triggerRun;
+
+  /// Set on a finished Trigger run's card posted in the Main Agent Thread.
+  final TriggerResultCard? triggerCard;
 
   /// Photos and files sent with the message.
   final List<AttachmentRef> attachments;
@@ -927,6 +1010,7 @@ class ThreadMessage {
         'requestId',
         'handoff',
         'triggerRun',
+        'triggerCard',
         'attachments',
         'createdAt',
       },
@@ -965,6 +1049,12 @@ class ThreadMessage {
           : TriggerRunCard.fromJsonObject(
               map['triggerRun'],
               'ThreadMessage.triggerRun',
+            ),
+      triggerCard: map['triggerCard'] == null
+          ? null
+          : TriggerResultCard.fromJsonObject(
+              map['triggerCard'],
+              'ThreadMessage.triggerCard',
             ),
       attachments: map['attachments'] == null
           ? const <AttachmentRef>[]
@@ -1339,6 +1429,7 @@ sealed class DeltaEvent {
       'approval' => DeltaApprovalEvent.fromJsonObject(map),
       'queued' => DeltaQueuedEvent.fromJsonObject(map),
       'handoff' => DeltaHandoffEvent.fromJsonObject(map),
+      'trigger_card' => DeltaTriggerCardEvent.fromJsonObject(map),
       'activity' => DeltaActivityEvent.fromJsonObject(map),
       'interrupted' => DeltaInterruptedEvent.fromJsonObject(map),
       _ => throw FormatException('Unknown delta event kind: $kind'),
@@ -1659,6 +1750,60 @@ final class DeltaHandoffEvent extends DeltaEvent {
       'createdAt': createdAt,
     };
   }
+}
+
+/// A finished Trigger run's card posted in the Profile's Main Agent Thread.
+final class DeltaTriggerCardEvent extends DeltaEvent {
+  const DeltaTriggerCardEvent({
+    required this.messageId,
+    required this.triggerCard,
+    required this.createdAt,
+  });
+
+  final String messageId;
+  final TriggerResultCard triggerCard;
+  final String createdAt;
+
+  static DeltaTriggerCardEvent fromJsonObject(Object? decoded) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{
+        'kind',
+        'messageId',
+        'triggerCard',
+        'createdAt',
+      },
+      context: 'delta.trigger_card',
+    );
+    final String createdAt = _expectNonEmptyString(
+      map['createdAt'],
+      'delta.trigger_card.createdAt',
+    );
+    if (DateTime.tryParse(createdAt) == null) {
+      throw FormatException(
+        'delta.trigger_card.createdAt must be an ISO-8601 timestamp: $createdAt',
+      );
+    }
+    return DeltaTriggerCardEvent(
+      messageId: _expectNonEmptyString(
+        map['messageId'],
+        'delta.trigger_card.messageId',
+      ),
+      triggerCard: TriggerResultCard.fromJsonObject(
+        map['triggerCard'],
+        'delta.trigger_card.triggerCard',
+      ),
+      createdAt: createdAt,
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+    'kind': 'trigger_card',
+    'messageId': messageId,
+    'triggerCard': triggerCard.toJson(),
+    'createdAt': createdAt,
+  };
 }
 
 /// The Agent's activity changed; a null [activity] means it stopped working.

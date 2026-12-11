@@ -70,6 +70,7 @@ export function triggersHttp(
       finished: profiles.triggers?.finished(trigger) ?? false,
       notify: trigger.notify,
       showContent: trigger.showContent,
+      postInMainChat: trigger.postInMainChat,
       threadId: trigger.threadId,
       nextRunAt: next === undefined ? null : new Date(next).toISOString(),
       lastRun: lastRun === undefined ? null : publicRun(lastRun),

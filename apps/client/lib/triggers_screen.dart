@@ -236,6 +236,7 @@ class _TriggerFormState extends State<TriggerForm> {
   /// and the event picked so far.
   late bool _onEvent = widget.trigger?.event != null;
   TriggerEventChoice? _event;
+  late bool _postInMainChat = widget.trigger?.postInMainChat ?? false;
   bool _submitted = false;
   bool _busy = false;
   String? _error;
@@ -291,6 +292,7 @@ class _TriggerFormState extends State<TriggerForm> {
               event: _onEvent ? _event : null,
               notify: _notify,
               showContent: _showContent,
+              postInMainChat: _postInMainChat,
             )
           : await widget.profiles.updateTrigger(
               widget.token,
@@ -301,6 +303,7 @@ class _TriggerFormState extends State<TriggerForm> {
               schedule: _onEvent ? null : _schedule,
               notify: _notify,
               showContent: _showContent,
+              postInMainChat: _postInMainChat,
             );
       if (mounted) Navigator.of(context).pop(saved);
     } on ProfileRequestFailure catch (failure) {
@@ -426,6 +429,15 @@ class _TriggerFormState extends State<TriggerForm> {
                 onNotify: (String value) => setState(() => _notify = value),
                 onShowContent: (bool value) =>
                     setState(() => _showContent = value),
+              ),
+              const SizedBox(height: 8),
+              SwitchListTile(
+                key: const ValueKey<String>('trigger-post-main-chat'),
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Also post in the main chat'),
+                value: _postInMainChat,
+                onChanged: (bool value) =>
+                    setState(() => _postInMainChat = value),
               ),
               if (_error case final String error) ...<Widget>[
                 const SizedBox(height: 12),

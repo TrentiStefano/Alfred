@@ -37,6 +37,7 @@ import {
   type ThreadMessage,
   type ThreadSnapshot,
   type ThreadStatus,
+  type TriggerResultCard,
   type TriggerRunCard,
 } from "@alfred/protocol";
 import {
@@ -63,9 +64,12 @@ import {
   ALFRED_DELEGATION_ENTRY_KIND,
   ALFRED_INTERRUPTION_ENTRY_KIND,
   ALFRED_OWNER_ENTRY_KIND,
+  ALFRED_TRIGGER_CARD_ENTRY_KIND,
   ALFRED_TRIGGER_RUN_ENTRY_KIND,
   interruptionNote,
   interruptionOf,
+  triggerCardOf,
+  triggerCardsNote,
   type InterruptionRecord,
   createdAttachmentsOfEntry,
   projectEntry,
@@ -309,6 +313,15 @@ function mapEntriesToMessages(
         text: "",
         status: "complete",
         handoff: projected.handoff,
+        createdAt: projected.createdAt,
+      });
+    } else if (projected.kind === "trigger_card") {
+      messages.push({
+        id: projected.messageId,
+        role: "agent",
+        text: projected.triggerCard.text,
+        status: "complete",
+        triggerCard: projected.triggerCard,
         createdAt: projected.createdAt,
       });
     } else if (projected.kind === "agent") {
@@ -849,6 +862,16 @@ export async function createPiDurableAgentRuntime(
           continue;
         }
 
+        if (projected.kind === "trigger_card") {
+          emitDelta({
+            kind: "trigger_card",
+            messageId: projected.messageId,
+            triggerCard: projected.triggerCard,
+            createdAt: projected.createdAt,
+          });
+          continue;
+        }
+
         if (projected.kind === "agent_tool_use") {
           if (activeGeneration !== undefined) {
             emitDelta({
@@ -1213,6 +1236,26 @@ export async function createPiDurableAgentRuntime(
     return undefined;
   }
 
+  /** Trigger cards posted to the Main Agent Thread since the Profile's last message, oldest first. */
+  async function unseenTriggerCards(): Promise<TriggerResultCard[]> {
+    const cards: TriggerResultCard[] = [];
+    let cursor: Cursor | undefined;
+    do {
+      const page = await conversation.entries({}, ENTRY_SCAN_PAGE_SIZE, cursor, BACKGROUND_CONTEXT);
+      for (const entry of page.items) {
+        if (entry.kind === ALFRED_OWNER_ENTRY_KIND || UserEntry.is(entry)) {
+          return cards.reverse();
+        }
+        if (entry.kind === ALFRED_TRIGGER_CARD_ENTRY_KIND) {
+          const card = triggerCardOf(entry.data);
+          if (card !== undefined) cards.push(card);
+        }
+      }
+      cursor = page.next;
+    } while (cursor !== undefined);
+    return cards.reverse();
+  }
+
   /** The Approvals still pending for calls this Agent made in `threadId`, whose work was stopped. */
   function cancelApprovals(threadId: string): void {
     if (options.approvals === undefined) return;
@@ -1298,7 +1341,12 @@ export async function createPiDurableAgentRuntime(
       }
 
       const interrupted = await unheardReply();
-      const note = interrupted === undefined ? undefined : interruptionNote(interrupted);
+      const triggerCards = agentId === MAIN_AGENT_ID ? await unseenTriggerCards() : [];
+      const contextNotes = [
+        ...(interrupted === undefined ? [] : [interruptionNote(interrupted)]),
+        ...(triggerCards.length === 0 ? [] : [triggerCardsNote(triggerCards)]),
+      ];
+      const note = contextNotes.length === 0 ? undefined : contextNotes.join("\n\n");
       const said = note === undefined ? input.text : `${note}\n\n${input.text}`;
       const admission = await conversation.commit(async (tx) => {
         const existing = await tx.submissionByRequest(conversation.id, input.requestId);
@@ -1491,6 +1539,23 @@ export async function createPiDurableAgentRuntime(
         throw error;
       }
       return { settled };
+    },
+
+    async postTriggerCard(input: { requestId: string; card: TriggerResultCard }): Promise<void> {
+      if (agentId !== MAIN_AGENT_ID) return;
+      const requestId = `trigger-card:${input.requestId}`;
+      await conversation.commit(async (tx) => {
+        const existing = await tx.submissionByRequest(conversation.id, requestId);
+        if (existing !== undefined) return;
+        await conversation.admit(tx, {
+          type: "write",
+          requestId,
+          entry: {
+            kind: ALFRED_TRIGGER_CARD_ENTRY_KIND,
+            data: { requestId: input.requestId, triggerCard: input.card },
+          },
+        });
+      }, BACKGROUND_CONTEXT);
     },
 
     async cancelDelegation(request: Omit<DelegatedQuestion, "question">): Promise<void> {

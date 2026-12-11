@@ -2,7 +2,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:phosphor_icons/phosphor_icons.dart';
 
 import 'triggers.dart';
-import 'ws_protocol.dart' show TriggerEventItem, TriggerRunCard;
+import 'ws_protocol.dart'
+    show TriggerEventItem, TriggerResultCard, TriggerRunCard;
 
 /// The card that starts a run in a Trigger's Thread: when it ran, why, and
 /// how the run is going. [run] is the run's entry in the Trigger's runs list,
@@ -214,6 +215,75 @@ class TriggerThreadNote extends StatelessWidget {
           'Read-only: the runs of this Trigger and the Agent\'s replies.',
           style: Theme.of(context).textTheme.bodySmall,
           textAlign: TextAlign.center,
+        ),
+      ),
+    );
+  }
+}
+
+/// A finished Trigger run's card posted in the Main Agent's Thread, linking
+/// back to the Trigger's Thread.
+class TriggerResultCardView extends StatelessWidget {
+  const TriggerResultCardView({super.key, required this.card, this.onOpen});
+
+  final TriggerResultCard card;
+  final VoidCallback? onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme colors = theme.colorScheme;
+    final DateTime? finished = DateTime.tryParse(card.finishedAt)?.toLocal();
+    final String title = finished == null
+        ? card.triggerName
+        : '${card.triggerName} · ${formatClock(finished.hour, finished.minute)}';
+    final bool failed = card.status == 'failed';
+    return Card(
+      key: ValueKey<String>('trigger-result-card-${card.runId}'),
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Icon(
+                  failed
+                      ? PhosphorIconsLight.warningCircle
+                      : PhosphorIconsLight.clock,
+                  size: 16,
+                  color: failed ? colors.error : colors.primary,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    title,
+                    style: theme.textTheme.titleSmall,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+            if (card.text.isNotEmpty) ...<Widget>[
+              const SizedBox(height: 6),
+              Text(
+                card.text,
+                style: failed
+                    ? theme.textTheme.bodyMedium?.copyWith(color: colors.error)
+                    : theme.textTheme.bodyMedium,
+              ),
+            ],
+            if (onOpen != null) ...<Widget>[
+              const SizedBox(height: 4),
+              TextButton(
+                key: ValueKey<String>('trigger-card-open-${card.runId}'),
+                onPressed: onOpen,
+                child: const Text('Open Trigger'),
+              ),
+            ],
+          ],
         ),
       ),
     );

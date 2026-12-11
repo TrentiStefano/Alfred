@@ -292,6 +292,7 @@ class Trigger {
     required this.agentId,
     required this.agentName,
     required this.instructions,
+    this.postInMainChat = false,
     required this.threadId,
     required this.createdAt,
     required this.updatedAt,
@@ -324,6 +325,7 @@ class Trigger {
       event: data['event'] == null
           ? null
           : TriggerEventSource.fromJson(data['event']),
+      postInMainChat: data['postInMainChat'] as bool? ?? false,
       threadId: data['threadId']! as String,
       notify: data['notify'] as String? ?? 'always',
       showContent: data['showContent'] as bool? ?? false,
@@ -356,6 +358,9 @@ class Trigger {
 
   /// The Connector event it waits for; null for a scheduled Trigger.
   final TriggerEventSource? event;
+
+  /// Whether finished runs also post a Trigger card in the Main Agent Thread.
+  final bool postInMainChat;
 
   /// The Trigger's own Thread, where its runs go.
   final String threadId;

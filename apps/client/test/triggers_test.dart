@@ -980,10 +980,100 @@ void main() {
         },
         'notify': 'always',
         'showContent': false,
+        'postInMainChat': false,
       });
       expect(find.text('Edit Trigger'), findsNothing);
       expect(find.textContaining('Month end'), findsOneWidget);
     });
+    testWidgets(
+      'Also post in the main chat switch and Trigger card in main chat, on $layout',
+      (WidgetTester tester) async {
+        final _FakeDaemon daemon = _FakeDaemon();
+        daemon.triggers = <Map<String, Object?>>[daemon.trigger()];
+        final _Harness harness = await _open(tester, daemon, layout);
+
+        // 1. Trigger card in the main chat renders and links to the Trigger's Thread.
+        harness.socket.send(
+          const DaemonDeltaMessage(
+            protocolVersion: 1,
+            threadId: 'main',
+            seq: 1,
+            event: DeltaTriggerCardEvent(
+              messageId: 'entry-42',
+              triggerCard: TriggerResultCard(
+                triggerId: 'trigger-1',
+                runId: 'run-42',
+                triggerName: 'Morning Briefing',
+                threadId: 'trigger:trigger-1',
+                finishedAt: '2026-12-10T07:30:00.000Z',
+                status: 'done',
+                text: 'Two meetings today.',
+              ),
+              createdAt: '2026-12-10T07:30:00.000Z',
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('trigger-result-card-run-42')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Morning Briefing'), findsOneWidget);
+        expect(find.text('Two meetings today.'), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('trigger-card-open-run-42')),
+        );
+        await tester.pumpAndSettle();
+        harness.socket.send(
+          const DaemonSnapshotMessage(
+            protocolVersion: 1,
+            seq: 2,
+            thread: ThreadSnapshot(
+              id: 'trigger:trigger-1',
+              agentName: 'Alfred',
+              agentId: 'main',
+              kind: ThreadKind.trigger,
+              status: ThreadStatus.idle,
+              messages: <ThreadMessage>[],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('trigger-run-now')),
+          findsOneWidget,
+        );
+
+        // 2. Form switch "Also post in the main chat" sends postInMainChat: true.
+        await _openTriggers(tester, layout);
+        await tester.tap(find.byKey(const ValueKey<String>('trigger-add')));
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('trigger-name')),
+          'Evening check',
+        );
+        await tester.tap(find.byKey(const ValueKey<String>('trigger-agent')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Alfred').last);
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('trigger-instructions')),
+          'Check tasks.',
+        );
+        final Finder mainChatSwitch = find.byKey(
+          const ValueKey<String>('trigger-post-main-chat'),
+        );
+        await tester.ensureVisible(mainChatSwitch);
+        await tester.tap(mainChatSwitch);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey<String>('trigger-save')));
+        await tester.pumpAndSettle();
+
+        expect(daemon.created.last['postInMainChat'], isTrue);
+      },
+    );
   }
 
   test('TriggerSchedule words and encodes every kind', () {
