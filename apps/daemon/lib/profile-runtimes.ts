@@ -24,7 +24,7 @@ import {
   type ProfileAccess,
   type ProfileStoreOptions,
 } from "./profiles.ts";
-import { TOOL_CATALOG, agentHasTool } from "./tool-catalog.ts";
+import { agentHasTool, type ToolCatalog } from "./tool-catalog.ts";
 
 export interface ProfileRuntimesOptions extends ProfileStoreOptions, AgentDefinitionsOptions {
   /**
@@ -35,10 +35,11 @@ export interface ProfileRuntimesOptions extends ProfileStoreOptions, AgentDefini
 }
 
 /** The catalog Tools an Agent has, from the Modules and Connectors it names. */
-function agentToolsOf(agent: ProfileAgent): string[] {
-  return TOOL_CATALOG.filter((tool) => agentHasTool(agent.definition, tool)).map(
-    (tool) => tool.name,
-  );
+function agentToolsOf(catalog: ToolCatalog, agent: ProfileAgent): string[] {
+  return catalog
+    .all()
+    .filter((tool) => agentHasTool(agent.definition, tool))
+    .map((tool) => tool.name);
 }
 
 /** An Agent as its runtime is built: a Main Agent also gets its way to the Profile's Subagents. */
@@ -217,7 +218,7 @@ export function openProfileRuntimes(
       name: agent.definition.name,
       description: agent.definition.description,
       threadId: agent.threadId,
-      tools: agentToolsOf(agent),
+      tools: agentToolsOf(store.approvals.catalog, agent),
       // The Main Agent has one Thread, so each Subagent it may ask has one delegated Thread.
       ...(delegable.has(agent.id)
         ? { delegatedThreadId: delegatedThreadId(agent.id, DEFAULT_MAIN_THREAD_ID) }

@@ -23,7 +23,7 @@ import type { AgentRuntime } from "./agent-runtime.ts";
 import type { AttachmentStore } from "./attachments.ts";
 import { MAIN_AGENT_ID, OWNER_ID, type AgentOrigin } from "./agent-config.ts";
 export type { AgentOrigin };
-import { SHOPPING_BATCH_TOOL } from "./tool-catalog.ts";
+import { SHOPPING_BATCH_TOOL, createToolCatalog, type ToolCatalog } from "./tool-catalog.ts";
 
 /** The Main Agent in its Thread, for work from before Subagents. */
 const MAIN_AGENT_ORIGIN: AgentOrigin = {
@@ -72,6 +72,8 @@ export interface ProfileStoreOptions {
   now?: () => number;
   /** The Connectors the daemon installs, by name, so the Permissions page shows their Tools as available. */
   enabledConnectors?: readonly string[];
+  /** Every Tool Alfred registers; without it, a catalog of the built-in Tools. */
+  toolCatalog?: ToolCatalog;
 }
 
 export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
@@ -200,7 +202,11 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
   }
 
   const store = {
-    approvals: createApprovalStore(db, options.now, options.enabledConnectors),
+    approvals: createApprovalStore(
+      db,
+      options.now,
+      options.toolCatalog ?? createToolCatalog(options.enabledConnectors),
+    ),
     demoNotes: createDemoNoteStore(db),
     pushSubscriptions: createPushSubscriptionStore(db, digest),
 

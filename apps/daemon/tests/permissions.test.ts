@@ -26,8 +26,10 @@ import {
 import {
   createPiDurableAgentRuntime,
   openProfileRuntimes,
+  createToolCatalog,
   startDaemonServer,
   type DaemonServer,
+  type ToolCatalog,
   type ProfileStore,
 } from "../index.ts";
 
@@ -122,6 +124,8 @@ describe("Approval rules on the Permissions page", () => {
       calls?: number;
       /** The Connectors the daemon installs, by name. */
       connectors?: readonly string[];
+      /** Every Tool the daemon registers; built-in Tools only without it. */
+      toolCatalog?: ToolCatalog;
     } = {},
   ) {
     const dir = mkdtempSync(join(tmpdir(), "alfred-permissions-"));
@@ -165,7 +169,10 @@ describe("Approval rules on the Permissions page", () => {
           shoppingLists: { store, profileId },
           approvals: { store: store.approvals, notes: store.demoNotes, profileId },
         }),
-      { enabledConnectors: options.connectors ?? [] },
+      {
+        enabledConnectors: options.connectors ?? [],
+        ...(options.toolCatalog === undefined ? {} : { toolCatalog: options.toolCatalog }),
+      },
     );
     await profiles.store.bootstrap("owner", OWNER_PASSWORD);
     options.beforeStart?.(profiles.store, dir);
@@ -298,6 +305,34 @@ describe("Approval rules on the Permissions page", () => {
       available: true,
       builtInRisk: "read",
     });
+  });
+
+  it("lists a Tool registered while the daemon runs, and drops it when it is removed", async () => {
+    const toolCatalog = createToolCatalog();
+    const daemon = await startDaemon({ toolCatalog });
+    const listed = async () =>
+      PermissionsSchema.parse((await daemon.request("/auth/permissions", daemon.ownerToken)).body)
+        .tools;
+
+    toolCatalog.setConnectorTools("Example archive", [
+      {
+        name: "example_delete_document",
+        label: "Delete a document",
+        activityLabel: "Deleting a document…",
+        risk: "destructive",
+        source: { kind: "connector", name: "Example archive" },
+      },
+    ]);
+    expect((await listed()).find((tool) => tool.tool === "example_delete_document")).toMatchObject({
+      label: "Delete a document",
+      available: true,
+      governed: true,
+      builtInRisk: "destructive",
+      source: { kind: "connector", name: "Example archive" },
+    });
+
+    toolCatalog.setConnectorTools("Example archive", []);
+    expect((await listed()).map((tool) => tool.tool)).not.toContain("example_delete_document");
   });
 
   it("refuses Owner explicit Approval and Standing Approval for a read Tool, which never asks", async () => {

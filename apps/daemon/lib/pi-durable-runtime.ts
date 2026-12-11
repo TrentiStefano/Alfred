@@ -77,7 +77,6 @@ import type { ProfileStore } from "./profiles.ts";
 import type { ApprovalStore } from "./approvals.ts";
 import { ApprovalAnswered, createApprovalGate, isApprovalRefusal } from "./approval-gate.ts";
 import { createSaveNoteTool, type DemoNoteStore } from "./demo-note-tool.ts";
-import { GATED_TOOLS } from "./tool-catalog.ts";
 import {
   DELEGATE_TOOL_NAME,
   DelegationSettled,
@@ -479,7 +478,7 @@ export async function createPiDurableAgentRuntime(
         profileId,
         origin,
         threadOf,
-        tools: GATED_TOOLS,
+        tools: { get: (name) => store.catalog.gated(name) },
         ...(options.attachments !== undefined ? { attachments: options.attachments.store } : {}),
       }),
     );
@@ -566,6 +565,7 @@ export async function createPiDurableAgentRuntime(
       (id) =>
         delegation?.subagentName?.(id) ??
         delegation?.subagents.find((subagent) => subagent.id === id)?.name,
+      options.approvals?.store.catalog,
     );
   }
 
