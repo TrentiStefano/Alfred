@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   TriggerScheduleSchema,
   type TriggerCreateRequest,
+  type TriggerUpdateRequest,
   type TriggerRun,
   type TriggerRunReason,
   type TriggerRunStatus,
@@ -32,6 +33,8 @@ export interface StoredTrigger {
   updatedAt: number;
   /** The last due time the scheduler handled; the next one comes after it. */
   lastDueAt: number | undefined;
+  /** A paused Trigger never runs until it is resumed. */
+  paused: boolean;
   /** A deleted Trigger never runs again, but its Thread stays readable. */
   deleted: boolean;
 }
@@ -47,6 +50,7 @@ interface TriggerRow {
   updated_at: number;
   last_due_at: number | null;
   deleted: number;
+  paused: number;
 }
 
 interface RunRow {
@@ -78,6 +82,7 @@ function toTrigger(row: TriggerRow): StoredTrigger {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     lastDueAt: row.last_due_at ?? undefined,
+    paused: row.paused === 1,
     deleted: row.deleted === 1,
   };
 }
@@ -119,6 +124,12 @@ export function createTriggerStore(db: DatabaseSync) {
     );
     CREATE INDEX IF NOT EXISTS trigger_runs_by_trigger ON trigger_runs(trigger_id, started_at);
   `);
+  const columns = (db.prepare("PRAGMA table_info(triggers)").all() as { name: string }[]).map(
+    (column) => column.name,
+  );
+  if (!columns.includes("paused")) {
+    db.exec("ALTER TABLE triggers ADD COLUMN paused INTEGER NOT NULL DEFAULT 0");
+  }
   const listeners = new Set<() => void>();
   const changed = () => {
     for (const listener of [...listeners]) listener();
@@ -165,11 +176,52 @@ export function createTriggerStore(db: DatabaseSync) {
       ).map(toTrigger);
     },
 
-    /** Every Profile's Triggers that may still run. */
+    /** Every Profile's Triggers that may still run: not deleted and not paused. */
     active(): StoredTrigger[] {
       return (
-        db.prepare("SELECT * FROM triggers WHERE deleted = 0").all() as unknown as TriggerRow[]
+        db
+          .prepare("SELECT * FROM triggers WHERE deleted = 0 AND paused = 0")
+          .all() as unknown as TriggerRow[]
       ).map(toTrigger);
+    },
+
+    /**
+     * Change a Trigger's fields. Whatever the change, the next run is planned from `at`, so a time
+     * that came and went while it was paused or being edited never runs afterwards.
+     */
+    update(
+      profileId: string,
+      id: string,
+      changes: TriggerUpdateRequest,
+      at: number,
+    ): StoredTrigger | undefined {
+      const current = get(profileId, id);
+      if (current === undefined || current.deleted) return undefined;
+      const next = {
+        name: changes.name ?? current.name,
+        agentId: changes.agentId ?? current.agentId,
+        instructions: changes.instructions ?? current.instructions,
+        schedule: changes.schedule ?? current.schedule,
+        paused: changes.paused ?? current.paused,
+      };
+      const replanned =
+        changes.schedule !== undefined || (current.paused && changes.paused === false);
+      db.prepare(
+        `UPDATE triggers SET name = ?, agent_id = ?, instructions = ?, schedule = ?, paused = ?,
+           updated_at = ?, last_due_at = ? WHERE profile_id = ? AND id = ?`,
+      ).run(
+        next.name,
+        next.agentId,
+        next.instructions,
+        JSON.stringify(next.schedule),
+        next.paused ? 1 : 0,
+        at,
+        replanned ? at : (current.lastDueAt ?? null),
+        profileId,
+        id,
+      );
+      changed();
+      return get(profileId, id);
     },
 
     /** The Profile's Trigger whose Thread is `threadId`, deleted ones included. */

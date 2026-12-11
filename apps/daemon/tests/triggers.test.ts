@@ -38,8 +38,8 @@ const HOUR = 60 * MINUTE;
 const START = Date.UTC(2026, 2, 2, 6, 0, 0);
 
 /** A clock the test moves by hand: timers fire only when it is advanced past them. */
-function manualClock(): ConnectorClock & { advance(ms: number): void } {
-  let now = START;
+function manualClock(start = START): ConnectorClock & { advance(ms: number): void } {
+  let now = start;
   let nextId = 1;
   const timers = new Map<number, { at: number; run: () => void }>();
   return {
@@ -114,6 +114,7 @@ describe("Triggers", () => {
       replies?: FauxResponseStep[];
       dir?: string;
       clock?: ReturnType<typeof manualClock>;
+      timeZone?: string;
     } = {},
   ) {
     const dir = options.dir ?? mkdtempSync(join(tmpdir(), "alfred-triggers-"));
@@ -147,7 +148,7 @@ describe("Triggers", () => {
           retry: { enabled: false },
           approvals: { store: store.approvals, profileId },
         }),
-      { triggers: { clock, timeZone: "UTC" } },
+      { triggers: { clock, timeZone: options.timeZone ?? "UTC" } },
     );
     if (options.dir === undefined) await profiles.store.bootstrap("owner", OWNER_PASSWORD);
     server = await startDaemonServer({ host: "127.0.0.1", port: 0, profiles });
@@ -446,5 +447,170 @@ describe("Triggers", () => {
     clock.advance(30 * MINUTE);
     const [run] = await second.finished(trigger.id);
     expect(run).toMatchObject({ reason: "scheduled", status: "done" });
+  });
+
+  /**
+   * Move the clock in steps of at most an hour. After each step, wait until the runs it started
+   * are over, which leaves the scheduler free to plan the next wait.
+   */
+  async function pass(daemon: Awaited<ReturnType<typeof startDaemon>>, ms: number) {
+    for (let left = ms; left > 0; left -= HOUR) {
+      daemon.clock.advance(Math.min(left, HOUR));
+      await vi.waitFor(async () => {
+        for (const trigger of await daemon.list()) {
+          const runs = await daemon.runs(trigger.id);
+          if (runs.some((run) => run.status === "running")) throw new Error("a run is going");
+        }
+      });
+    }
+  }
+
+  it("runs a weekday Trigger only on its days", async () => {
+    const daemon = await startDaemon({
+      replies: [fauxAssistantMessage("One."), fauxAssistantMessage("Two.")],
+    });
+    // 2026-03-02 is a Monday; the Trigger is made at 06:00.
+    const trigger = await daemon.create({
+      schedule: { kind: "weekdays", days: [1, 3], time: "07:30" },
+    });
+    expect(trigger.nextRunAt).toBe("2026-03-02T07:30:00.000Z");
+    await pass(daemon, 2 * HOUR);
+    await daemon.finished(trigger.id, 1);
+    // Tuesday passes without a run, Wednesday runs.
+    await pass(daemon, 24 * HOUR);
+    expect(await daemon.runs(trigger.id)).toHaveLength(1);
+    await pass(daemon, 24 * HOUR);
+    const runs = await daemon.finished(trigger.id, 2);
+    expect(runs[0]?.scheduledFor).toBe("2026-03-04T07:30:00.000Z");
+  });
+
+  it("plans a monthly Trigger on the 31st for the last day of short months", async () => {
+    const daemon = await startDaemon();
+    const trigger = await daemon.create({
+      schedule: { kind: "monthly", months: [2, 4], day: 31, time: "09:00" },
+    });
+    expect(trigger.nextRunAt).toBe("2026-04-30T09:00:00.000Z");
+    const last = await daemon.create({
+      schedule: { kind: "monthly", months: [2], day: "last", time: "09:00" },
+    });
+    expect(last.nextRunAt).toBe("2027-02-28T09:00:00.000Z");
+    const yearly = await daemon.create({
+      schedule: { kind: "yearly", month: 12, day: 25, time: "09:00" },
+    });
+    expect(yearly.nextRunAt).toBe("2026-12-25T09:00:00.000Z");
+  });
+
+  it("runs a once Trigger once, then shows it finished with no next run", async () => {
+    const daemon = await startDaemon({ replies: [fauxAssistantMessage("Reminder.")] });
+    const trigger = await daemon.create({
+      schedule: { kind: "once", date: "2026-03-02", time: "07:00" },
+    });
+    expect(trigger).toMatchObject({ finished: false, paused: false });
+    expect(trigger.nextRunAt).toBe("2026-03-02T07:00:00.000Z");
+    await pass(daemon, 2 * HOUR);
+    await daemon.finished(trigger.id);
+    await pass(daemon, 48 * HOUR);
+    expect(await daemon.runs(trigger.id)).toHaveLength(1);
+    const [listed] = await daemon.list();
+    expect(listed).toMatchObject({ finished: true, nextRunAt: null });
+    expect(listed?.lastRun?.status).toBe("done");
+  });
+
+  it("follows daylight-saving changes in the host's zone", async () => {
+    // 2026-03-28T05:00Z; Europe/Rome moves its clocks forward the next night.
+    const clock = manualClock(Date.UTC(2026, 2, 28, 5, 0, 0));
+    const daemon = await startDaemon({
+      clock,
+      timeZone: "Europe/Rome",
+      replies: [fauxAssistantMessage("One."), fauxAssistantMessage("Two.")],
+    });
+    const trigger = await daemon.create();
+    expect(trigger.nextRunAt).toBe("2026-03-28T06:30:00.000Z");
+    await pass(daemon, 3 * HOUR);
+    await daemon.finished(trigger.id, 1);
+    const [next] = await daemon.list();
+    expect(next?.nextRunAt).toBe("2026-03-29T05:30:00.000Z");
+    await pass(daemon, 24 * HOUR);
+    const runs = await daemon.finished(trigger.id, 2);
+    expect(runs[0]?.scheduledFor).toBe("2026-03-29T05:30:00.000Z");
+  });
+
+  it("edits every field, and plans the new schedule without firing missed times", async () => {
+    const daemon = await startDaemon();
+    const trigger = await daemon.create();
+    await pass(daemon, 80 * MINUTE);
+
+    // 07:20 on Monday: a 07:00 schedule has already passed today and is not run retroactively.
+    const edited = await daemon.call("PATCH", `/auth/triggers/${trigger.id}`, {
+      name: "Weekly review",
+      instructions: "Review the week.",
+      schedule: { kind: "weekdays", days: [1], time: "07:00" },
+    });
+    expect(edited.status).toBe(200);
+    expect(TriggerSchema.parse(edited.json)).toMatchObject({
+      name: "Weekly review",
+      instructions: "Review the week.",
+      schedule: { kind: "weekdays", days: [1], time: "07:00" },
+      nextRunAt: "2026-03-09T07:00:00.000Z",
+    });
+    await pass(daemon, 2 * HOUR);
+    expect(await daemon.runs(trigger.id)).toEqual([]);
+
+    expect(
+      (await daemon.call("PATCH", `/auth/triggers/${trigger.id}`, { agentId: "no-such-agent" }))
+        .json,
+    ).toEqual({ error: "unknown_agent" });
+    for (const body of [{}, { schedule: { kind: "daily", time: "99:00" } }, { color: "red" }]) {
+      expect((await daemon.call("PATCH", `/auth/triggers/${trigger.id}`, body)).status).toBe(400);
+    }
+    expect((await daemon.call("PATCH", "/auth/triggers/missing", { name: "x" })).status).toBe(404);
+    expect((await daemon.list())[0]?.name).toBe("Weekly review");
+  });
+
+  it("pauses and resumes a Trigger; a paused Trigger never runs", async () => {
+    const daemon = await startDaemon({ replies: [fauxAssistantMessage("Back again.")] });
+    const trigger = await daemon.create();
+    const paused = await daemon.call("PATCH", `/auth/triggers/${trigger.id}`, { paused: true });
+    expect(TriggerSchema.parse(paused.json)).toMatchObject({ paused: true, nextRunAt: null });
+
+    await pass(daemon, 26 * HOUR);
+    expect(await daemon.runs(trigger.id)).toEqual([]);
+    expect((await daemon.call("POST", `/auth/triggers/${trigger.id}/run`)).status).toBe(409);
+    expect((await daemon.list())[0]).toMatchObject({ paused: true, nextRunAt: null });
+
+    // Resumed at 08:00 on Tuesday: the missed 07:30 runs are not made up.
+    const resumed = await daemon.call("PATCH", `/auth/triggers/${trigger.id}`, { paused: false });
+    expect(TriggerSchema.parse(resumed.json)).toMatchObject({
+      paused: false,
+      nextRunAt: "2026-03-04T07:30:00.000Z",
+    });
+    await pass(daemon, 2 * HOUR);
+    expect(await daemon.runs(trigger.id)).toEqual([]);
+    await pass(daemon, 24 * HOUR);
+    const [run] = await daemon.finished(trigger.id);
+    expect(run?.scheduledFor).toBe("2026-03-04T07:30:00.000Z");
+  });
+
+  it("keeps another Profile from editing a Trigger", async () => {
+    const daemon = await startDaemon();
+    const trigger = await daemon.create();
+    await daemon.call(
+      "POST",
+      "/auth/profiles",
+      { username: "example-member", password: MEMBER_PASSWORD },
+      daemon.ownerToken,
+    );
+    const temporary = await daemon.signIn("example-member", MEMBER_PASSWORD);
+    const changed = await daemon.call(
+      "POST",
+      "/auth/password",
+      { password: "example-member-own-password" },
+      temporary,
+    );
+    const member = ProfileSessionSchema.parse(changed.json).token;
+    expect(
+      (await daemon.call("PATCH", `/auth/triggers/${trigger.id}`, { paused: true }, member)).status,
+    ).toBe(404);
+    expect((await daemon.list())[0]?.paused).toBe(false);
   });
 });

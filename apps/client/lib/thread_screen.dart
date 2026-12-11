@@ -985,6 +985,44 @@ class _ThreadScreenState extends State<ThreadScreen>
     }
   }
 
+  Future<void> _editTrigger() async {
+    final Trigger? trigger = _trigger;
+    final String? token = widget.sessionToken;
+    if (trigger == null || token == null) return;
+    final Trigger? saved = await showDialog<Trigger>(
+      context: context,
+      builder: (BuildContext dialog) =>
+          TriggerForm(profiles: _profiles!, token: token, trigger: trigger),
+    );
+    if (saved != null && mounted) setState(() => _trigger = saved);
+  }
+
+  Future<void> _togglePauseTrigger() async {
+    final Trigger? trigger = _trigger;
+    final String? token = widget.sessionToken;
+    if (trigger == null || token == null) return;
+    try {
+      final Trigger saved = await _profiles!.updateTrigger(
+        token,
+        trigger.id,
+        paused: !trigger.paused,
+      );
+      if (mounted) setState(() => _trigger = saved);
+    } on Object {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              trigger.paused
+                  ? 'Could not resume the Trigger.'
+                  : 'Could not pause the Trigger.',
+            ),
+          ),
+        );
+      }
+    }
+  }
+
   Future<void> _deleteTrigger() async {
     final Trigger? trigger = _trigger;
     final String? token = widget.sessionToken;
@@ -1205,6 +1243,8 @@ class _ThreadScreenState extends State<ThreadScreen>
               trigger: openTrigger,
               onRunNow: () => unawaited(_runTriggerNow()),
               onDelete: () => unawaited(_deleteTrigger()),
+              onEdit: () => unawaited(_editTrigger()),
+              onTogglePause: () => unawaited(_togglePauseTrigger()),
             ),
         ];
         final List<Widget> turnStatus = <Widget>[

@@ -714,14 +714,14 @@ class ProfileClient {
         .toList(growable: false);
   }
 
-  /// Adds a daily Trigger. Throws [ProfileRequestFailure] with code
+  /// Adds a Trigger. Throws [ProfileRequestFailure] with code
   /// `invalid_request` or `unknown_agent` when the daemon refuses it.
   Future<Trigger> createTrigger(
     String token, {
     required String name,
     required String agentId,
     required String instructions,
-    required String time,
+    required TriggerSchedule schedule,
   }) async => Trigger.fromJson(
     await _request(
       '/auth/triggers',
@@ -731,7 +731,33 @@ class ProfileClient {
         'name': name,
         'agentId': agentId,
         'instructions': instructions,
-        'schedule': <String, Object?>{'kind': 'daily', 'time': time},
+        'schedule': schedule.toJson(),
+      },
+    ),
+  );
+
+  /// Changes the given fields of a Trigger; `paused` pauses or resumes it.
+  /// Throws [ProfileRequestFailure] with code `invalid_request` or
+  /// `unknown_agent` when the daemon refuses it.
+  Future<Trigger> updateTrigger(
+    String token,
+    String id, {
+    String? name,
+    String? agentId,
+    String? instructions,
+    TriggerSchedule? schedule,
+    bool? paused,
+  }) async => Trigger.fromJson(
+    await _request(
+      '/auth/triggers/$id',
+      token: token,
+      method: 'PATCH',
+      body: <String, Object?>{
+        'name': ?name,
+        'agentId': ?agentId,
+        'instructions': ?instructions,
+        'schedule': ?schedule?.toJson(),
+        'paused': ?paused,
       },
     ),
   );

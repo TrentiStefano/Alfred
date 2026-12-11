@@ -104,18 +104,25 @@ class TriggerRunCardView extends StatelessWidget {
   }
 }
 
-/// Heads a Trigger's Thread: what it is, with Run now and Delete.
+/// Heads a Trigger's Thread: what it is, with Run now, Edit, Pause or Resume,
+/// and Delete.
 class TriggerHeader extends StatelessWidget {
   const TriggerHeader({
     super.key,
     required this.trigger,
     required this.onRunNow,
     required this.onDelete,
+    required this.onEdit,
+    required this.onTogglePause,
   });
 
   final Trigger trigger;
   final VoidCallback onRunNow;
   final VoidCallback onDelete;
+  final VoidCallback onEdit;
+
+  /// Pauses the Trigger, or resumes it when it is paused.
+  final VoidCallback onTogglePause;
 
   @override
   Widget build(BuildContext context) {
@@ -131,7 +138,9 @@ class TriggerHeader extends StatelessWidget {
               const SizedBox(width: 8),
               Flexible(
                 child: Text(
-                  '${trigger.name}: ${trigger.agentName}, daily ${trigger.time}',
+                  '${trigger.name}: ${trigger.agentName}, '
+                  '${trigger.schedule.describe()}'
+                  '${trigger.paused ? ' (paused)' : ''}',
                   style: theme.textTheme.labelLarge,
                 ),
               ),
@@ -143,8 +152,18 @@ class TriggerHeader extends StatelessWidget {
             children: <Widget>[
               OutlinedButton(
                 key: const ValueKey<String>('trigger-run-now'),
-                onPressed: onRunNow,
+                onPressed: trigger.paused ? null : onRunNow,
                 child: const Text('Run now'),
+              ),
+              OutlinedButton(
+                key: const ValueKey<String>('trigger-edit'),
+                onPressed: onEdit,
+                child: const Text('Edit'),
+              ),
+              OutlinedButton(
+                key: const ValueKey<String>('trigger-pause'),
+                onPressed: onTogglePause,
+                child: Text(trigger.paused ? 'Resume' : 'Pause'),
               ),
               TextButton(
                 key: const ValueKey<String>('trigger-delete'),
