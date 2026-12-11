@@ -31,6 +31,7 @@ import type { ConnectorAttachments } from "./paperless-tools.ts";
 import type { ConnectorAccess, ConnectorExtension, RemoteConnectors } from "./remote-connectors.ts";
 import { SEARXNG_SEARCH_TOOL, agentHasTool, type ToolCatalog } from "./tool-catalog.ts";
 import { REAL_CLOCK, type ConnectorClock } from "./remote-connectors.ts";
+import { createAttachmentEventSource } from "./alfred-events.ts";
 import { createTriggerScheduler } from "./trigger-scheduler.ts";
 import { hostTimeZone } from "./trigger-schedule.ts";
 import { createEventDirectory, createPollSource, type EventSource } from "./trigger-events.ts";
@@ -401,6 +402,11 @@ export function openProfileRuntimes(
     timeZone: options.triggers?.timeZone ?? hostTimeZone(),
     sources: [
       ...(pollSource === undefined ? [] : [pollSource]),
+      createAttachmentEventSource({
+        attachments,
+        store: store.triggers,
+        onError: reportTriggerError,
+      }),
       ...(options.triggers?.sources ?? []),
     ],
     onError: reportTriggerError,

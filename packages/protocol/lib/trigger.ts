@@ -77,6 +77,34 @@ export const TriggerEventSourceViewSchema = TriggerEventSourceSchema.extend({
 });
 export type TriggerEventSourceView = z.infer<typeof TriggerEventSourceViewSchema>;
 
+/** The most Triggers a Profile can have. */
+export const TRIGGER_LIMIT_PER_PROFILE = 50;
+
+/** A Trigger that would run more often than this in one hour pauses itself. */
+export const TRIGGER_MAX_RUNS_PER_HOUR = 12;
+
+/** Which new Attachments fire a "New Attachment" Trigger: any, only photos, or only PDFs. */
+export const TriggerAttachmentFilterSchema = z.enum(["any", "photos", "pdfs"]);
+export type TriggerAttachmentFilter = z.infer<typeof TriggerAttachmentFilterSchema>;
+
+/**
+ * One of Alfred's own events, which needs no Connector. "New Attachment" fires when the Profile
+ * adds an Attachment (one made inside a Trigger run never counts), optionally only photos or only
+ * PDFs.
+ */
+export const TriggerAlfredEventSchema = z.strictObject({
+  key: z.literal("new_attachment"),
+  filter: TriggerAttachmentFilterSchema,
+});
+export type TriggerAlfredEvent = z.infer<typeof TriggerAlfredEventSchema>;
+
+/** An Alfred event source as a Profile sees it, with the words to show for it. */
+export const TriggerAlfredEventViewSchema = TriggerAlfredEventSchema.extend({
+  /** Such as "New Attachment (photos)". */
+  label: z.string().min(1),
+});
+export type TriggerAlfredEventView = z.infer<typeof TriggerAlfredEventViewSchema>;
+
 /** A Profile adds a Trigger for one of its own Agents, on a schedule or on a Connector event. */
 export const TriggerCreateRequestSchema = z
   .strictObject({
@@ -85,6 +113,8 @@ export const TriggerCreateRequestSchema = z
     instructions: TriggerInstructionsSchema,
     schedule: TriggerScheduleSchema.exactOptional(),
     event: TriggerEventSourceSchema.exactOptional(),
+    /** One of Alfred's own events, such as "New Attachment". */
+    alfredEvent: TriggerAlfredEventSchema.exactOptional(),
     /** Default `always`. */
     notify: TriggerNotifySchema.exactOptional(),
     /** Whether a notification carries the reply or the `notify` text; default `false`. */
@@ -92,9 +122,15 @@ export const TriggerCreateRequestSchema = z
     /** Default `false`. */
     postInMainChat: z.boolean().exactOptional(),
   })
-  .refine((request) => (request.schedule === undefined) !== (request.event === undefined), {
-    error: "A Trigger has exactly one source: a schedule or a Connector event.",
-  });
+  .refine(
+    (request) =>
+      [request.schedule, request.event, request.alfredEvent].filter(
+        (source) => source !== undefined,
+      ).length === 1,
+    {
+      error: "A Trigger has exactly one source: a schedule, a Connector event or an Alfred event.",
+    },
+  );
 export type TriggerCreateRequest = z.infer<typeof TriggerCreateRequestSchema>;
 
 /** Changes to a Trigger: any of its fields, and `paused` to pause or resume it. */
@@ -193,6 +229,8 @@ export const TriggerSchema = z.strictObject({
   schedule: TriggerScheduleSchema.exactOptional(),
   /** Set for a Connector event Trigger. */
   event: TriggerEventSourceViewSchema.exactOptional(),
+  /** Set for an Alfred event Trigger, such as "New Attachment". */
+  alfredEvent: TriggerAlfredEventViewSchema.exactOptional(),
   notify: TriggerNotifySchema,
   showContent: z.boolean(),
   /** Whether each finished run also posts a Trigger card in the Profile's Main Agent Thread. */
@@ -201,6 +239,8 @@ export const TriggerSchema = z.strictObject({
   threadId: z.string().min(1),
   /** A paused Trigger never runs until it is resumed. */
   paused: z.boolean(),
+  /** Why a Trigger paused itself, in plain words; absent when the Profile paused it. */
+  pausedReason: z.string().min(1).exactOptional(),
   /** A "once" Trigger that has run (or whose time has passed) has nothing left to do. */
   finished: z.boolean(),
   /** When it runs next, or `null` when nothing is due. */

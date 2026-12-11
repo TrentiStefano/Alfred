@@ -259,6 +259,7 @@ export function openAttachments(dataDir: string, options: AttachmentStoreOptions
   }
 
   const listeners = new Set<(profileId: string) => void>();
+  const addedListeners = new Set<(profileId: string, attachment: StoredAttachment) => void>();
   function notify(profileId: string): void {
     for (const listener of listeners) listener(profileId);
   }
@@ -331,7 +332,9 @@ export function openAttachments(dataDir: string, options: AttachmentStoreOptions
         row.truncated,
       );
       notify(profileId);
-      return toAttachment(row);
+      const added = toAttachment(row);
+      for (const listener of addedListeners) listener(profileId, added);
+      return added;
     },
 
     get,
@@ -466,6 +469,12 @@ export function openAttachments(dataDir: string, options: AttachmentStoreOptions
     onChange(listener: (profileId: string) => void): () => void {
       listeners.add(listener);
       return () => listeners.delete(listener);
+    },
+
+    /** Call `listener` with each Attachment as it is added to a Profile's store. */
+    onAdded(listener: (profileId: string, attachment: StoredAttachment) => void): () => void {
+      addedListeners.add(listener);
+      return () => addedListeners.delete(listener);
     },
 
     close(): void {

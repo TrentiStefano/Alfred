@@ -62,7 +62,7 @@ export function triggerNotification(
 }
 
 export interface TriggerNotifierOptions {
-  scheduler: Pick<TriggerScheduler, "onRunEnded">;
+  scheduler: Pick<TriggerScheduler, "onRunEnded"> & Partial<Pick<TriggerScheduler, "onPaused">>;
   store: Pick<TriggerStore, "noticeOf">;
   subscriptions: PushSubscriptionStore;
   keys: () => VapidKeys;
@@ -141,8 +141,27 @@ export function startTriggerNotifications(options: TriggerNotifierOptions): () =
         ),
     ).then(() => options.onSettled?.(ended.run.id));
   });
+  // A Trigger paused for running too often says so once, its reason being the message.
+  const unsubscribePaused = options.scheduler.onPaused?.(({ trigger, reason }) => {
+    const text = {
+      title: trigger.name.slice(0, 120),
+      body: cut(`${trigger.name} was paused. ${reason}`),
+    };
+    void Promise.all(
+      options.subscriptions
+        .targets(trigger.profileId)
+        .map((target) =>
+          deliver(
+            target,
+            triggerNotification(text, trigger.id, target.appOrigin),
+            trigger.id,
+          ).catch(onError),
+        ),
+    );
+  });
   return () => {
     stopped = true;
     unsubscribe();
+    unsubscribePaused?.();
   };
 }

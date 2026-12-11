@@ -1,4 +1,9 @@
-import type { TriggerRun, TriggerRunEvent, TriggerRunReason } from "@alfred/protocol";
+import {
+  TRIGGER_MAX_RUNS_PER_HOUR,
+  type TriggerRun,
+  type TriggerRunEvent,
+  type TriggerRunReason,
+} from "@alfred/protocol";
 import { MAIN_AGENT_ID } from "./agent-config.ts";
 import type { AgentRuntime, TriggerRunOutcome } from "./agent-runtime.ts";
 import type { ApprovalStore } from "./approvals.ts";
@@ -19,6 +24,14 @@ import { sanitizeErrorMessage } from "./sanitize-error.ts";
 const MAX_WAIT_MS = 60 * 60 * 1000;
 /** How long to wait before trying again when a run could not start, such as during a host update. */
 const RETRY_MS = 60 * 1000;
+
+const HOUR_MS = 60 * 60 * 1000;
+
+/** A Trigger the scheduler paused because it ran too often, as the notifier hears it. */
+export interface TriggerPaused {
+  trigger: StoredTrigger;
+  reason: string;
+}
 
 /** A run that just ended, as the notifier hears it. */
 export interface TriggerRunEnded {
@@ -58,6 +71,31 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
   /** Set while due Triggers are being started; the pass plans the next wait itself when done. */
   let passing = false;
   const endListeners = new Set<(ended: TriggerRunEnded) => void>();
+  const pauseListeners = new Set<(paused: TriggerPaused) => void>();
+
+  /**
+   * Whether the Trigger already ran its limit in the last hour (since it was last resumed or
+   * edited); if so it is paused with a reason, and the listeners hear it once.
+   */
+  function pausedForRunningTooOften(trigger: StoredTrigger): boolean {
+    const now = clock.now();
+    const since = Math.max(now - HOUR_MS, trigger.updatedAt);
+    const recent = store
+      .runs(trigger.id)
+      .filter((run) => Date.parse(run.startedAt) >= since).length;
+    if (recent < TRIGGER_MAX_RUNS_PER_HOUR) return false;
+    const reason = `It ran more than ${String(TRIGGER_MAX_RUNS_PER_HOUR)} times in one hour, so it was paused.`;
+    if (store.pauseWithReason(trigger.profileId, trigger.id, reason, now)) {
+      for (const listener of [...pauseListeners]) {
+        try {
+          listener({ trigger, reason });
+        } catch (listenerError) {
+          options.onError(listenerError);
+        }
+      }
+    }
+    return true;
+  }
 
   /** Record how a run ended and tell the listeners, once: a run that had ended already is left alone. */
   function finish(
@@ -127,6 +165,7 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
     scheduledFor?: number,
     event?: TriggerRunEvent,
   ): Promise<StoredTriggerRun | undefined> {
+    if (pausedForRunningTooOften(trigger)) return undefined;
     const leave = admission?.enter();
     if (admission !== undefined && leave === undefined) return undefined;
     const run = store.startRun(trigger, reason, clock.now(), scheduledFor, event);
@@ -348,10 +387,11 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
     eventTriggers: () => store.active().filter((trigger) => trigger.event !== undefined),
     async emit(batch) {
       const trigger = store.active().find((candidate) => candidate.id === batch.triggerId);
-      if (trigger?.event === undefined) return false;
+      const source = trigger?.event ?? trigger?.alfredEvent;
+      if (trigger === undefined || source === undefined) return false;
       const run = await begin(trigger, "event", undefined, {
         name: batch.eventName,
-        connectorName: trigger.event.connectorName,
+        connectorName: trigger.event?.connectorName ?? "Alfred",
         items: batch.items,
       });
       return run !== undefined;
@@ -369,6 +409,12 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
     onRunEnded(listener: (ended: TriggerRunEnded) => void): () => void {
       endListeners.add(listener);
       return () => endListeners.delete(listener);
+    },
+
+    /** Hear each Trigger the scheduler pauses for running too often; returns a function that stops listening. */
+    onPaused(listener: (paused: TriggerPaused) => void): () => void {
+      pauseListeners.add(listener);
+      return () => pauseListeners.delete(listener);
     },
 
     /** Start running Triggers, admitting their runs through `workAdmission` when given. */

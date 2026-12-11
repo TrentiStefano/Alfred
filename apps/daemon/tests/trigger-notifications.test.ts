@@ -19,6 +19,7 @@ import {
   ProfileSessionSchema,
   TriggerRunsListSchema,
   TriggerSchema,
+  TriggersListSchema,
   createHelloMessage,
   createSubmitMessage,
   parseDaemonMessage,
@@ -412,6 +413,38 @@ describe("Trigger notifications", () => {
     await until(() => daemon.chatResult[0]);
     expect(daemon.chatResult).toEqual(["error"]);
     expect(await daemon.quiet()).toBe(0);
+  });
+
+  it("pauses a Trigger on its 13th run in an hour, notifies once and shows why", async () => {
+    const daemon = await startDaemon(Array.from({ length: 12 }, () => fauxAssistantMessage("Ok.")));
+    const trigger = await daemon.create({ notify: "never" });
+    for (let run = 0; run < 12; run += 1) await daemon.runAndFinish(trigger.id);
+    expect(await daemon.quiet()).toBe(0);
+
+    const thirteenth = await daemon.call("POST", `/auth/triggers/${trigger.id}/run`);
+    expect(thirteenth.status).toBe(409);
+    expect(thirteenth.json).toEqual({ error: "paused" });
+    const [push] = await daemon.pushes();
+    expect(push?.message.title).toBe("Morning Briefing");
+    expect(push?.message.body).toContain("paused");
+
+    const listed = TriggersListSchema.parse((await daemon.call("GET", "/auth/triggers")).json);
+    const shown = listed.triggers.find((item) => item.id === trigger.id);
+    expect(shown?.paused).toBe(true);
+    expect(shown?.pausedReason).toContain("more than 12 times in one hour");
+    const runs = TriggerRunsListSchema.parse(
+      (await daemon.call("GET", `/auth/triggers/${trigger.id}/runs`)).json,
+    ).runs;
+    expect(runs).toHaveLength(12);
+
+    // A further attempt does not notify again, and resuming clears the reason.
+    expect((await daemon.call("POST", `/auth/triggers/${trigger.id}/run`)).status).toBe(409);
+    expect(daemon.push.received).toHaveLength(1);
+    const resumed = TriggerSchema.parse(
+      (await daemon.call("PATCH", `/auth/triggers/${trigger.id}`, { paused: false })).json,
+    );
+    expect(resumed.paused).toBe(false);
+    expect(resumed.pausedReason).toBeUndefined();
   });
 
   it("refuses an unknown notify setting", async () => {

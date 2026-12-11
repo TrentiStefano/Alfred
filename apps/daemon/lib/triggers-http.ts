@@ -7,7 +7,7 @@ import {
 } from "@alfred/protocol";
 import { bearerToken, readJson } from "./profile-http.ts";
 import type { ProfileAccess } from "./profiles.ts";
-import type { StoredTrigger, StoredTriggerRun } from "./triggers.ts";
+import { TriggerLimitError, type StoredTrigger, type StoredTriggerRun } from "./triggers.ts";
 
 type Reply = (status: number, payload: unknown) => void;
 
@@ -66,7 +66,9 @@ export function triggersHttp(
       instructions: trigger.instructions,
       ...(trigger.schedule === undefined ? {} : { schedule: trigger.schedule }),
       ...(trigger.event === undefined ? {} : { event: trigger.event }),
+      ...(trigger.alfredEvent === undefined ? {} : { alfredEvent: trigger.alfredEvent }),
       paused: trigger.paused,
+      ...(trigger.pausedReason === undefined ? {} : { pausedReason: trigger.pausedReason }),
       finished: profiles.triggers?.finished(trigger) ?? false,
       notify: trigger.notify,
       showContent: trigger.showContent,
@@ -113,7 +115,12 @@ export function triggersHttp(
           return;
         }
         if (parsed.data.event === undefined) {
-          reply(201, shown(store.triggers.create(profileId, parsed.data, now())));
+          try {
+            reply(201, shown(store.triggers.create(profileId, parsed.data, now())));
+          } catch (error) {
+            if (!(error instanceof TriggerLimitError)) throw error;
+            reply(409, { error: error.code, message: error.message });
+          }
           return;
         }
         // A Connector event Trigger reaches only Connectors its Agent may use, and only named events.
@@ -127,7 +134,14 @@ export function triggersHttp(
           reply(error === "connector_not_available" ? 403 : 400, { error });
           return;
         }
-        const created = store.triggers.create(profileId, parsed.data, now(), chosen.view);
+        let created: StoredTrigger;
+        try {
+          created = store.triggers.create(profileId, parsed.data, now(), chosen.view);
+        } catch (error) {
+          if (!(error instanceof TriggerLimitError)) throw error;
+          reply(409, { error: error.code, message: error.message });
+          return;
+        }
         // What exists now is recorded as seen, so the Trigger only runs for what comes later.
         await profiles.triggerEvents?.baseline(created);
         reply(201, shown(created));
@@ -152,7 +166,8 @@ export function triggersHttp(
     if (action === undefined && method === "PATCH") {
       const parsed = TriggerUpdateRequestSchema.safeParse(await readJson(req));
       // A Connector event Trigger keeps its event: it never gains a schedule.
-      if (!parsed.success || (trigger.event !== undefined && parsed.data.schedule !== undefined)) {
+      const hasEvent = trigger.event !== undefined || trigger.alfredEvent !== undefined;
+      if (!parsed.success || (hasEvent && parsed.data.schedule !== undefined)) {
         reply(400, { error: "invalid_request" });
         return;
       }
@@ -176,7 +191,9 @@ export function triggersHttp(
       }
       const run = await profiles.triggers?.runNow(trigger);
       if (run === undefined) {
-        reply(409, { error: "preparing_update" });
+        // Running too often paused it just now.
+        const latest = store.triggers.get(profileId, trigger.id);
+        reply(409, { error: latest?.paused === true ? "paused" : "preparing_update" });
         return;
       }
       reply(202, publicRun(store.triggers.run(run.id) as StoredTriggerRun));
