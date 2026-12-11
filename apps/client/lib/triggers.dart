@@ -74,7 +74,8 @@ class TriggerRun {
 class TriggerSchedule {
   const TriggerSchedule({
     required this.kind,
-    required this.time,
+    this.time = '',
+    this.every,
     this.days = const <int>[],
     this.months = const <int>[],
     this.day,
@@ -112,14 +113,18 @@ class TriggerSchedule {
         time: data['time']! as String,
         date: data['date']! as String,
       ),
+      'hourly' => TriggerSchedule(kind: kind, every: data['every']! as int),
       _ => throw FormatException('Unknown schedule: $kind'),
     };
   }
 
   final String kind;
 
-  /// `HH:MM`.
+  /// `HH:MM`; empty on an hourly schedule.
   final String time;
+
+  /// The hours between runs of an hourly schedule, 1 to 12.
+  final int? every;
 
   /// Weekdays, 1 (Monday) to 7 (Sunday).
   final List<int> days;
@@ -151,6 +156,7 @@ class TriggerSchedule {
       'time': time,
     },
     'once' => <String, Object?>{'kind': kind, 'date': date, 'time': time},
+    'hourly' => <String, Object?>{'kind': kind, 'every': every},
     _ => <String, Object?>{'kind': kind, 'time': time},
   };
 
@@ -162,6 +168,7 @@ class TriggerSchedule {
           '${months.map((int m) => _months[m - 1]).join(', ')} $time',
     'yearly' => 'every year on $day ${_months[month! - 1]} $time',
     'once' => 'once on $date $time',
+    'hourly' => every == 1 ? 'every hour' : 'every $every hours',
     _ => 'daily $time',
   };
 }

@@ -253,6 +253,7 @@ Future<void> _fillBasics(WidgetTester tester) async {
 }
 
 Future<void> _pick(WidgetTester tester, String key, String text) async {
+  await tester.ensureVisible(find.byKey(ValueKey<String>(key)));
   await tester.tap(find.byKey(ValueKey<String>(key)));
   await tester.pumpAndSettle();
   await tester.tap(find.text(text).last);

@@ -82,6 +82,28 @@ describe("schedule kinds", () => {
     expect(after(once, "2026-10-01T00:00:00Z", rome)).toBe("2026-10-25T06:30:00.000Z");
   });
 
+  it("runs every N hours on the hour, counted from local midnight", () => {
+    const every4: TriggerSchedule = { kind: "hourly", every: 4 };
+    expect(after(every4, "2026-03-02T05:10:00Z")).toBe("2026-03-02T08:00:00.000Z");
+    expect(after(every4, "2026-03-02T08:00:00Z")).toBe("2026-03-02T12:00:00.000Z");
+    expect(after(every4, "2026-03-02T21:00:00Z")).toBe("2026-03-03T00:00:00.000Z");
+    expect(after({ kind: "hourly", every: 1 }, "2026-03-02T05:00:00Z")).toBe(
+      "2026-03-02T06:00:00.000Z",
+    );
+    // The host's zone decides the hours; a half-hour zone still runs on its own hour.
+    expect(after(every4, "2026-03-02T05:10:00Z", "Asia/Kolkata")).toBe("2026-03-02T06:30:00.000Z");
+    expect(
+      latestDue(
+        every4,
+        Date.parse("2026-03-02T01:00:00Z"),
+        Date.parse("2026-03-02T09:30:00Z"),
+        "UTC",
+      ),
+    ).toBe(Date.parse("2026-03-02T08:00:00Z"));
+    // Clocks going forward in Rome skip 02:00 local; the next multiple of 4 is still 04:00.
+    expect(after(every4, "2026-03-29T00:30:00Z", "Europe/Rome")).toBe("2026-03-29T02:00:00.000Z");
+  });
+
   it("rejects schedules the protocol does not allow", () => {
     for (const bad of [
       { kind: "weekdays", days: [], time: "07:30" },
@@ -92,6 +114,9 @@ describe("schedule kinds", () => {
       { kind: "yearly", month: 1, day: 0, time: "07:30" },
       { kind: "once", date: "2026-13-01", time: "07:30" },
       { kind: "once", date: "tomorrow", time: "07:30" },
+      { kind: "hourly", every: 0 },
+      { kind: "hourly", every: 13 },
+      { kind: "hourly", every: 1.5 },
     ]) {
       expect(TriggerScheduleSchema.safeParse(bad).success).toBe(false);
     }

@@ -5,6 +5,7 @@ import 'package:phosphor_icons/phosphor_icons.dart';
 
 import 'profile_client.dart';
 import 'trigger_schedule_fields.dart';
+import 'trigger_templates.dart';
 import 'trigger_notify_section.dart';
 import 'trigger_event_picker.dart';
 import 'trigger_webhook_section.dart';
@@ -241,6 +242,9 @@ class _TriggerFormState extends State<TriggerForm> {
   late bool _onWebhook = widget.trigger?.isWebhook ?? false;
   TriggerEventChoice? _event;
   late bool _postInMainChat = widget.trigger?.postInMainChat ?? false;
+
+  /// Bumped when a template replaces the schedule, so its fields start over.
+  int _scheduleEpoch = 0;
   bool _submitted = false;
   bool _busy = false;
   String? _error;
@@ -256,6 +260,19 @@ class _TriggerFormState extends State<TriggerForm> {
     _name.dispose();
     _instructions.dispose();
     super.dispose();
+  }
+
+  void _applyTemplate(TriggerTemplate template) {
+    setState(() {
+      _name.text = template.name;
+      _instructions.text = template.instructions;
+      _onEvent = false;
+      _onWebhook = false;
+      _schedule = template.schedule;
+      _notify = template.notify;
+      _showContent = false;
+      _scheduleEpoch++;
+    });
   }
 
   Future<void> _loadAgents() async {
@@ -361,6 +378,10 @@ class _TriggerFormState extends State<TriggerForm> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
+              if (widget.trigger == null) ...<Widget>[
+                TriggerTemplatePicker(onPicked: _applyTemplate),
+                const SizedBox(height: 12),
+              ],
               TextField(
                 key: const ValueKey<String>('trigger-name'),
                 controller: _name,
@@ -441,7 +462,10 @@ class _TriggerFormState extends State<TriggerForm> {
                 if (widget.trigger == null) const TriggerWebhookNote(),
               ] else if (!_onEvent)
                 TriggerScheduleFields(
-                  initial: widget.trigger?.schedule,
+                  key: ValueKey<String>('schedule-$_scheduleEpoch'),
+                  initial: _scheduleEpoch == 0
+                      ? widget.trigger?.schedule
+                      : _schedule,
                   showErrors: _submitted,
                   onChanged: (TriggerSchedule? schedule) =>
                       setState(() => _schedule = schedule),
@@ -455,6 +479,7 @@ class _TriggerFormState extends State<TriggerForm> {
                 ),
               const SizedBox(height: 16),
               TriggerNotifySection(
+                key: ValueKey<String>('notify-$_scheduleEpoch'),
                 notify: _notify,
                 showContent: _showContent,
                 onNotify: (String value) => setState(() => _notify = value),
