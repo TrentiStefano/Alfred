@@ -13,7 +13,11 @@ type Reply = (status: number, payload: unknown) => void;
 
 /** Whether `path` is one of the routes {@link triggersHttp} serves. */
 export function isTriggersPath(path: string): boolean {
-  return path === "/auth/triggers" || path.startsWith("/auth/triggers/");
+  return (
+    path === "/auth/triggers" ||
+    path.startsWith("/auth/triggers/") ||
+    path === "/auth/trigger-events"
+  );
 }
 
 /** A run as its Profile sees it, without the daemon's own bookkeeping. */
@@ -27,11 +31,13 @@ function publicRun(run: StoredTriggerRun): TriggerRun {
     ...(run.finishedAt === undefined ? {} : { finishedAt: run.finishedAt }),
     status: run.status,
     ...(run.error === undefined ? {} : { error: run.error }),
+    ...(run.event === undefined ? {} : { event: run.event }),
   };
 }
 
 /**
  * Each Profile's own Triggers; another Profile's, the Owner's included, are never found:
+ * - `GET /auth/trigger-events` lists the named Connector events it may pick;
  * - `GET /auth/triggers` lists them, and `POST /auth/triggers` adds one for one of its Agents;
  * - `PATCH /auth/triggers/:id` changes any of its fields, and pauses or resumes it with `paused`;
  * - `DELETE /auth/triggers/:id` stops one for good, keeping its Thread;
@@ -39,7 +45,10 @@ function publicRun(run: StoredTriggerRun): TriggerRun {
  * - `GET /auth/triggers/:id/runs` lists its runs, newest first.
  */
 export function triggersHttp(
-  profiles: Pick<ProfileAccess, "store" | "agentsOf" | "triggers" | "triggerClock">,
+  profiles: Pick<
+    ProfileAccess,
+    "store" | "agentsOf" | "triggers" | "triggerClock" | "triggerEvents"
+  >,
 ) {
   const { store } = profiles;
   const now = () => profiles.triggerClock?.now() ?? Date.now();
@@ -55,7 +64,8 @@ export function triggersHttp(
       agentId: trigger.agentId,
       agentName: appearance?.name ?? agent?.name ?? trigger.agentId,
       instructions: trigger.instructions,
-      schedule: trigger.schedule,
+      ...(trigger.schedule === undefined ? {} : { schedule: trigger.schedule }),
+      ...(trigger.event === undefined ? {} : { event: trigger.event }),
       paused: trigger.paused,
       finished: profiles.triggers?.finished(trigger) ?? false,
       notify: trigger.notify,
@@ -77,6 +87,15 @@ export function triggersHttp(
     const profileId = identity.id;
     const method = req.method ?? "GET";
 
+    if (path === "/auth/trigger-events") {
+      if (method !== "GET") {
+        reply(405, { error: "method_not_allowed" });
+        return;
+      }
+      reply(200, profiles.triggerEvents?.directory.catalog(profileId) ?? { connectors: [] });
+      return;
+    }
+
     if (path === "/auth/triggers") {
       if (method === "GET") {
         reply(200, { triggers: store.triggers.list(profileId).map(shown) });
@@ -92,7 +111,25 @@ export function triggersHttp(
           reply(400, { error: "unknown_agent" });
           return;
         }
-        reply(201, shown(store.triggers.create(profileId, parsed.data, now())));
+        if (parsed.data.event === undefined) {
+          reply(201, shown(store.triggers.create(profileId, parsed.data, now())));
+          return;
+        }
+        // A Connector event Trigger reaches only Connectors its Agent may use, and only named events.
+        const chosen = profiles.triggerEvents?.directory.resolve(
+          profileId,
+          parsed.data.agentId,
+          parsed.data.event,
+        );
+        if (chosen === undefined || !chosen.ok) {
+          const error = chosen?.error ?? "connector_not_available";
+          reply(error === "connector_not_available" ? 403 : 400, { error });
+          return;
+        }
+        const created = store.triggers.create(profileId, parsed.data, now(), chosen.view);
+        // What exists now is recorded as seen, so the Trigger only runs for what comes later.
+        await profiles.triggerEvents?.baseline(created);
+        reply(201, shown(created));
         return;
       }
       reply(405, { error: "method_not_allowed" });
@@ -113,7 +150,8 @@ export function triggersHttp(
     }
     if (action === undefined && method === "PATCH") {
       const parsed = TriggerUpdateRequestSchema.safeParse(await readJson(req));
-      if (!parsed.success) {
+      // A Connector event Trigger keeps its event: it never gains a schedule.
+      if (!parsed.success || (trigger.event !== undefined && parsed.data.schedule !== undefined)) {
         reply(400, { error: "invalid_request" });
         return;
       }

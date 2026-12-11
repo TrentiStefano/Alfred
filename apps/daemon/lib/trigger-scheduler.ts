@@ -1,7 +1,8 @@
-import type { TriggerRun, TriggerRunReason } from "@alfred/protocol";
+import type { TriggerRun, TriggerRunEvent, TriggerRunReason } from "@alfred/protocol";
 import type { AgentRuntime, TriggerRunOutcome } from "./agent-runtime.ts";
 import type { ConnectorClock } from "./remote-connectors.ts";
 import { latestDue, nextDue } from "./trigger-schedule.ts";
+import type { EventSink, EventSource } from "./trigger-events.ts";
 import type { StoredTrigger, StoredTriggerRun, TriggerStore } from "./triggers.ts";
 import type { WorkAdmission } from "./work-admission.ts";
 import { sanitizeErrorMessage } from "./sanitize-error.ts";
@@ -27,6 +28,8 @@ export interface TriggerSchedulerOptions {
   hasAgent(profileId: string, agentId: string): boolean;
   clock: ConnectorClock;
   timeZone: string;
+  /** What brings Connector events: each source hands its events to the same run path. */
+  sources?: readonly EventSource[];
   onError(error: unknown): void;
 }
 
@@ -66,14 +69,14 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
 
   /** When `trigger` runs next: the first due time after the last one handled. */
   function nextRunAt(trigger: StoredTrigger): number | undefined {
-    if (trigger.deleted || trigger.paused) return undefined;
+    if (trigger.deleted || trigger.paused || trigger.schedule === undefined) return undefined;
     return nextDue(trigger.schedule, trigger.lastDueAt ?? trigger.createdAt, timeZone);
   }
 
   /** Whether a "once" Trigger has nothing left to run, a paused one included. */
   function finished(trigger: StoredTrigger): boolean {
     return (
-      trigger.schedule.kind === "once" &&
+      trigger.schedule?.kind === "once" &&
       nextDue(trigger.schedule, trigger.lastDueAt ?? trigger.createdAt, timeZone) === undefined
     );
   }
@@ -83,10 +86,11 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
     trigger: StoredTrigger,
     reason: TriggerRunReason,
     scheduledFor?: number,
+    event?: TriggerRunEvent,
   ): Promise<StoredTriggerRun | undefined> {
     const leave = admission?.enter();
     if (admission !== undefined && leave === undefined) return undefined;
-    const run = store.startRun(trigger, reason, clock.now(), scheduledFor);
+    const run = store.startRun(trigger, reason, clock.now(), scheduledFor, event);
     try {
       if (!options.hasAgent(trigger.profileId, trigger.agentId)) {
         finish(trigger, run.id, "failed", "Its Agent no longer exists.");
@@ -107,6 +111,7 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
             triggerName: trigger.name,
             reason,
             ...(run.scheduledFor === undefined ? {} : { scheduledFor: run.scheduledFor }),
+            ...(event === undefined ? {} : { event }),
           },
           instructions: trigger.instructions,
         },
@@ -158,6 +163,7 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
     try {
       const now = clock.now();
       for (const trigger of store.active()) {
+        if (trigger.schedule === undefined) continue;
         const due = latestDue(
           trigger.schedule,
           trigger.lastDueAt ?? trigger.createdAt,
@@ -213,6 +219,21 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
     if (!passing) arm();
   });
 
+  /** The one path from an event with items to a run, whatever source brought it. */
+  const sink: EventSink = {
+    eventTriggers: () => store.active().filter((trigger) => trigger.event !== undefined),
+    async emit(batch) {
+      const trigger = store.active().find((candidate) => candidate.id === batch.triggerId);
+      if (trigger?.event === undefined) return false;
+      const run = await begin(trigger, "event", undefined, {
+        name: batch.eventName,
+        connectorName: trigger.event.connectorName,
+        items: batch.items,
+      });
+      return run !== undefined;
+    },
+  };
+
   return {
     nextRunAt,
     finished,
@@ -228,6 +249,7 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
       if (started || stopped) return;
       started = true;
       admission = workAdmission;
+      for (const source of options.sources ?? []) source.start(sink);
       // Planned at once, so a due time that comes while old runs are rejoined is not missed.
       arm();
       void rejoin()
@@ -248,6 +270,7 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
 
     stop(): void {
       stopped = true;
+      for (const source of options.sources ?? []) source.stop();
       unsubscribe();
       if (timer !== undefined) clock.clearTimeout(timer);
       timer = undefined;

@@ -798,8 +798,18 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Jul').last);
       await tester.pumpAndSettle();
+      await tester.ensureVisible(
+        find.byKey(const ValueKey<String>('trigger-year-day')),
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey<String>('trigger-year-day')));
       await tester.pumpAndSettle();
+      // The menu opens on the day chosen so far; on a phone the 4th may be scrolled away.
+      await tester.scrollUntilVisible(
+        find.text('4'),
+        -100,
+        scrollable: find.byType(Scrollable).last,
+      );
       await tester.tap(find.text('4').last);
       await tester.pumpAndSettle();
       await save(tester);
@@ -933,6 +943,8 @@ void main() {
           'day': 'last',
           'time': '09:15',
         },
+        'notify': 'always',
+        'showContent': false,
       });
       expect(find.text('Edit Trigger'), findsNothing);
       expect(find.textContaining('Month end'), findsOneWidget);

@@ -6,6 +6,10 @@ import {
   type TriggerCreateRequest,
   type TriggerUpdateRequest,
   type TriggerNotify,
+  TriggerEventSourceViewSchema,
+  TriggerRunEventSchema,
+  type TriggerEventSourceView,
+  type TriggerRunEvent,
   type TriggerRun,
   type TriggerRunReason,
   type TriggerRunStatus,
@@ -29,7 +33,12 @@ export interface StoredTrigger {
   name: string;
   agentId: string;
   instructions: string;
-  schedule: TriggerSchedule;
+  /** Set for a scheduled Trigger; a Connector event Trigger has `event` instead. */
+  schedule: TriggerSchedule | undefined;
+  /** Set for a Connector event Trigger. */
+  event: TriggerEventSourceView | undefined;
+  /** Whether what the Connector already had is recorded as seen, so only newer items fire. */
+  baselined: boolean;
   threadId: string;
   notify: TriggerNotify;
   showContent: boolean;
@@ -57,6 +66,8 @@ interface TriggerRow {
   paused: number;
   notify: string | null;
   show_content: number | null;
+  event: string | null;
+  baselined: number;
 }
 
 interface RunRow {
@@ -69,6 +80,7 @@ interface RunRow {
   finished_at: number | null;
   status: string;
   error: string | null;
+  event: string | null;
 }
 
 /** A run as the daemon keeps it, with the Profile it belongs to. */
@@ -83,7 +95,11 @@ function toTrigger(row: TriggerRow): StoredTrigger {
     name: row.name,
     agentId: row.agent_id,
     instructions: row.instructions,
-    schedule: TriggerScheduleSchema.parse(JSON.parse(row.schedule)),
+    schedule:
+      row.event === null ? TriggerScheduleSchema.parse(JSON.parse(row.schedule)) : undefined,
+    event:
+      row.event === null ? undefined : TriggerEventSourceViewSchema.parse(JSON.parse(row.event)),
+    baselined: row.baselined === 1,
     threadId: triggerThreadId(row.id),
     notify: TriggerNotifySchema.catch("always").parse(row.notify),
     showContent: row.show_content === 1,
@@ -108,6 +124,7 @@ function toRun(row: RunRow): StoredTriggerRun {
     ...(row.finished_at === null ? {} : { finishedAt: new Date(row.finished_at).toISOString() }),
     status: row.status as TriggerRunStatus,
     ...(row.error === null ? {} : { error: row.error }),
+    ...(row.event === null ? {} : { event: TriggerRunEventSchema.parse(JSON.parse(row.event)) }),
   };
 }
 
@@ -145,6 +162,24 @@ export function createTriggerStore(db: DatabaseSync) {
   if (!columns.includes("show_content")) {
     db.exec("ALTER TABLE triggers ADD COLUMN show_content INTEGER NOT NULL DEFAULT 0");
   }
+  // Event sources came after the first release of these tables.
+  const hasColumn = (table: string, column: string) =>
+    (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some(
+      (info) => info.name === column,
+    );
+  if (!hasColumn("triggers", "event")) {
+    db.exec("ALTER TABLE triggers ADD COLUMN event TEXT");
+    db.exec("ALTER TABLE triggers ADD COLUMN baselined INTEGER NOT NULL DEFAULT 0");
+  }
+  if (!hasColumn("trigger_runs", "event")) {
+    db.exec("ALTER TABLE trigger_runs ADD COLUMN event TEXT");
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS trigger_event_seen (
+      trigger_id TEXT NOT NULL REFERENCES triggers(id), item_id TEXT NOT NULL,
+      PRIMARY KEY (trigger_id, item_id)
+    );
+  `);
   // What the Agent said with `notify` during a run: at most one per run, the last call.
   db.exec(`
     CREATE TABLE IF NOT EXISTS trigger_notices (
@@ -164,22 +199,30 @@ export function createTriggerStore(db: DatabaseSync) {
   }
 
   return {
-    create(profileId: string, request: TriggerCreateRequest, at: number): StoredTrigger {
+    /** Add a Trigger; an event Trigger comes with its `event` source as it is shown. */
+    create(
+      profileId: string,
+      request: TriggerCreateRequest,
+      at: number,
+      event?: TriggerEventSourceView,
+    ): StoredTrigger {
       const id = randomUUID();
       db.prepare(
-        `INSERT INTO triggers (id, profile_id, name, agent_id, instructions, schedule, created_at, updated_at, notify, show_content)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO triggers (id, profile_id, name, agent_id, instructions, schedule, created_at, updated_at, notify, show_content, event)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         id,
         profileId,
         request.name,
         request.agentId,
         request.instructions,
-        JSON.stringify(request.schedule),
+        // An event Trigger has no schedule; the column predates event sources.
+        JSON.stringify(request.schedule ?? null),
         at,
         at,
         request.notify ?? "always",
         request.showContent === true ? 1 : 0,
+        event === undefined ? null : JSON.stringify(event),
       );
       changed();
       return get(profileId, id) as StoredTrigger;
@@ -238,7 +281,7 @@ export function createTriggerStore(db: DatabaseSync) {
         next.name,
         next.agentId,
         next.instructions,
-        JSON.stringify(next.schedule),
+        JSON.stringify(next.schedule ?? null),
         next.paused ? 1 : 0,
         next.notify,
         next.showContent ? 1 : 0,
@@ -279,14 +322,46 @@ export function createTriggerStore(db: DatabaseSync) {
       reason: TriggerRunReason,
       at: number,
       scheduledFor?: number,
+      event?: TriggerRunEvent,
     ): StoredTriggerRun {
       const id = randomUUID();
       db.prepare(
-        `INSERT INTO trigger_runs (id, trigger_id, profile_id, reason, scheduled_for, started_at, status)
-         VALUES (?, ?, ?, ?, ?, ?, 'running')`,
-      ).run(id, trigger.id, trigger.profileId, reason, scheduledFor ?? null, at);
+        `INSERT INTO trigger_runs (id, trigger_id, profile_id, reason, scheduled_for, started_at, status, event)
+         VALUES (?, ?, ?, ?, ?, ?, 'running', ?)`,
+      ).run(
+        id,
+        trigger.id,
+        trigger.profileId,
+        reason,
+        scheduledFor ?? null,
+        at,
+        event === undefined ? null : JSON.stringify(event),
+      );
       changed();
       return this.run(id) as StoredTriggerRun;
+    },
+
+    /** The ids of the items an event Trigger already saw. */
+    seenItems(triggerId: string): Set<string> {
+      return new Set(
+        (
+          db
+            .prepare("SELECT item_id FROM trigger_event_seen WHERE trigger_id = ?")
+            .all(triggerId) as { item_id: string }[]
+        ).map((row) => row.item_id),
+      );
+    },
+
+    markSeen(triggerId: string, itemIds: readonly string[]): void {
+      const insert = db.prepare(
+        "INSERT OR IGNORE INTO trigger_event_seen (trigger_id, item_id) VALUES (?, ?)",
+      );
+      for (const itemId of itemIds) insert.run(triggerId, itemId);
+    },
+
+    /** Record that what the Connector already had is seen. */
+    markBaselined(triggerId: string): void {
+      db.prepare("UPDATE triggers SET baselined = 1 WHERE id = ?").run(triggerId);
     },
 
     /** End a run still going; `false` when it had ended already. */

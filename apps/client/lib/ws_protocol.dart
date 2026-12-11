@@ -720,6 +720,93 @@ class HandoffSuggestion {
   }
 }
 
+/// One item an event brought, such as a calendar event or a to-do.
+class TriggerEventItem {
+  const TriggerEventItem({
+    required this.id,
+    required this.title,
+    this.at,
+    this.detail,
+  });
+
+  final String id;
+  final String title;
+
+  /// When the item starts or is due, as an ISO-8601 timestamp.
+  final String? at;
+  final String? detail;
+
+  static TriggerEventItem fromJsonObject(Object? decoded, String context) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{'id', 'title', 'at', 'detail'},
+      context: context,
+    );
+    final Object? title = map['title'];
+    if (title is! String) {
+      throw FormatException('$context.title must be a string.');
+    }
+    return TriggerEventItem(
+      id: _expectNonEmptyString(map['id'], '$context.id'),
+      title: title,
+      at: _expectOptionalNonEmptyString(map['at'], '$context.at'),
+      detail: map['detail'] as String?,
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'id': id,
+    'title': title,
+    if (at != null) 'at': at,
+    if (detail != null) 'detail': detail,
+  };
+}
+
+/// The event behind a run an event started, with every item it brought.
+class TriggerRunEvent {
+  const TriggerRunEvent({
+    required this.name,
+    required this.items,
+    this.connectorName,
+  });
+
+  /// The event's name, such as "Event starts in 15 minutes".
+  final String name;
+  final String? connectorName;
+  final List<TriggerEventItem> items;
+
+  static TriggerRunEvent fromJsonObject(Object? decoded, String context) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{'name', 'connectorName', 'items'},
+      context: context,
+    );
+    final Object? rawItems = map['items'];
+    if (rawItems is! List<Object?>) {
+      throw FormatException('$context.items must be a list.');
+    }
+    return TriggerRunEvent(
+      name: _expectNonEmptyString(map['name'], '$context.name'),
+      connectorName: _expectOptionalNonEmptyString(
+        map['connectorName'],
+        '$context.connectorName',
+      ),
+      items: <TriggerEventItem>[
+        for (int i = 0; i < rawItems.length; i++)
+          TriggerEventItem.fromJsonObject(rawItems[i], '$context.items[$i]'),
+      ],
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'name': name,
+    if (connectorName != null) 'connectorName': connectorName,
+    'items': <Object?>[
+      for (final TriggerEventItem item in items) item.toJson(),
+    ],
+  };
+}
+
 /// What a run card at the start of a run in a Trigger's Thread says: which
 /// Trigger, when and why. Its status comes from the Trigger's runs list.
 class TriggerRunCard {
@@ -729,14 +816,19 @@ class TriggerRunCard {
     required this.triggerName,
     required this.reason,
     this.scheduledFor,
+    this.event,
   });
 
   final String triggerId;
   final String runId;
   final String triggerName;
 
-  /// `scheduled` when its time came due, `manual` for "Run now".
+  /// `scheduled` when its time came due, `manual` for "Run now", `event`
+  /// when a Connector event brought items.
   final String reason;
+
+  /// The event and items an event run is about.
+  final TriggerRunEvent? event;
 
   /// The due time a scheduled run was for, as an ISO-8601 timestamp.
   final String? scheduledFor;
@@ -750,6 +842,7 @@ class TriggerRunCard {
         'triggerName',
         'reason',
         'scheduledFor',
+        'event',
       },
       context: context,
     );
@@ -757,7 +850,7 @@ class TriggerRunCard {
       map['reason'],
       '$context.reason',
     );
-    if (reason != 'scheduled' && reason != 'manual') {
+    if (reason != 'scheduled' && reason != 'manual' && reason != 'event') {
       throw FormatException('$context.reason is not a run reason: $reason');
     }
     final String? scheduledFor = _expectOptionalNonEmptyString(
@@ -778,6 +871,9 @@ class TriggerRunCard {
       ),
       reason: reason,
       scheduledFor: scheduledFor,
+      event: map['event'] == null
+          ? null
+          : TriggerRunEvent.fromJsonObject(map['event'], '$context.event'),
     );
   }
 
@@ -787,6 +883,7 @@ class TriggerRunCard {
     'triggerName': triggerName,
     'reason': reason,
     if (scheduledFor != null) 'scheduledFor': scheduledFor,
+    if (event != null) 'event': event!.toJson(),
   };
 }
 

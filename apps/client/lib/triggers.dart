@@ -2,6 +2,8 @@
 /// their times and results.
 library;
 
+import 'ws_protocol.dart' show TriggerRunEvent;
+
 /// One run of a Trigger.
 class TriggerRun {
   const TriggerRun({
@@ -13,6 +15,7 @@ class TriggerRun {
     this.scheduledFor,
     this.finishedAt,
     this.error,
+    this.event,
   });
 
   factory TriggerRun.fromJson(Object? value) {
@@ -32,14 +35,20 @@ class TriggerRun {
           : DateTime.parse(data['finishedAt']! as String),
       status: status,
       error: data['error'] as String?,
+      event: data['event'] == null
+          ? null
+          : TriggerRunEvent.fromJsonObject(data['event'], 'TriggerRun.event'),
     );
   }
 
   final String id;
   final String triggerId;
 
-  /// `scheduled` or `manual`.
+  /// `scheduled`, `manual` or `event`.
   final String reason;
+
+  /// The event and items an event run is about.
+  final TriggerRunEvent? event;
   final String? scheduledFor;
   final DateTime startedAt;
   final DateTime? finishedAt;
@@ -151,6 +160,124 @@ class TriggerSchedule {
   };
 }
 
+/// The Connector event a Trigger waits for.
+class TriggerEventSource {
+  const TriggerEventSource({
+    required this.connectorId,
+    required this.connectorName,
+    required this.key,
+    required this.label,
+    required this.intervalMinutes,
+    this.minutes,
+  });
+
+  factory TriggerEventSource.fromJson(Object? value) {
+    final Map<String, Object?> data = value! as Map<String, Object?>;
+    return TriggerEventSource(
+      connectorId: data['connectorId']! as String,
+      connectorName: data['connectorName']! as String,
+      key: data['key']! as String,
+      label: data['label']! as String,
+      intervalMinutes: data['intervalMinutes']! as int,
+      minutes: data['minutes'] as int?,
+    );
+  }
+
+  final String connectorId;
+  final String connectorName;
+  final String key;
+
+  /// The event's name with its minutes, such as "Event starts in 15 minutes".
+  final String label;
+  final int intervalMinutes;
+  final int? minutes;
+}
+
+/// The named events of one Connector the Profile may use.
+class ConnectorEvents {
+  const ConnectorEvents({
+    required this.connectorId,
+    required this.connectorName,
+    required this.events,
+  });
+
+  factory ConnectorEvents.fromJson(Object? value) {
+    final Map<String, Object?> data = value! as Map<String, Object?>;
+    return ConnectorEvents(
+      connectorId: data['connectorId']! as String,
+      connectorName: data['connectorName']! as String,
+      events: (data['events']! as List<Object?>)
+          .map(NamedEvent.fromJson)
+          .toList(growable: false),
+    );
+  }
+
+  final String connectorId;
+  final String connectorName;
+  final List<NamedEvent> events;
+}
+
+/// One event a Profile can pick for a Connector.
+class NamedEvent {
+  const NamedEvent({
+    required this.key,
+    required this.name,
+    this.defaultMinutes,
+    this.minMinutes,
+    this.maxMinutes,
+  });
+
+  factory NamedEvent.fromJson(Object? value) {
+    final Map<String, Object?> data = value! as Map<String, Object?>;
+    final Map<String, Object?>? minutes =
+        data['minutes'] as Map<String, Object?>?;
+    return NamedEvent(
+      key: data['key']! as String,
+      name: data['name']! as String,
+      defaultMinutes: minutes?['default'] as int?,
+      minMinutes: minutes?['min'] as int?,
+      maxMinutes: minutes?['max'] as int?,
+    );
+  }
+
+  final String key;
+
+  /// The name, with "N" where the minutes go.
+  final String name;
+
+  /// Set when the event takes a number of minutes.
+  final int? defaultMinutes;
+  final int? minMinutes;
+  final int? maxMinutes;
+
+  bool get takesMinutes => defaultMinutes != null;
+}
+
+/// The Connector event a Profile picked in the Add form, as the daemon takes it.
+class TriggerEventChoice {
+  const TriggerEventChoice({
+    required this.connectorId,
+    required this.key,
+    required this.intervalMinutes,
+    this.minutes,
+  });
+
+  final String connectorId;
+  final String key;
+  final int intervalMinutes;
+  final int? minutes;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'connectorId': connectorId,
+    'key': key,
+    'intervalMinutes': intervalMinutes,
+    if (minutes != null) 'minutes': minutes,
+  };
+}
+
+/// The fewest minutes between two checks of a polled event.
+const int kMinPollMinutes = 5;
+
 /// A Trigger of the signed-in Profile.
 class Trigger {
   const Trigger({
@@ -159,7 +286,6 @@ class Trigger {
     required this.agentId,
     required this.agentName,
     required this.instructions,
-    required this.schedule,
     required this.threadId,
     required this.createdAt,
     required this.updatedAt,
@@ -167,21 +293,31 @@ class Trigger {
     this.finished = false,
     this.notify = 'always',
     this.showContent = false,
+    this.schedule,
+    this.event,
     this.nextRunAt,
     this.lastRun,
   });
 
   factory Trigger.fromJson(Object? value) {
     final Map<String, Object?> data = value! as Map<String, Object?>;
+    if (data['schedule'] == null && data['event'] == null) {
+      throw const FormatException('A Trigger has a schedule or an event.');
+    }
     return Trigger(
       id: data['id']! as String,
       name: data['name']! as String,
       agentId: data['agentId']! as String,
       agentName: data['agentName']! as String,
       instructions: data['instructions']! as String,
-      schedule: TriggerSchedule.fromJson(data['schedule']),
+      schedule: data['schedule'] == null
+          ? null
+          : TriggerSchedule.fromJson(data['schedule']),
       paused: data['paused'] as bool? ?? false,
       finished: data['finished'] as bool? ?? false,
+      event: data['event'] == null
+          ? null
+          : TriggerEventSource.fromJson(data['event']),
       threadId: data['threadId']! as String,
       notify: data['notify'] as String? ?? 'always',
       showContent: data['showContent'] as bool? ?? false,
@@ -202,13 +338,18 @@ class Trigger {
   final String agentName;
   final String instructions;
 
-  final TriggerSchedule schedule;
+  /// When it runs, in the host's time zone; null for a Trigger that waits
+  /// for a Connector event.
+  final TriggerSchedule? schedule;
 
   /// A paused Trigger never runs until it is resumed.
   final bool paused;
 
   /// A "once" Trigger that has run: nothing is left to do.
   final bool finished;
+
+  /// The Connector event it waits for; null for a scheduled Trigger.
+  final TriggerEventSource? event;
 
   /// The Trigger's own Thread, where its runs go.
   final String threadId;
@@ -273,10 +414,20 @@ String describeMoment(DateTime moment, {required DateTime now}) {
   };
 }
 
+/// What the list and the Thread say [trigger] waits for: its schedule, or
+/// its Connector event and how often it is checked.
+String describeSource(Trigger trigger) {
+  final TriggerEventSource? event = trigger.event;
+  if (event == null) return trigger.schedule?.describe() ?? '';
+  return '${event.connectorName}: ${event.label}, checked every '
+      '${event.intervalMinutes} min';
+}
+
 /// What the list says about when [trigger] runs next.
 String describeNextRun(Trigger trigger, {required DateTime now}) {
   if (trigger.paused) return 'Next: paused';
   if (trigger.finished) return 'Finished, no next run';
+  if (trigger.event != null) return 'Next: when the event happens';
   final DateTime? next = trigger.nextRunAt;
   return next == null
       ? 'Next: nothing due'
@@ -299,7 +450,9 @@ String describeRunReason(
   String reason, {
   required String? scheduledFor,
   required DateTime startedAt,
+  TriggerRunEvent? event,
 }) {
+  if (event != null) return event.name;
   if (reason != 'scheduled') return 'Run now';
   final DateTime due = scheduledFor == null
       ? startedAt.toLocal()
