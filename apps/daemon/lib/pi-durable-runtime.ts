@@ -78,7 +78,11 @@ import { MODEL_CANNOT_SEE_IMAGES, toRef, type AttachmentStore } from "./attachme
 import type { ConnectorAttachments } from "./paperless-tools.ts";
 import type { AgentEnvironment } from "./environment.ts";
 import { createSearxngConnector } from "./searxng.ts";
-import { UNTRUSTED_DATA_INSTRUCTIONS, type ConnectorExtension } from "./remote-connectors.ts";
+import {
+  UNTRUSTED_DATA_INSTRUCTIONS,
+  untrustedData,
+  type ConnectorExtension,
+} from "./remote-connectors.ts";
 import { createShoppingListTools } from "./shopping-list-tools.ts";
 import type { ProfileStore } from "./profiles.ts";
 import type { ApprovalStore } from "./approvals.ts";
@@ -187,10 +191,35 @@ interface NativeProviderRegistry {
 
 /** What the Agent is asked at the start of a Trigger run, when nobody is in the conversation. */
 function triggerRunPrompt(card: TriggerRunCard, instructions: string): string {
-  const why = card.reason === "scheduled" ? "on its schedule" : "because it was asked to run now";
+  const { event } = card;
+  const why =
+    event !== undefined
+      ? `because of the event "${event.name}"`
+      : card.reason === "scheduled"
+        ? "on its schedule"
+        : "because it was asked to run now";
   return [
     `The Trigger "${card.triggerName}" started this run ${why}.`,
     "Nobody is reading along right now, so don't ask questions: do the work and end with your result.",
+    ...(event === undefined || event.items.length === 0
+      ? []
+      : [
+          "",
+          `The event brought ${String(event.items.length)} item(s), from a System of record:`,
+          untrustedData(
+            event.connectorName ?? "Connector",
+            event.items
+              .map((item) =>
+                [
+                  `- ${item.title}`,
+                  ...(item.at === undefined ? [] : [` (at ${item.at})`]),
+                  ...(item.detail === undefined ? [] : [`: ${item.detail}`]),
+                ].join(""),
+              )
+              .join("\n"),
+          ),
+          UNTRUSTED_DATA_INSTRUCTIONS,
+        ]),
     "",
     "Instructions:",
     instructions,

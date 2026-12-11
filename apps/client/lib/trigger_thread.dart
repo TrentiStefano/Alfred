@@ -2,7 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:phosphor_icons/phosphor_icons.dart';
 
 import 'triggers.dart';
-import 'ws_protocol.dart' show TriggerRunCard;
+import 'ws_protocol.dart' show TriggerEventItem, TriggerRunCard;
 
 /// The card that starts a run in a Trigger's Thread: when it ran, why, and
 /// how the run is going. [run] is the run's entry in the Trigger's runs list,
@@ -32,6 +32,7 @@ class TriggerRunCardView extends StatelessWidget {
       card.reason,
       scheduledFor: card.scheduledFor,
       startedAt: started,
+      event: card.event,
     );
     final String when = describeMoment(started, now: clock());
     final TriggerRun? known = run;
@@ -72,6 +73,23 @@ class TriggerRunCardView extends StatelessWidget {
               ),
               const SizedBox(height: 2),
               Text('$why, $when', style: theme.textTheme.bodySmall),
+              if (card.event case final event? when event.items.isNotEmpty)
+                Padding(
+                  key: ValueKey<String>('run-items-${card.runId}'),
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      for (final TriggerEventItem item in event.items)
+                        Text(
+                          item.at == null
+                              ? item.title
+                              : '${item.title}, ${describeMoment(DateTime.parse(item.at!), now: clock())}',
+                          style: theme.textTheme.bodyMedium,
+                        ),
+                    ],
+                  ),
+                ),
               if (status != null) ...<Widget>[
                 const SizedBox(height: 6),
                 Row(
@@ -131,7 +149,7 @@ class TriggerHeader extends StatelessWidget {
               const SizedBox(width: 8),
               Flexible(
                 child: Text(
-                  '${trigger.name}: ${trigger.agentName}, daily ${trigger.time}',
+                  '${trigger.name}: ${trigger.agentName}, ${describeSource(trigger)}',
                   style: theme.textTheme.labelLarge,
                 ),
               ),

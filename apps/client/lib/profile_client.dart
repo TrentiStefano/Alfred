@@ -714,14 +714,17 @@ class ProfileClient {
         .toList(growable: false);
   }
 
-  /// Adds a daily Trigger. Throws [ProfileRequestFailure] with code
-  /// `invalid_request` or `unknown_agent` when the daemon refuses it.
+  /// Adds a Trigger on a daily [time], or on a Connector event ([event]):
+  /// exactly one of them. Throws [ProfileRequestFailure] with code
+  /// `invalid_request`, `unknown_agent`, `connector_not_available`,
+  /// `unknown_event` or `invalid_minutes` when the daemon refuses it.
   Future<Trigger> createTrigger(
     String token, {
     required String name,
     required String agentId,
     required String instructions,
-    required String time,
+    String? time,
+    TriggerEventChoice? event,
   }) async => Trigger.fromJson(
     await _request(
       '/auth/triggers',
@@ -731,10 +734,23 @@ class ProfileClient {
         'name': name,
         'agentId': agentId,
         'instructions': instructions,
-        'schedule': <String, Object?>{'kind': 'daily', 'time': time},
+        if (time != null)
+          'schedule': <String, Object?>{'kind': 'daily', 'time': time},
+        if (event != null) 'event': event.toJson(),
       },
     ),
   );
+
+  /// The named events of the Connectors the Profile may use.
+  Future<List<ConnectorEvents>> loadTriggerEvents(String token) async {
+    final Map<String, Object?> result = await _request(
+      '/auth/trigger-events',
+      token: token,
+    ) as Map<String, Object?>;
+    return (result['connectors']! as List<Object?>)
+        .map(ConnectorEvents.fromJson)
+        .toList(growable: false);
+  }
 
   /// Deletes a Trigger; its Thread is kept.
   Future<void> deleteTrigger(String token, String id) async {

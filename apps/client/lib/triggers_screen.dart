@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:phosphor_icons/phosphor_icons.dart';
 
 import 'profile_client.dart';
+import 'trigger_event_picker.dart';
 import 'triggers.dart';
 
 /// Triggers: the Profile's Agents working on instructions at a daily time.
@@ -133,7 +134,8 @@ class _TriggersScreenState extends State<TriggersScreen> {
               const SizedBox(height: 8),
               const Text(
                 'A Trigger has an Agent work on your instructions at a time '
-                'you choose, every day.',
+                'you choose, every day, or when something happens in a '
+                'Connector, such as an event about to start.',
                 textAlign: TextAlign.center,
               ),
               const SizedBox(height: 16),
@@ -157,7 +159,7 @@ class _TriggersScreenState extends State<TriggersScreen> {
               key: ValueKey<String>('trigger-${trigger.id}'),
               title: Text(trigger.name),
               subtitle: Text(
-                '${trigger.agentName}, daily ${trigger.time}\n'
+                '${trigger.agentName}, ${describeSource(trigger)}\n'
                 '${describeNextRun(trigger, now: now)}',
               ),
               isThreeLine: true,
@@ -194,6 +196,11 @@ class _TriggerFormState extends State<TriggerForm> {
   List<AgentSummary> _agents = const <AgentSummary>[];
   String? _agentId;
   TimeOfDay _time = const TimeOfDay(hour: 8, minute: 0);
+
+  /// Whether the Trigger waits for a Connector event rather than a time, and
+  /// the event picked so far.
+  bool _onEvent = false;
+  TriggerEventChoice? _event;
   bool _submitted = false;
   bool _busy = false;
   String? _error;
@@ -233,7 +240,8 @@ class _TriggerFormState extends State<TriggerForm> {
   bool get _valid =>
       _name.text.trim().isNotEmpty &&
       _instructions.text.trim().isNotEmpty &&
-      _agentId != null;
+      _agentId != null &&
+      (!_onEvent || _event != null);
 
   Future<void> _save() async {
     setState(() {
@@ -248,7 +256,8 @@ class _TriggerFormState extends State<TriggerForm> {
         name: _name.text.trim(),
         agentId: _agentId!,
         instructions: _instructions.text.trim(),
-        time: formatClock(_time.hour, _time.minute),
+        time: _onEvent ? null : formatClock(_time.hour, _time.minute),
+        event: _onEvent ? _event : null,
       );
       if (mounted) Navigator.of(context).pop(created);
     } on ProfileRequestFailure catch (failure) {
@@ -257,6 +266,10 @@ class _TriggerFormState extends State<TriggerForm> {
         _busy = false;
         _error = switch (failure.code) {
           'unknown_agent' => 'That Agent is not one of yours any more.',
+          'connector_not_available' =>
+            'That Connector is not available to you or to that Agent.',
+          'unknown_event' ||
+          'invalid_minutes' => 'That event is not available. Pick it again.',
           'invalid_request' =>
             'The Trigger was not accepted. Check the name (up to 80 '
                 'characters) and the instructions (up to 4000).',
@@ -331,14 +344,36 @@ class _TriggerFormState extends State<TriggerForm> {
                 onChanged: (_) => setState(() {}),
               ),
               const SizedBox(height: 12),
-              OutlinedButton.icon(
-                key: const ValueKey<String>('trigger-time'),
-                icon: const Icon(PhosphorIconsLight.clock),
-                label: Text(
-                  'Every day at ${formatClock(_time.hour, _time.minute)}',
-                ),
-                onPressed: () => unawaited(_pickTime()),
+              SegmentedButton<bool>(
+                key: const ValueKey<String>('trigger-source'),
+                segments: const <ButtonSegment<bool>>[
+                  ButtonSegment<bool>(value: false, label: Text('Schedule')),
+                  ButtonSegment<bool>(
+                    value: true,
+                    label: Text('Connector event'),
+                  ),
+                ],
+                selected: <bool>{_onEvent},
+                onSelectionChanged: (Set<bool> chosen) =>
+                    setState(() => _onEvent = chosen.single),
               ),
+              const SizedBox(height: 12),
+              if (_onEvent)
+                TriggerEventPicker(
+                  profiles: widget.profiles,
+                  token: widget.token,
+                  onChanged: (TriggerEventChoice? event) =>
+                      setState(() => _event = event),
+                )
+              else
+                OutlinedButton.icon(
+                  key: const ValueKey<String>('trigger-time'),
+                  icon: const Icon(PhosphorIconsLight.clock),
+                  label: Text(
+                    'Every day at ${formatClock(_time.hour, _time.minute)}',
+                  ),
+                  onPressed: () => unawaited(_pickTime()),
+                ),
               if (_error case final String error) ...<Widget>[
                 const SizedBox(height: 12),
                 Text(

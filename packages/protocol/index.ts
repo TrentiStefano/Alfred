@@ -216,6 +216,17 @@ export {
   type RemoteConnectorConfig,
 } from "./lib/connector.ts";
 export {
+  TRIGGER_MIN_POLL_MINUTES,
+  TriggerEventCatalogSchema,
+  TriggerEventItemSchema,
+  TriggerEventSourceSchema,
+  TriggerEventSourceViewSchema,
+  TriggerRunEventSchema,
+  type TriggerEventCatalog,
+  type TriggerEventItem,
+  type TriggerEventSource,
+  type TriggerEventSourceView,
+  type TriggerRunEvent,
   TriggerCreateRequestSchema,
   TriggerInstructionsSchema,
   TriggerNameSchema,

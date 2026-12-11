@@ -7,7 +7,8 @@ import { promisify } from "node:util";
 import { createApprovalStore, shoppingBatchCallKey, type ApprovalStore } from "./approvals.ts";
 import { createDemoNoteStore } from "./demo-note-tool.ts";
 import { createPushSubscriptionStore } from "./push-notifications.ts";
-import { createTriggerStore } from "./triggers.ts";
+import { createTriggerStore, type StoredTrigger } from "./triggers.ts";
+import type { EventDirectory } from "./trigger-events.ts";
 import type { TriggerScheduler } from "./trigger-scheduler.ts";
 import type { ConnectorClock } from "./remote-connectors.ts";
 import {
@@ -1144,6 +1145,11 @@ export interface ProfileAccess {
   attachments?: AttachmentStore;
   /** Runs each Profile's Triggers on their schedules, and with Run now. */
   triggers?: TriggerScheduler;
+  /** The named Connector events a Profile may pick, and recording what exists when one is set up. */
+  triggerEvents?: {
+    directory: EventDirectory;
+    baseline(trigger: StoredTrigger): Promise<void>;
+  };
   /** The clock Triggers run by, for the times their runs and changes are stamped with. */
   triggerClock?: ConnectorClock;
   /** The runtime of one Agent of the Profile: its Main Agent unless `agentId` names a Subagent. */
