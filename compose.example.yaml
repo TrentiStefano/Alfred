@@ -1,61 +1,109 @@
-# Placeholder only. Copy to `compose.yaml` next to a `.env` of your own (both gitignored), for
-# example in `<data dir>/services/paperless/`. Passwords and tokens below come from that `.env`;
-# nothing real belongs in this file. See docs/connectors-setup.md.
+# Example services for Alfred's remote Connectors (docs/connectors-setup.md).
 #
-# Works with `docker compose` and `podman compose`. Every published port is bound to 127.0.0.1,
-# so only the Alfred daemon on this host reaches the services.
+# Copy this file to `compose.yaml` (gitignored) next to a `.env` file (also gitignored) and fill in
+# the values. Every host, user name and password below is a placeholder. Never commit the real
+# files: `pnpm check:repo` fails when `compose.yaml` or `.env` is tracked.
+#
+# Every MCP server listens on 127.0.0.1 only, asks for a bearer token, and holds only the
+# credentials of its own System of record. Each image is pinned by digest: change a digest only
+# after reading what changed upstream.
 
 services:
   # ---------------------------------------------------------------------------------------------
-  # Paperless-ngx (documents). Section owned by the Paperless Connector.
+  # Calendar and to-dos: Radicale (CalDAV) and its MCP server (#168)
   # ---------------------------------------------------------------------------------------------
+
+  # The calendar System of record. Not published on the host: only the MCP server reaches it.
+  # To sync a phone or desktop calendar app as well, publish it with
+  #   ports: ["127.0.0.1:5232:5232"]
+  # and put your own TLS proxy in front of it. Never publish it on 0.0.0.0.
+  radicale:
+    image: ghcr.io/kozea/radicale:3.5.9@sha256:3310e38e755c6cb82def9f2923b69fa62672096ad5b5ac061da5ad9c3a071902
+    command: ["--config", "/config/config"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      # config and users (bcrypt htpasswd) from ./radicale, see docs/connectors-setup.md
+      - ./radicale:/config:ro
+      - radicale-data:/var/lib/radicale
+
+  # dav-mcp 6.0.0 (https://github.com/PhilflowIO/dav-mcp): speaks Streamable HTTP itself and
+  # checks `Authorization: Bearer <CALENDAR_MCP_TOKEN>`. It announces itself as "dav-mcp".
+  calendar-mcp:
+    image: ghcr.io/philflowio/dav-mcp:6.0.0@sha256:dff51e40af3a4ff0cac267300ac2601d46b6c4acff7e63ed70a69b336d4588da
+    restart: unless-stopped
+    depends_on: [radicale]
+    # Alfred connects to http://127.0.0.1:8766/mcp
+    ports: ["127.0.0.1:8766:3000"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
+    environment:
+      BEARER_TOKEN: ${CALENDAR_MCP_TOKEN:?set CALENDAR_MCP_TOKEN in .env (openssl rand -hex 32)}
+      CALDAV_SERVER_URL: http://radicale:5232
+      CALDAV_USERNAME: ${RADICALE_USER:-alfred}
+      CALDAV_PASSWORD: ${RADICALE_PASSWORD:?set RADICALE_PASSWORD in .env}
+      CORS_ALLOWED_ORIGINS: ""
+
+  # ---------------------------------------------------------------------------------------------
+  # Documents: Paperless-ngx and its MCP server (#167)
+  # ---------------------------------------------------------------------------------------------
+
   paperless-redis:
     image: redis:8-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     restart: unless-stopped
     volumes:
       - paperless-redis:/data
 
+  # Paperless-ngx 3.6.0, the System of record. Published on 127.0.0.1 for its web UI.
   paperless:
-    # 3.6.0
     image: ghcr.io/paperless-ngx/paperless-ngx@sha256:1b19c2776eac9188d3ce2dde9795ef97260c190ba8ad5abf77a3f8a74e2125d0
     restart: unless-stopped
-    depends_on:
-      - paperless-redis
-    ports:
-      - "127.0.0.1:${PAPERLESS_PORT:-8010}:8000"
+    depends_on: [paperless-redis]
+    ports: ["127.0.0.1:${PAPERLESS_PORT:-8010}:8000"]
     environment:
       PAPERLESS_REDIS: redis://paperless-redis:6379
       PAPERLESS_URL: http://127.0.0.1:${PAPERLESS_PORT:-8010}
-      PAPERLESS_SECRET_KEY: ${PAPERLESS_SECRET_KEY:?set in .env}
-      PAPERLESS_ADMIN_USER: ${PAPERLESS_ADMIN_USER:-admin}
-      PAPERLESS_ADMIN_PASSWORD: ${PAPERLESS_ADMIN_PASSWORD:?set in .env}
+      # The MCP container reaches Paperless as http://paperless:8000, so that host name must be allowed.
+      PAPERLESS_ALLOWED_HOSTS: paperless,127.0.0.1,localhost
+      PAPERLESS_SECRET_KEY: ${PAPERLESS_SECRET_KEY:?set PAPERLESS_SECRET_KEY in .env (openssl rand -hex 32)}
+      PAPERLESS_ADMIN_USER: ${PAPERLESS_ADMIN_USER:-owner}
+      PAPERLESS_ADMIN_PASSWORD: ${PAPERLESS_ADMIN_PASSWORD:?set PAPERLESS_ADMIN_PASSWORD in .env}
       PAPERLESS_TIME_ZONE: ${PAPERLESS_TIME_ZONE:-UTC}
     volumes:
       - paperless-data:/usr/src/paperless/data
       - paperless-media:/usr/src/paperless/media
       - paperless-consume:/usr/src/paperless/consume
 
-  # The MCP server. Built from this repo (the project publishes no image): base image pinned by
-  # digest, every dependency pinned by hash. It holds only the Paperless API token and the bearer
-  # token the Alfred daemon presents.
+  # tb1337/paperless-mcp 0.1.1: Streamable HTTP, checks `Authorization: Bearer
+  # <PAPERLESS_MCP_BEARER_TOKEN>`, announces itself as "paperless-mcp". The project publishes no
+  # image, so this builds docker/paperless-mcp: base image pinned by digest, every dependency
+  # pinned by hash. It holds only the Paperless API token and the bearer token.
   paperless-mcp:
     build:
       context: ${PAPERLESS_MCP_BUILD_CONTEXT:-./docker/paperless-mcp}
     image: alfred-paperless-mcp:0.1.1
     restart: unless-stopped
-    depends_on:
-      - paperless
-    ports:
-      - "127.0.0.1:${PAPERLESS_MCP_PORT:-8765}:8000"
+    depends_on: [paperless]
+    # Alfred connects to http://127.0.0.1:8765/mcp
+    ports: ["127.0.0.1:8765:8000"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
     environment:
       PAPERLESS_URL: http://paperless:8000
-      PAPERLESS_TOKEN: ${PAPERLESS_API_TOKEN:?create in Paperless, set in .env}
-      PAPERLESS_MCP_AUTH_TOKEN: ${PAPERLESS_MCP_BEARER_TOKEN:?set in .env}
-      # Delete tools are not offered unless you set this to true. Alfred asks for the Owner's
-      # password before any delete either way.
+      PAPERLESS_TOKEN: ${PAPERLESS_API_TOKEN:?create the API token in Paperless and set PAPERLESS_API_TOKEN in .env}
+      PAPERLESS_MCP_AUTH_TOKEN: ${PAPERLESS_MCP_BEARER_TOKEN:?set PAPERLESS_MCP_BEARER_TOKEN in .env (openssl rand -hex 24)}
+      # Delete Tools are not offered unless this is true. Alfred asks for the Owner's password
+      # before any delete either way.
       PAPERLESS_MCP_ENABLE_DELETE: ${PAPERLESS_MCP_ENABLE_DELETE:-false}
 
 volumes:
+  radicale-data:
   paperless-redis:
   paperless-data:
   paperless-media:
