@@ -65,6 +65,8 @@ export const TriggerEventSourceSchema = z.strictObject({
   key: z.string().min(1).max(80),
   /** The "N minutes" of an event that takes them. */
   minutes: z.number().int().min(1).max(10080).exactOptional(),
+  /** The name an event that takes one asks for, such as the tag of "Document tagged X". */
+  parameter: z.string().trim().min(1).max(80).exactOptional(),
   intervalMinutes: z.number().int().min(TRIGGER_MIN_POLL_MINUTES).max(1440),
 });
 export type TriggerEventSource = z.infer<typeof TriggerEventSourceSchema>;
@@ -77,7 +79,20 @@ export const TriggerEventSourceViewSchema = TriggerEventSourceSchema.extend({
 });
 export type TriggerEventSourceView = z.infer<typeof TriggerEventSourceViewSchema>;
 
-/** A Profile adds a Trigger for one of its own Agents, on a schedule or on a Connector event. */
+/**
+ * What a webhook Trigger waits for: a call to its own URL with its token. It has no settings; the
+ * URL and token are the daemon's to make.
+ */
+export const TriggerWebhookSourceSchema = z.strictObject({});
+export type TriggerWebhookSource = z.infer<typeof TriggerWebhookSourceSchema>;
+
+/** A webhook source as a Profile sees it: where to call, relative to the daemon's address. */
+export const TriggerWebhookViewSchema = z.strictObject({
+  path: z.string().startsWith("/"),
+});
+export type TriggerWebhookView = z.infer<typeof TriggerWebhookViewSchema>;
+
+/** A Profile adds a Trigger for one of its own Agents, on a schedule, a Connector event or a webhook. */
 export const TriggerCreateRequestSchema = z
   .strictObject({
     name: TriggerNameSchema,
@@ -85,6 +100,7 @@ export const TriggerCreateRequestSchema = z
     instructions: TriggerInstructionsSchema,
     schedule: TriggerScheduleSchema.exactOptional(),
     event: TriggerEventSourceSchema.exactOptional(),
+    webhook: TriggerWebhookSourceSchema.exactOptional(),
     /** Default `always`. */
     notify: TriggerNotifySchema.exactOptional(),
     /** Whether a notification carries the reply or the `notify` text; default `false`. */
@@ -92,9 +108,12 @@ export const TriggerCreateRequestSchema = z
     /** Default `false`. */
     postInMainChat: z.boolean().exactOptional(),
   })
-  .refine((request) => (request.schedule === undefined) !== (request.event === undefined), {
-    error: "A Trigger has exactly one source: a schedule or a Connector event.",
-  });
+  .refine(
+    (request) =>
+      [request.schedule, request.event, request.webhook].filter((source) => source !== undefined)
+        .length === 1,
+    { error: "A Trigger has exactly one source: a schedule, a Connector event or a webhook." },
+  );
 export type TriggerCreateRequest = z.infer<typeof TriggerCreateRequestSchema>;
 
 /** Changes to a Trigger: any of its fields, and `paused` to pause or resume it. */
@@ -142,6 +161,8 @@ export const TriggerEventCatalogSchema = z.strictObject({
           key: z.string().min(1),
           /** The event's name, with "N" where it takes minutes. */
           name: z.string().min(1),
+          /** Present when the event asks for a name, such as a tag; `label` words the field. */
+          parameter: z.strictObject({ label: z.string().min(1) }).exactOptional(),
           /** Present when the event takes a number of minutes. */
           minutes: z
             .strictObject({
@@ -193,6 +214,8 @@ export const TriggerSchema = z.strictObject({
   schedule: TriggerScheduleSchema.exactOptional(),
   /** Set for a Connector event Trigger. */
   event: TriggerEventSourceViewSchema.exactOptional(),
+  /** Set for a webhook Trigger; its token is never part of a Trigger. */
+  webhook: TriggerWebhookViewSchema.exactOptional(),
   notify: TriggerNotifySchema,
   showContent: z.boolean(),
   /** Whether each finished run also posts a Trigger card in the Profile's Main Agent Thread. */
@@ -210,6 +233,15 @@ export const TriggerSchema = z.strictObject({
   updatedAt: z.iso.datetime(),
 });
 export type Trigger = z.infer<typeof TriggerSchema>;
+
+/**
+ * A webhook Trigger as created or regenerated: the one time its token is shown. Later reads are a
+ * plain Trigger.
+ */
+export const TriggerWithTokenSchema = TriggerSchema.extend({
+  webhookToken: z.string().min(1).exactOptional(),
+});
+export type TriggerWithToken = z.infer<typeof TriggerWithTokenSchema>;
 
 export const TriggersListSchema = z.strictObject({ triggers: z.array(TriggerSchema) });
 export type TriggersList = z.infer<typeof TriggersListSchema>;

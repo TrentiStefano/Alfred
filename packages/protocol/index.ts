@@ -248,6 +248,9 @@ export {
   TriggerSchema,
   TriggerTimeSchema,
   TriggersListSchema,
+  TriggerWebhookSourceSchema,
+  TriggerWebhookViewSchema,
+  TriggerWithTokenSchema,
   type FollowUp,
   type FollowUpsList,
   type Trigger,
@@ -262,4 +265,7 @@ export {
   type TriggerRunsList,
   type TriggerSchedule,
   type TriggersList,
+  type TriggerWebhookSource,
+  type TriggerWebhookView,
+  type TriggerWithToken,
 } from "./lib/trigger.ts";

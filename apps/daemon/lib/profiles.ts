@@ -9,6 +9,7 @@ import { createDemoNoteStore } from "./demo-note-tool.ts";
 import { createPushSubscriptionStore } from "./push-notifications.ts";
 import { createTriggerStore, type StoredTrigger } from "./triggers.ts";
 import type { EventDirectory } from "./trigger-events.ts";
+import type { TriggerWebhooks } from "./trigger-webhooks.ts";
 import { createFollowUpStore } from "./follow-ups.ts";
 import type { TriggerScheduler } from "./trigger-scheduler.ts";
 import type { ConnectorClock } from "./remote-connectors.ts";
@@ -1152,6 +1153,8 @@ export interface ProfileAccess {
     directory: EventDirectory;
     baseline(trigger: StoredTrigger): Promise<void>;
   };
+  /** The webhook source: tokens for webhook Triggers and the calls that run them. */
+  triggerWebhooks?: TriggerWebhooks;
   /** The clock Triggers run by, for the times their runs and changes are stamped with. */
   triggerClock?: ConnectorClock;
   /** The runtime of one Agent of the Profile: its Main Agent unless `agentId` names a Subagent. */

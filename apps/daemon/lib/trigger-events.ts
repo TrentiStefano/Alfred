@@ -121,6 +121,7 @@ export function createPollSource(options: PollSourceOptions) {
         recipe.arguments({
           now,
           minutes: event.minutes,
+          parameter: event.parameter,
           intervalMs: event.intervalMinutes * MINUTE,
         }),
       );
@@ -128,7 +129,9 @@ export function createPollSource(options: PollSourceOptions) {
       // The Connector marks itself down when its server fails; the next poll sees that.
       return;
     }
-    const ready = recipe.parse(answer).filter((item) => recipe.fires(item, now, event.minutes));
+    const ready = recipe
+      .parse(answer, event.parameter)
+      .filter((item) => recipe.fires(item, now, event.minutes));
     if (!trigger.baselined) {
       store.markSeen(
         trigger.id,
@@ -240,7 +243,8 @@ export interface EventDirectoryOptions {
 }
 
 /** Why a Connector event could not be chosen. */
-export type EventRefusal = "connector_not_available" | "unknown_event" | "invalid_minutes";
+export type EventRefusal =
+  "connector_not_available" | "unknown_event" | "invalid_minutes" | "invalid_parameter";
 
 /** The named events a Profile may pick, and the check that a pick is one of them. */
 export function createEventDirectory(options: EventDirectoryOptions) {
@@ -263,6 +267,7 @@ export function createEventDirectory(options: EventDirectoryOptions) {
                 key: row.key,
                 name: row.name,
                 ...(row.minutes === undefined ? {} : { minutes: row.minutes }),
+                ...(row.parameter === undefined ? {} : { parameter: row.parameter }),
               })),
             },
           ];
@@ -293,6 +298,10 @@ export function createEventDirectory(options: EventDirectoryOptions) {
       ) {
         return { ok: false, error: "invalid_minutes" };
       }
+      // An event that asks for a name needs one; any other takes none.
+      if ((row.parameter === undefined) !== (source.parameter === undefined)) {
+        return { ok: false, error: "invalid_parameter" };
+      }
       const chosen = minutes === undefined ? undefined : (source.minutes ?? minutes.default);
       return {
         ok: true,
@@ -301,8 +310,9 @@ export function createEventDirectory(options: EventDirectoryOptions) {
           connectorName: connector.name,
           key: source.key,
           ...(chosen === undefined ? {} : { minutes: chosen }),
+          ...(source.parameter === undefined ? {} : { parameter: source.parameter }),
           intervalMinutes: source.intervalMinutes,
-          label: row.label(chosen),
+          label: row.label(chosen, source.parameter),
         },
       };
     },

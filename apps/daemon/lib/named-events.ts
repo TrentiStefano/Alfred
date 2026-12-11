@@ -24,9 +24,11 @@ export interface PollRecipe {
   arguments(window: {
     now: number;
     minutes: number | undefined;
+    /** The name the Trigger was set up with, for an event that asks for one. */
+    parameter: string | undefined;
     intervalMs: number;
   }): Record<string, unknown>;
-  parse(text: string): PolledItem[];
+  parse(text: string, parameter?: string): PolledItem[];
   /** Whether the item's moment has come, given the minutes the Trigger was set up with. */
   fires(item: PolledItem, now: number, minutes: number | undefined): boolean;
 }
@@ -35,10 +37,12 @@ export interface PollRecipe {
 export interface NamedEvent {
   key: string;
   /** The name with the minutes filled in, when it takes them. */
-  label(minutes: number | undefined): string;
+  label(minutes: number | undefined, parameter?: string): string;
   /** The name for the form, with "N" where the minutes go. */
   name: string;
   minutes?: MinutesRange;
+  /** Set when the event asks for a name, such as a tag; `label` words the form's field. */
+  parameter?: { label: string };
   /**
    * `poll` events are asked of the Connector on an interval. `stream` events are pushed by an
    * event source that holds a connection open.
@@ -170,10 +174,80 @@ const TODO_DUE: NamedEvent = {
   },
 };
 
+/** How many documents one look at Paperless asks for, newest first. */
+const PAPERLESS_PAGE = 50;
+
+/**
+ * Documents from a Paperless MCP server's answer. A document is seen once, by its id. With `tag`,
+ * a record that lists its tags by name is kept only if the name is among them (the server is
+ * asked to filter too; this guards a server that ignores it).
+ */
+export function parsePaperlessDocuments(answer: string, tag?: string): PolledItem[] {
+  return recordsOf(answer).flatMap((record) => {
+    const id = firstOf(record, ["id", "pk"]);
+    if (typeof id !== "number" && typeof id !== "string") return [];
+    const tags: unknown[] = Array.isArray(record.tags) ? record.tags : [];
+    const names = tags.filter((entry): entry is string => typeof entry === "string");
+    const byName = tags.length > 0 && names.length === tags.length;
+    if (
+      tag !== undefined &&
+      byName &&
+      !names.some((name) => name.toLowerCase() === tag.toLowerCase())
+    ) {
+      return [];
+    }
+    const at = timeOf(firstOf(record, ["added", "created", "created_date"])) ?? 0;
+    const detail = text(firstOf(record, ["correspondent_name", "correspondent"]));
+    return [
+      {
+        id: `document-${String(id)}`,
+        title:
+          text(firstOf(record, ["title", "original_file_name", "name"])) ??
+          `Document ${String(id)}`,
+        at,
+        ...(detail === undefined ? {} : { detail }),
+      },
+    ];
+  });
+}
+
+const NEW_DOCUMENT: NamedEvent = {
+  key: "new-document",
+  name: "New document",
+  label: () => "New document",
+  source: "poll",
+  poll: {
+    tool: "search_documents",
+    arguments: () => ({ query: "", ordering: "-added", page_size: PAPERLESS_PAGE }),
+    parse: (answer) => parsePaperlessDocuments(answer),
+    fires: () => true,
+  },
+};
+
+const DOCUMENT_TAGGED: NamedEvent = {
+  key: "document-tagged",
+  name: "Document tagged X",
+  label: (_minutes, parameter) => `Document tagged ${parameter ?? "X"}`,
+  parameter: { label: "Tag name" },
+  source: "poll",
+  poll: {
+    tool: "search_documents",
+    arguments: ({ parameter }) => ({
+      query: "",
+      tags: parameter === undefined ? [] : [parameter],
+      ordering: "-added",
+      page_size: PAPERLESS_PAGE,
+    }),
+    parse: parsePaperlessDocuments,
+    fires: () => true,
+  },
+};
+
 /**
  * The named events of the servers Alfred knows, by the name each announces when connecting (like
  * `KNOWN_SERVERS` for suggested Risk levels). A new Connector adds rows, not code paths.
  */
 export const NAMED_EVENTS: NamedEvents = {
   "dav-mcp": [EVENT_STARTS, TODO_DUE],
+  "paperless-mcp": [NEW_DOCUMENT, DOCUMENT_TAGGED],
 };

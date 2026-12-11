@@ -37,6 +37,8 @@ export interface StoredTrigger {
   schedule: TriggerSchedule | undefined;
   /** Set for a Connector event Trigger. */
   event: TriggerEventSourceView | undefined;
+  /** Whether calls to the Trigger's webhook URL run it; its token is in the SecretStore. */
+  webhook: boolean;
   /** Whether what the Connector already had is recorded as seen, so only newer items fire. */
   baselined: boolean;
   /** Whether each finished run also posts a Trigger card in the Main Agent Thread. */
@@ -71,6 +73,7 @@ interface TriggerRow {
   show_content: number | null;
   event: string | null;
   baselined: number;
+  webhook: number;
 }
 
 interface RunRow {
@@ -99,7 +102,10 @@ function toTrigger(row: TriggerRow): StoredTrigger {
     agentId: row.agent_id,
     instructions: row.instructions,
     schedule:
-      row.event === null ? TriggerScheduleSchema.parse(JSON.parse(row.schedule)) : undefined,
+      row.event === null && row.webhook !== 1
+        ? TriggerScheduleSchema.parse(JSON.parse(row.schedule))
+        : undefined,
+    webhook: row.webhook === 1,
     event:
       row.event === null ? undefined : TriggerEventSourceViewSchema.parse(JSON.parse(row.event)),
     baselined: row.baselined === 1,
@@ -179,6 +185,9 @@ export function createTriggerStore(db: DatabaseSync) {
     db.exec("ALTER TABLE triggers ADD COLUMN event TEXT");
     db.exec("ALTER TABLE triggers ADD COLUMN baselined INTEGER NOT NULL DEFAULT 0");
   }
+  if (!hasColumn("triggers", "webhook")) {
+    db.exec("ALTER TABLE triggers ADD COLUMN webhook INTEGER NOT NULL DEFAULT 0");
+  }
   if (!hasColumn("trigger_runs", "event")) {
     db.exec("ALTER TABLE trigger_runs ADD COLUMN event TEXT");
   }
@@ -216,8 +225,8 @@ export function createTriggerStore(db: DatabaseSync) {
     ): StoredTrigger {
       const id = randomUUID();
       db.prepare(
-        `INSERT INTO triggers (id, profile_id, name, agent_id, instructions, schedule, created_at, updated_at, notify, show_content, event, post_in_main_chat)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO triggers (id, profile_id, name, agent_id, instructions, schedule, created_at, updated_at, notify, show_content, event, post_in_main_chat, webhook)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         id,
         profileId,
@@ -232,6 +241,7 @@ export function createTriggerStore(db: DatabaseSync) {
         request.showContent === true ? 1 : 0,
         event === undefined ? null : JSON.stringify(event),
         request.postInMainChat === true ? 1 : 0,
+        request.webhook === undefined ? 0 : 1,
       );
       changed();
       return get(profileId, id) as StoredTrigger;

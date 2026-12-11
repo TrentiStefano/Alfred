@@ -35,6 +35,7 @@ import 'push_bridge.dart';
 import 'profile_client.dart';
 import 'shopping_list_screen.dart';
 import 'trigger_thread.dart';
+import 'trigger_webhook_section.dart';
 import 'triggers.dart';
 import 'triggers_screen.dart';
 import 'ws_client.dart';
@@ -1069,6 +1070,56 @@ class _ThreadScreenState extends State<ThreadScreen>
     if (saved != null && mounted) setState(() => _trigger = saved);
   }
 
+  Future<void> _regenerateWebhookToken() async {
+    final Trigger? trigger = _trigger;
+    final String? token = widget.sessionToken;
+    if (trigger == null || token == null) return;
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialog) => AlertDialog(
+        title: const Text('Make a new token?'),
+        content: const Text(
+          'The current token stops working at once. Whatever calls this '
+          'webhook needs the new one, which is shown only once.',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialog).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const ValueKey<String>('trigger-regenerate-confirm'),
+            onPressed: () => Navigator.of(dialog).pop(true),
+            child: const Text('New token'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      final Trigger saved = await _profiles!.regenerateWebhookToken(
+        token,
+        trigger.id,
+      );
+      if (!mounted) return;
+      setState(() => _trigger = saved);
+      if (saved.webhookPath != null && saved.webhookToken != null) {
+        await showWebhookTokenDialog(
+          context,
+          url: _profiles!.webhookUrl(saved.webhookPath!),
+          token: saved.webhookToken!,
+          regenerated: true,
+        );
+      }
+    } on Object {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not make a new token.')),
+        );
+      }
+    }
+  }
+
   Future<void> _togglePauseTrigger() async {
     final Trigger? trigger = _trigger;
     final String? token = widget.sessionToken;
@@ -1317,6 +1368,7 @@ class _ThreadScreenState extends State<ThreadScreen>
               onDelete: () => unawaited(_deleteTrigger()),
               onEdit: () => unawaited(_editTrigger()),
               onTogglePause: () => unawaited(_togglePauseTrigger()),
+              onRegenerateToken: () => unawaited(_regenerateWebhookToken()),
             ),
         ];
         final List<Widget> turnStatus = <Widget>[

@@ -7,6 +7,7 @@ import {
 } from "@alfred/protocol";
 import { bearerToken, readJson } from "./profile-http.ts";
 import type { ProfileAccess } from "./profiles.ts";
+import { webhookPathOf } from "./trigger-webhooks.ts";
 import type { StoredTrigger, StoredTriggerRun } from "./triggers.ts";
 
 type Reply = (status: number, payload: unknown) => void;
@@ -42,12 +43,13 @@ function publicRun(run: StoredTriggerRun): TriggerRun {
  * - `PATCH /auth/triggers/:id` changes any of its fields, and pauses or resumes it with `paused`;
  * - `DELETE /auth/triggers/:id` stops one for good, keeping its Thread;
  * - `POST /auth/triggers/:id/run` starts a run now;
+ * - `POST /auth/triggers/:id/webhook-token` replaces a webhook Trigger's token and shows it once;
  * - `GET /auth/triggers/:id/runs` lists its runs, newest first.
  */
 export function triggersHttp(
   profiles: Pick<
     ProfileAccess,
-    "store" | "agentsOf" | "triggers" | "triggerClock" | "triggerEvents"
+    "store" | "agentsOf" | "triggers" | "triggerClock" | "triggerEvents" | "triggerWebhooks"
   >,
 ) {
   const { store } = profiles;
@@ -66,6 +68,7 @@ export function triggersHttp(
       instructions: trigger.instructions,
       ...(trigger.schedule === undefined ? {} : { schedule: trigger.schedule }),
       ...(trigger.event === undefined ? {} : { event: trigger.event }),
+      ...(trigger.webhook ? { webhook: { path: webhookPathOf(trigger.id) } } : {}),
       paused: trigger.paused,
       finished: profiles.triggers?.finished(trigger) ?? false,
       notify: trigger.notify,
@@ -112,6 +115,17 @@ export function triggersHttp(
           reply(400, { error: "unknown_agent" });
           return;
         }
+        if (parsed.data.webhook !== undefined) {
+          const webhooks = profiles.triggerWebhooks;
+          if (webhooks === undefined) {
+            reply(501, { error: "webhooks_unavailable" });
+            return;
+          }
+          const created = store.triggers.create(profileId, parsed.data, now());
+          // The one time the token is shown: later reads never carry it.
+          reply(201, { ...shown(created), webhookToken: webhooks.issue(created.id) });
+          return;
+        }
         if (parsed.data.event === undefined) {
           reply(201, shown(store.triggers.create(profileId, parsed.data, now())));
           return;
@@ -137,7 +151,7 @@ export function triggersHttp(
       return;
     }
 
-    const match = /^\/auth\/triggers\/([^/]+)(\/run|\/runs)?$/.exec(path);
+    const match = /^\/auth\/triggers\/([^/]+)(\/run|\/runs|\/webhook-token)?$/.exec(path);
     const trigger = match?.[1] === undefined ? undefined : store.triggers.get(profileId, match[1]);
     if (match === null || trigger === undefined || trigger.deleted) {
       reply(404, { error: "not_found" });
@@ -146,13 +160,26 @@ export function triggersHttp(
     const action = match[2];
     if (action === undefined && method === "DELETE") {
       store.triggers.remove(profileId, trigger.id, now());
+      if (trigger.webhook) profiles.triggerWebhooks?.forget(trigger.id);
       reply(200, { id: trigger.id });
+      return;
+    }
+    if (action === "/webhook-token" && method === "POST") {
+      // A new token replaces the old one at once; it is shown this once, like the first.
+      if (!trigger.webhook || profiles.triggerWebhooks === undefined) {
+        reply(400, { error: "not_a_webhook_trigger" });
+        return;
+      }
+      reply(200, { ...shown(trigger), webhookToken: profiles.triggerWebhooks.issue(trigger.id) });
       return;
     }
     if (action === undefined && method === "PATCH") {
       const parsed = TriggerUpdateRequestSchema.safeParse(await readJson(req));
-      // A Connector event Trigger keeps its event: it never gains a schedule.
-      if (!parsed.success || (trigger.event !== undefined && parsed.data.schedule !== undefined)) {
+      // A Connector event or webhook Trigger keeps its source: it never gains a schedule.
+      if (
+        !parsed.success ||
+        ((trigger.event !== undefined || trigger.webhook) && parsed.data.schedule !== undefined)
+      ) {
         reply(400, { error: "invalid_request" });
         return;
       }

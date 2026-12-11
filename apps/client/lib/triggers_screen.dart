@@ -7,6 +7,7 @@ import 'profile_client.dart';
 import 'trigger_schedule_fields.dart';
 import 'trigger_notify_section.dart';
 import 'trigger_event_picker.dart';
+import 'trigger_webhook_section.dart';
 import 'triggers.dart';
 
 /// Triggers: the Profile's Agents working on instructions on a schedule.
@@ -235,6 +236,9 @@ class _TriggerFormState extends State<TriggerForm> {
   /// Whether the Trigger waits for a Connector event rather than a schedule,
   /// and the event picked so far.
   late bool _onEvent = widget.trigger?.event != null;
+
+  /// Whether the Trigger waits for a call to its webhook address.
+  late bool _onWebhook = widget.trigger?.isWebhook ?? false;
   TriggerEventChoice? _event;
   late bool _postInMainChat = widget.trigger?.postInMainChat ?? false;
   bool _submitted = false;
@@ -269,9 +273,10 @@ class _TriggerFormState extends State<TriggerForm> {
       _name.text.trim().isNotEmpty &&
       _instructions.text.trim().isNotEmpty &&
       _agentId != null &&
-      (_onEvent
-          ? (widget.trigger != null || _event != null)
-          : _schedule != null);
+      (_onWebhook ||
+          (_onEvent
+              ? (widget.trigger != null || _event != null)
+              : _schedule != null));
 
   Future<void> _save() async {
     setState(() {
@@ -288,8 +293,9 @@ class _TriggerFormState extends State<TriggerForm> {
               name: _name.text.trim(),
               agentId: _agentId!,
               instructions: _instructions.text.trim(),
-              schedule: _onEvent ? null : _schedule,
-              event: _onEvent ? _event : null,
+              schedule: _onEvent || _onWebhook ? null : _schedule,
+              event: _onEvent && !_onWebhook ? _event : null,
+              webhook: _onWebhook,
               notify: _notify,
               showContent: _showContent,
               postInMainChat: _postInMainChat,
@@ -300,11 +306,22 @@ class _TriggerFormState extends State<TriggerForm> {
               name: _name.text.trim(),
               agentId: _agentId,
               instructions: _instructions.text.trim(),
-              schedule: _onEvent ? null : _schedule,
+              schedule: _onEvent || _onWebhook ? null : _schedule,
               notify: _notify,
               showContent: _showContent,
               postInMainChat: _postInMainChat,
             );
+      // A new webhook Trigger's address and token are shown once, here.
+      if (editing == null &&
+          saved.webhookPath != null &&
+          saved.webhookToken != null &&
+          mounted) {
+        await showWebhookTokenDialog(
+          context,
+          url: widget.profiles.webhookUrl(saved.webhookPath!),
+          token: saved.webhookToken!,
+        );
+      }
       if (mounted) Navigator.of(context).pop(saved);
     } on ProfileRequestFailure catch (failure) {
       if (!mounted) return;
@@ -315,6 +332,7 @@ class _TriggerFormState extends State<TriggerForm> {
           'connector_not_available' =>
             'That Connector is not available to you or to that Agent.',
           'unknown_event' ||
+          'invalid_parameter' ||
           'invalid_minutes' => 'That event is not available. Pick it again.',
           'invalid_request' =>
             'The Trigger was not accepted. Check the name (up to 80 '
@@ -393,22 +411,35 @@ class _TriggerFormState extends State<TriggerForm> {
               ),
               const SizedBox(height: 12),
               if (widget.trigger == null) ...<Widget>[
-                SegmentedButton<bool>(
+                SegmentedButton<String>(
                   key: const ValueKey<String>('trigger-source'),
-                  segments: const <ButtonSegment<bool>>[
-                    ButtonSegment<bool>(value: false, label: Text('Schedule')),
-                    ButtonSegment<bool>(
-                      value: true,
+                  segments: const <ButtonSegment<String>>[
+                    ButtonSegment<String>(
+                      value: 'schedule',
+                      label: Text('Schedule'),
+                    ),
+                    ButtonSegment<String>(
+                      value: 'event',
                       label: Text('Connector event'),
                     ),
+                    ButtonSegment<String>(
+                      value: 'webhook',
+                      label: Text('Webhook'),
+                    ),
                   ],
-                  selected: <bool>{_onEvent},
-                  onSelectionChanged: (Set<bool> chosen) =>
-                      setState(() => _onEvent = chosen.single),
+                  selected: <String>{
+                    _onWebhook ? 'webhook' : (_onEvent ? 'event' : 'schedule'),
+                  },
+                  onSelectionChanged: (Set<String> chosen) => setState(() {
+                    _onEvent = chosen.single == 'event';
+                    _onWebhook = chosen.single == 'webhook';
+                  }),
                 ),
                 const SizedBox(height: 12),
               ],
-              if (!_onEvent)
+              if (_onWebhook) ...<Widget>[
+                if (widget.trigger == null) const TriggerWebhookNote(),
+              ] else if (!_onEvent)
                 TriggerScheduleFields(
                   initial: widget.trigger?.schedule,
                   showErrors: _submitted,
