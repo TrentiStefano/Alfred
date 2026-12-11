@@ -124,6 +124,7 @@ class ToolRules {
     required this.effectiveRisk,
     required this.standingAllowed,
     required this.standingApproval,
+    this.standingUnattended = false,
     this.standingApprovals = const <String>[],
     this.ownRisk,
     this.profileRisks = const <ProfileRisk>[],
@@ -151,6 +152,7 @@ class ToolRules {
       effectiveRisk: data['effectiveRisk'] as String,
       standingAllowed: data['standingAllowed'] as bool,
       standingApproval: data['standingApproval'] as bool,
+      standingUnattended: data['standingUnattended'] as bool? ?? false,
       standingApprovals:
           (data['standingApprovals'] as List<Object?>?)?.cast<String>() ??
           const <String>[],
@@ -203,6 +205,9 @@ class ToolRules {
 
   /// Whether the signed-in Profile granted its own Standing Approval.
   final bool standingApproval;
+
+  /// Whether the Standing Approval also covers unattended runs (Triggers and Follow-ups).
+  final bool standingUnattended;
 
   /// For the Owner: the other Profiles with a Standing Approval for the Tool.
   final List<String> standingApprovals;

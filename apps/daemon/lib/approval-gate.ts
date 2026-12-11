@@ -33,6 +33,8 @@ export interface ApprovalGateOptions {
   tools: Pick<ReadonlyMap<string, GatedTool>, "get">;
   /** Where the Attachments a call refers to are looked up, to show and pin them. */
   attachments?: AttachmentStore;
+  /** Whether a call in `threadId` belongs to an unattended run (Trigger or Follow-up). */
+  isUnattended?: (threadId: string, conversationId: string) => boolean;
 }
 
 export function notApprovedText(note: string | undefined): string {
@@ -81,6 +83,7 @@ export function createApprovalGate(options: ApprovalGateOptions) {
           const args = call.arguments as Arguments;
           const threadId =
             options.threadOf?.(String(api.conversationId)) ?? options.origin.threadId;
+          const unattended = options.isUnattended?.(threadId, String(api.conversationId)) ?? false;
           const origin: AgentOrigin = { ...options.origin, threadId };
           const pinned =
             options.attachments === undefined
@@ -88,7 +91,7 @@ export function createApprovalGate(options: ApprovalGateOptions) {
               : attachmentsReferredTo(options.attachments, options.profileId, args);
           let approval = options.store.forCall(callKey);
           if (approval === undefined) {
-            const route = options.store.route(options.profileId, call.name, tool.risk);
+            const route = options.store.route(options.profileId, call.name, tool.risk, unattended);
             if (!route.ask) {
               if (route.standing !== undefined) {
                 options.store.recordStandingCall({
@@ -133,7 +136,7 @@ export function createApprovalGate(options: ApprovalGateOptions) {
               // rule since the answer means that answer no longer covers it.
               return options.store.outdatedBy(
                 approval.id,
-                options.store.route(options.profileId, call.name, tool.risk),
+                options.store.route(options.profileId, call.name, tool.risk, unattended),
               )
                 ? { block: RULES_CHANGED_TEXT }
                 : undefined;

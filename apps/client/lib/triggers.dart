@@ -21,7 +21,12 @@ class TriggerRun {
   factory TriggerRun.fromJson(Object? value) {
     final Map<String, Object?> data = value! as Map<String, Object?>;
     final String status = data['status']! as String;
-    if (!const <String>{'running', 'done', 'failed'}.contains(status)) {
+    if (!const <String>{
+      'running',
+      'waiting_approval',
+      'done',
+      'failed',
+    }.contains(status)) {
       throw FormatException('Unknown run status: $status');
     }
     return TriggerRun(
@@ -53,13 +58,14 @@ class TriggerRun {
   final DateTime startedAt;
   final DateTime? finishedAt;
 
-  /// `running`, `done` or `failed`.
+  /// `running`, `waiting_approval`, `done` or `failed`.
   final String status;
 
   /// Why a failed run failed, in plain words.
   final String? error;
 
-  bool get running => status == 'running';
+  bool get running => status == 'running' || status == 'waiting_approval';
+  bool get waitingApproval => status == 'waiting_approval';
   bool get failed => status == 'failed';
 }
 
@@ -440,6 +446,7 @@ String describeLastResult(Trigger trigger) {
   if (run == null) return 'Never run';
   return switch (run.status) {
     'running' => 'Running',
+    'waiting_approval' => 'Waiting for Approval',
     'failed' => 'Last run failed',
     _ => 'Last run done',
   };

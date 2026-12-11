@@ -1,9 +1,15 @@
 import type { TriggerRun, TriggerRunEvent, TriggerRunReason } from "@alfred/protocol";
 import type { AgentRuntime, TriggerRunOutcome } from "./agent-runtime.ts";
+import type { ApprovalStore } from "./approvals.ts";
 import type { ConnectorClock } from "./remote-connectors.ts";
 import { latestDue, nextDue } from "./trigger-schedule.ts";
 import type { EventSink, EventSource } from "./trigger-events.ts";
-import type { StoredTrigger, StoredTriggerRun, TriggerStore } from "./triggers.ts";
+import {
+  isTriggerThread,
+  type StoredTrigger,
+  type StoredTriggerRun,
+  type TriggerStore,
+} from "./triggers.ts";
 import type { WorkAdmission } from "./work-admission.ts";
 import { sanitizeErrorMessage } from "./sanitize-error.ts";
 
@@ -31,6 +37,8 @@ export interface TriggerSchedulerOptions {
   /** What brings Connector events: each source hands its events to the same run path. */
   sources?: readonly EventSource[];
   onError(error: unknown): void;
+  /** Approval store, so Trigger runs show when they are waiting for an Approval. */
+  approvals?: Pick<ApprovalStore, "subscribeAll" | "hasPendingInThread">;
 }
 
 /**
@@ -149,6 +157,12 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
           threadId: trigger.threadId,
           requestId: run.id,
         });
+        if (options.approvals !== undefined) {
+          store.setRunStatus(
+            run.triggerId,
+            options.approvals.hasPendingInThread(trigger.threadId) ? "waiting_approval" : "running",
+          );
+        }
         follow(trigger, run.id, settled);
       } catch (error) {
         finish(trigger, run.id, "failed", plainReason(error));
@@ -218,6 +232,15 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
   const unsubscribe = store.onChange(() => {
     if (!passing) arm();
   });
+  const unsubscribeApprovals = options.approvals?.subscribeAll((approval) => {
+    if (!isTriggerThread(approval.threadId)) return;
+    const triggerId = approval.threadId.slice("trigger:".length);
+    if (approval.status === "pending") {
+      store.setRunStatus(triggerId, "waiting_approval");
+    } else if (!options.approvals?.hasPendingInThread(approval.threadId)) {
+      store.setRunStatus(triggerId, "running");
+    }
+  });
 
   /** The one path from an event with items to a run, whatever source brought it. */
   const sink: EventSink = {
@@ -272,6 +295,7 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
       stopped = true;
       for (const source of options.sources ?? []) source.stop();
       unsubscribe();
+      unsubscribeApprovals?.();
       if (timer !== undefined) clock.clearTimeout(timer);
       timer = undefined;
     },

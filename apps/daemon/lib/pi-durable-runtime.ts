@@ -494,6 +494,17 @@ export async function createPiDurableAgentRuntime(
   const registry = createRegistry();
   /** The Thread each open conversation serves; calls in an unlisted one belong to the Agent's own. */
   const conversationThreads = new Map<string, string>();
+  const unattendedThreads = new Map<string, number>();
+  const enterUnattended = (threadId: string) => {
+    unattendedThreads.set(threadId, (unattendedThreads.get(threadId) ?? 0) + 1);
+  };
+  const leaveUnattended = (threadId: string) => {
+    const count = unattendedThreads.get(threadId) ?? 0;
+    if (count <= 1) unattendedThreads.delete(threadId);
+    else unattendedThreads.set(threadId, count - 1);
+  };
+  const isUnattended = (threadId: string) =>
+    isTriggerThread(threadId) || (unattendedThreads.get(threadId) ?? 0) > 0;
   const threadOf = (conversationId: string) => conversationThreads.get(conversationId);
   if (options.shoppingLists !== undefined) {
     registry.install(
@@ -599,6 +610,7 @@ export async function createPiDurableAgentRuntime(
         profileId,
         origin,
         threadOf,
+        isUnattended,
         tools: { get: (name) => store.catalog.gated(name) },
         ...(options.attachments !== undefined ? { attachments: options.attachments.store } : {}),
       }),
@@ -1431,45 +1443,54 @@ export async function createPiDurableAgentRuntime(
         );
       }
       await ensureModelsLoaded();
-      const thread = (await delegatedView(input.threadId)).conversation;
-      const run = input.run;
-      // The run id makes the run idempotent: admitting it again finds the same submission.
-      const submissionId = await thread.commit(async (tx) => {
-        const existing = await tx.submissionByRequest(thread.id, input.requestId);
-        if (existing !== undefined) return existing.id;
-        if (run === undefined) {
+      enterUnattended(input.threadId);
+      let settled: Promise<TriggerRunOutcome>;
+      try {
+        const thread = (await delegatedView(input.threadId)).conversation;
+        const run = input.run;
+        // The run id makes the run idempotent: admitting it again finds the same submission.
+        const submissionId = await thread.commit(async (tx) => {
+          const existing = await tx.submissionByRequest(thread.id, input.requestId);
+          if (existing !== undefined) return existing.id;
+          if (run === undefined) {
+            throw new AgentRuntimeError("runtime_error", "The Trigger run was lost.", {
+              threadId: input.threadId,
+              requestId: input.requestId,
+            });
+          }
+          return thread.admit(tx, {
+            type: "input",
+            content: triggerRunPrompt(run.card, run.instructions),
+            requestId: input.requestId,
+            entry: {
+              kind: ALFRED_TRIGGER_RUN_ENTRY_KIND,
+              data: { requestId: input.requestId, text: run.instructions, triggerRun: run.card },
+            },
+          });
+        }, BACKGROUND_CONTEXT);
+        const submission = await harness.submission(submissionId, BACKGROUND_CONTEXT);
+        if (submission === undefined) {
           throw new AgentRuntimeError("runtime_error", "The Trigger run was lost.", {
             threadId: input.threadId,
             requestId: input.requestId,
           });
         }
-        return thread.admit(tx, {
-          type: "input",
-          content: triggerRunPrompt(run.card, run.instructions),
-          requestId: input.requestId,
-          entry: {
-            kind: ALFRED_TRIGGER_RUN_ENTRY_KIND,
-            data: { requestId: input.requestId, text: run.instructions, triggerRun: run.card },
-          },
-        });
-      }, BACKGROUND_CONTEXT);
-      const submission = await harness.submission(submissionId, BACKGROUND_CONTEXT);
-      if (submission === undefined) {
-        throw new AgentRuntimeError("runtime_error", "The Trigger run was lost.", {
-          threadId: input.threadId,
-          requestId: input.requestId,
-        });
-      }
-      return {
-        settled: submission
+        settled = submission
           .wait(BACKGROUND_CONTEXT)
           .then(async (record): Promise<TriggerRunOutcome> => {
             const answer = await answerOf(thread, record);
             return answer.status === "failed"
               ? { ok: false, reason: answer.reason }
               : { ok: true, reply: answer.answer };
-          }),
-      };
+          })
+          .finally(() => {
+            leaveUnattended(input.threadId);
+          });
+      } catch (error) {
+        leaveUnattended(input.threadId);
+        throw error;
+      }
+      return { settled };
     },
 
     async cancelDelegation(request: Omit<DelegatedQuestion, "question">): Promise<void> {

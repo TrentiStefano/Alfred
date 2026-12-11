@@ -44,6 +44,11 @@ class TriggerRunCardView extends StatelessWidget {
               PhosphorIconsLight.hourglass,
               colors.onSurfaceVariant,
             ),
+            'waiting_approval' => (
+              'Waiting for Approval',
+              PhosphorIconsLight.handPalm,
+              colors.tertiary,
+            ),
             'failed' => (
               'Failed',
               PhosphorIconsLight.warningCircle,

@@ -369,7 +369,7 @@ export function createTriggerStore(db: DatabaseSync) {
       const ended =
         db
           .prepare(
-            "UPDATE trigger_runs SET status = ?, finished_at = ?, error = ? WHERE id = ? AND status = 'running'",
+            "UPDATE trigger_runs SET status = ?, finished_at = ?, error = ? WHERE id = ? AND status IN ('running', 'waiting_approval')",
           )
           .run(status, at, error ?? null, id).changes === 1;
       changed();
@@ -399,6 +399,15 @@ export function createTriggerStore(db: DatabaseSync) {
       return { title: row.title, ...(row.text === null ? {} : { text: row.text }) };
     },
 
+    setRunStatus(triggerId: string, status: "running" | "waiting_approval"): void {
+      const updated = db
+        .prepare(
+          "UPDATE trigger_runs SET status = ? WHERE trigger_id = ? AND status IN ('running', 'waiting_approval') AND status != ?",
+        )
+        .run(status, triggerId, status);
+      if (updated.changes > 0) changed();
+    },
+
     run(id: string): StoredTriggerRun | undefined {
       const row = db.prepare("SELECT * FROM trigger_runs WHERE id = ?").get(id) as
         RunRow | undefined;
@@ -420,7 +429,7 @@ export function createTriggerStore(db: DatabaseSync) {
     unfinishedRuns(): StoredTriggerRun[] {
       return (
         db
-          .prepare("SELECT * FROM trigger_runs WHERE status = 'running'")
+          .prepare("SELECT * FROM trigger_runs WHERE status IN ('running', 'waiting_approval')")
           .all() as unknown as RunRow[]
       ).map(toRun);
     },

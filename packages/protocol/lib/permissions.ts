@@ -59,6 +59,8 @@ export const ToolRulesSchema = z.strictObject({
   standingAllowed: z.boolean(),
   /** Whether the viewer has granted its own Standing Approval for the Tool. */
   standingApproval: z.boolean(),
+  /** Whether the viewer's Standing Approval also covers unattended runs (Triggers and Follow-ups). */
+  standingUnattended: z.boolean(),
   /**
    * For the Owner only: the usernames of every other Profile with a Standing Approval for the Tool,
    * which the Owner may revoke.
@@ -91,6 +93,7 @@ export const RuleKindSchema = z.enum([
   "profile_risk_level",
   "standing_allowed",
   "standing_approval",
+  "standing_unattended",
   /** The Shopping List's former "automatic" mode, dropped by Alfred when it moved onto these rules. */
   "shopping_list_automatic",
 ]);
@@ -105,6 +108,8 @@ export type RuleKind = z.infer<typeof RuleKindSchema>;
  * - `standing_allowed`: whether Profiles may grant Standing Approval for the Tool (Owner only).
  * - `standing_approval`: grant or revoke a Profile's Standing Approval. `profile` is a username and
  *   defaults to the signed-in Profile; only the Owner may name another, and only to revoke.
+ * - `standing_unattended`: whether the signed-in Profile's Standing Approval also covers unattended
+ *   runs (Triggers and Follow-ups).
  */
 export const RuleChangeRequestSchema = z.discriminatedUnion("kind", [
   z.strictObject({
@@ -132,6 +137,11 @@ export const RuleChangeRequestSchema = z.discriminatedUnion("kind", [
     tool: ToolNameSchema,
     profile: z.string().min(1).exactOptional(),
     granted: z.boolean(),
+  }),
+  z.strictObject({
+    kind: z.literal("standing_unattended"),
+    tool: ToolNameSchema,
+    allowed: z.boolean(),
   }),
 ]);
 export type RuleChangeRequest = z.infer<typeof RuleChangeRequestSchema>;

@@ -158,7 +158,7 @@ export type TriggerEventCatalog = z.infer<typeof TriggerEventCatalogSchema>;
 export const TriggerRunReasonSchema = z.enum(["scheduled", "manual", "event"]);
 export type TriggerRunReason = z.infer<typeof TriggerRunReasonSchema>;
 
-export const TriggerRunStatusSchema = z.enum(["running", "done", "failed"]);
+export const TriggerRunStatusSchema = z.enum(["running", "waiting_approval", "done", "failed"]);
 export type TriggerRunStatus = z.infer<typeof TriggerRunStatusSchema>;
 
 /** One run of a Trigger, as its run card and the Triggers list show it. */

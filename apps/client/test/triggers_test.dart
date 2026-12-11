@@ -610,6 +610,41 @@ void main() {
       expect(find.text('Running'), findsOneWidget);
     });
 
+    testWidgets('Run card and list show Waiting for Approval, on $layout', (
+      WidgetTester tester,
+    ) async {
+      final _FakeDaemon daemon = _FakeDaemon();
+      daemon.triggers = <Map<String, Object?>>[
+        daemon.trigger(lastRun: _run('run-10', 'waiting_approval')),
+      ];
+      daemon.runs = <Map<String, Object?>>[_run('run-10', 'waiting_approval')];
+      final _Harness harness = await _open(tester, daemon, layout);
+      await _openTriggers(tester, layout);
+      expect(find.text('Waiting for Approval'), findsOneWidget);
+
+      await _openTriggerThread(tester, harness, <ThreadMessage>[
+        ThreadMessage(
+          id: 'msg-run-10',
+          role: ThreadMessageRole.owner,
+          text: 'Summarise my day.',
+          createdAt: '2026-12-10T07:30:00.000Z',
+          status: ThreadMessageStatus.complete,
+          triggerRun: TriggerRunCard(
+            triggerId: 'trigger-1',
+            runId: 'run-10',
+            triggerName: 'Morning digest',
+            reason: 'scheduled',
+            scheduledFor: '2026-12-10T07:30:00.000Z',
+          ),
+        ),
+      ]);
+      expect(
+        find.byKey(const ValueKey<String>('run-card-run-10')),
+        findsOneWidget,
+      );
+      expect(find.text('Waiting for Approval'), findsOneWidget);
+    });
+
     testWidgets('Run now starts a run, on $layout', (
       WidgetTester tester,
     ) async {

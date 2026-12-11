@@ -277,6 +277,7 @@ describe("Approval rules on the Permissions page", () => {
       profileRisks: [],
       standingAllowed: false,
       standingApproval: false,
+      standingUnattended: false,
       standingApprovals: [],
       agents: [{ id: "main", name: "Alfred" }],
     });
@@ -635,6 +636,7 @@ describe("Approval rules on the Permissions page", () => {
       profileRisks: [],
       standingAllowed: false,
       standingApproval: false,
+      standingUnattended: false,
       standingApprovals: [],
       agents: [],
     });
@@ -1363,6 +1365,55 @@ describe("Approval rules on the Permissions page", () => {
       expect(page.tools.find((tool) => tool.tool === "alfred_save_note")).toMatchObject({
         standingApproval: false,
       });
+    });
+
+    it("records Standing Approval for unattended runs in rule history and resets it on revoke", async () => {
+      const daemon = await startDaemon();
+      await allowSaving(daemon);
+
+      const withoutStanding = await daemon.request(rules, daemon.ownerToken, {
+        kind: "standing_unattended",
+        tool: "alfred_save_note",
+        allowed: true,
+      });
+      expect(withoutStanding.status).toBe(403);
+
+      const granted = await daemon.request(rules, daemon.ownerToken, {
+        kind: "standing_approval",
+        tool: "alfred_save_note",
+        granted: true,
+      });
+      expect(granted).toMatchObject({
+        status: 200,
+        body: { tool: { standingApproval: true, standingUnattended: false } },
+      });
+
+      const enabled = await daemon.request(rules, daemon.ownerToken, {
+        kind: "standing_unattended",
+        tool: "alfred_save_note",
+        allowed: true,
+      });
+      expect(enabled).toMatchObject({
+        status: 200,
+        body: { tool: { standingApproval: true, standingUnattended: true } },
+      });
+
+      const revoked = await daemon.request(rules, daemon.ownerToken, {
+        kind: "standing_approval",
+        tool: "alfred_save_note",
+        granted: false,
+      });
+      expect(revoked).toMatchObject({
+        status: 200,
+        body: { tool: { standingApproval: false, standingUnattended: false } },
+      });
+
+      const history = RuleHistorySchema.parse(
+        (await daemon.request("/auth/permissions/history", daemon.ownerToken)).body,
+      );
+      expect(history.changes.filter((entry) => entry.kind === "standing_unattended")).toMatchObject(
+        [{ tool: "alfred_save_note", kind: "standing_unattended", from: false, to: true }],
+      );
     });
   });
 });

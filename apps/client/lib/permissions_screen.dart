@@ -294,6 +294,7 @@ const Map<String, String> _ruleKindLabels = <String, String>{
   'profile_risk_level': 'Own Risk level',
   'standing_allowed': 'Profiles may grant Standing Approval',
   'standing_approval': 'Standing Approval',
+  'standing_unattended': 'Standing Approval in unattended runs',
   'shopping_list_automatic': 'Shopping List automatic mode',
 };
 
@@ -851,25 +852,52 @@ class _OwnStandingRow extends StatelessWidget {
     final String? unavailable = _standingUnavailable(rules);
     final bool changeable =
         !saving && (unavailable == null || rules.standingApproval);
-    return _RuleRow(
-      label: 'Your Standing Approval',
-      detail:
-          _standingNotApplied(rules) ??
-          unavailable ??
-          "Your Agents' write calls to this Tool run without asking you.",
-      control: Semantics(
-        label: 'Your Standing Approval for ${rules.label}',
-        child: Switch(
-          key: ValueKey<String>('standing-approval-${rules.tool}'),
-          value: rules.standingApproval,
-          onChanged: changeable
-              ? (bool granted) => onChange(<String, Object?>{
-                  'kind': 'standing_approval',
-                  'granted': granted,
-                })
-              : null,
+    final bool unattendedChangeable =
+        !saving && (unavailable == null || rules.standingUnattended);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        _RuleRow(
+          label: 'Your Standing Approval',
+          detail:
+              _standingNotApplied(rules) ??
+              unavailable ??
+              "Your Agents' write calls to this Tool run without asking you.",
+          control: Semantics(
+            label: 'Your Standing Approval for ${rules.label}',
+            child: Switch(
+              key: ValueKey<String>('standing-approval-${rules.tool}'),
+              value: rules.standingApproval,
+              onChanged: changeable
+                  ? (bool granted) => onChange(<String, Object?>{
+                      'kind': 'standing_approval',
+                      'granted': granted,
+                    })
+                  : null,
+            ),
+          ),
         ),
-      ),
+        if (rules.standingApproval) ...<Widget>[
+          const SizedBox(height: 8),
+          _RuleRow(
+            label: 'Also in unattended runs',
+            detail: 'Applies in Triggers and Follow-ups too. Destructive calls always ask.',
+            control: Semantics(
+              label: 'Also in unattended runs for ${rules.label}',
+              child: Switch(
+                key: ValueKey<String>('standing-unattended-${rules.tool}'),
+                value: rules.standingUnattended,
+                onChanged: unattendedChangeable
+                    ? (bool allowed) => onChange(<String, Object?>{
+                        'kind': 'standing_unattended',
+                        'allowed': allowed,
+                      })
+                    : null,
+              ),
+            ),
+          ),
+        ],
+      ],
     );
   }
 }

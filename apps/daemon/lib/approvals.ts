@@ -693,6 +693,15 @@ export function createApprovalStore(
       return this.waiting(deciderId).length;
     },
 
+    /** Whether `threadId` currently has any pending Approval. */
+    hasPendingInThread(threadId: string): boolean {
+      return (
+        db
+          .prepare("SELECT 1 FROM approvals WHERE thread_id = ? AND status = 'pending'")
+          .get(threadId) !== undefined
+      );
+    },
+
     /**
      * Marks every pending Approval within a day of expiring as reminded, and returns them with who
      * answers each. Marking happens first and only once, so a reminder is never sent twice, even
