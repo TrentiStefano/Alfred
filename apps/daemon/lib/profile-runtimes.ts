@@ -335,6 +335,7 @@ export function openProfileRuntimes(
     store,
     attachments,
     connectors: connectorsView,
+    subagentsNaming: (id) => definitions.subagentsNaming(id),
     ...(options.connectorAdmin === undefined ? {} : { connectorAdmin: options.connectorAdmin }),
     runtimeFor,
     agentsOf,

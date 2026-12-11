@@ -1147,6 +1147,8 @@ export interface ProfileAccess {
   connectors?: ConnectorsView;
   /** The Owner's changes to the Connectors; absent when the daemon is not set up to write them. */
   connectorAdmin?: ConnectorAdmin;
+  /** The names of the Subagents, of any Profile, whose definitions name the Connector `id`. */
+  subagentsNaming?(connectorId: string): string[];
   close(): Promise<void>;
 }
 

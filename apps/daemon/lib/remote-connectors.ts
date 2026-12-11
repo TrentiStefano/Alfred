@@ -388,14 +388,22 @@ export function createRemoteConnectors(options: RemoteConnectorsOptions) {
    */
   async function callTool(
     config: RemoteConnectorConfig,
+    access: ConnectorAccess,
     toolName: string,
     args: Record<string, unknown>,
   ) {
-    // The Connector as it is now: a runtime built before an outage works again after it.
+    // The Connector as it is now: a runtime built before an outage works again after it, and one
+    // built before the Owner changed who may use the Connector, or removed it, stops working.
     const entry = entries.get(config.id);
-    const client = entry?.client;
-    if (entry === undefined || client === undefined) {
-      throw new Error(outageMessage(config.name, entry?.status ?? "unreachable"));
+    if (entry === undefined || !allowed(entry.config, access)) {
+      throw new Error(`${config.name} isn't available to you.`);
+    }
+    if (!entry.tools.some((tool) => tool.name === toolName)) {
+      throw new Error(`${config.name} no longer offers this Tool.`);
+    }
+    const client = entry.client;
+    if (client === undefined) {
+      throw new Error(outageMessage(config.name, entry.status));
     }
     let result;
     try {
@@ -421,6 +429,7 @@ export function createRemoteConnectors(options: RemoteConnectorsOptions) {
   function extensionOf(
     config: RemoteConnectorConfig,
     tools: readonly McpTool[],
+    access: ConnectorAccess,
   ): ConnectorExtension {
     const registrations = tools.map(
       (tool) =>
@@ -430,7 +439,7 @@ export function createRemoteConnectors(options: RemoteConnectorsOptions) {
           parameters: unsafe<Record<string, unknown>>(normalizeMcpInputSchema(tool.inputSchema)),
           replay: "unsafe",
           execute: async (args: Record<string, unknown>) => {
-            const { text, images } = await callTool(config, tool.name, args);
+            const { text, images } = await callTool(config, access, tool.name, args);
             return {
               output: [
                 { type: "text" as const, text: untrustedData(config.name, text) },
@@ -589,7 +598,7 @@ export function createRemoteConnectors(options: RemoteConnectorsOptions) {
 
     /** The Pi extensions giving an Agent its remote Connectors' Tools. */
     extensionsFor(access: ConnectorAccess): ConnectorExtension[] {
-      return usableBy(access).map((entry) => extensionOf(entry.config, entry.tools));
+      return usableBy(access).map((entry) => extensionOf(entry.config, entry.tools, access));
     },
 
     /**
@@ -606,7 +615,7 @@ export function createRemoteConnectors(options: RemoteConnectorsOptions) {
           config,
           entry.serverName,
           entry.tools.map((tool) => tool.name),
-          async (tool, args) => (await callTool(config, tool, args)).text,
+          async (tool, args) => (await callTool(config, access, tool, args)).text,
           attachments,
           (tool) => connectorToolName(config.id, tool),
           (text) => untrustedData(config.name, text),

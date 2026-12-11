@@ -120,10 +120,19 @@ class _ConnectorsScreenState extends State<ConnectorsScreen> {
     if (confirmed != true) return;
     try {
       await widget.profiles.removeConnector(widget.token, entry.id);
-    } on Object {
+    } on Object catch (error) {
       if (mounted) {
+        final bool inUse =
+            error is ProfileRequestFailure && error.code == 'in_use_by_agents';
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Could not remove the Connector.')),
+          SnackBar(
+            content: Text(
+              inUse
+                  ? 'A Subagent still names this Connector. Remove it from the '
+                        'Subagent definition first.'
+                  : 'Could not remove the Connector.',
+            ),
+          ),
         );
       }
     }

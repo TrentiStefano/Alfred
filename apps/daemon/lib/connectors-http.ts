@@ -5,7 +5,7 @@ import {
   ConnectorUpdateRequestSchema,
   type ConnectorsList,
 } from "@alfred/protocol";
-import type { ConnectorChange } from "./connectors-config.ts";
+import type { ConnectorChange, ConnectorDirectory } from "./connectors-config.ts";
 import { bearerToken, readJson } from "./profile-http.ts";
 import type { ProfileAccess } from "./profiles.ts";
 
@@ -28,7 +28,7 @@ export function isConnectorsPath(path: string): boolean {
  * Other Profiles are refused, and so is a daemon without Connectors.
  */
 export function connectorsHttp(
-  profiles: Pick<ProfileAccess, "store" | "connectors" | "connectorAdmin">,
+  profiles: Pick<ProfileAccess, "store" | "connectors" | "connectorAdmin" | "subagentsNaming">,
 ) {
   const { store } = profiles;
   const idOf = (path: string): string | undefined => {
@@ -47,9 +47,13 @@ export function connectorsHttp(
       return;
     }
     const admin = profiles.connectorAdmin;
+    const directory: ConnectorDirectory = {
+      usernames: () => store.list().map((profile) => profile.username),
+      subagentsNaming: (id) => profiles.subagentsNaming?.(id) ?? [],
+    };
     const listing = (id: string) => profiles.connectors?.list().connectors.find((c) => c.id === id);
     const answer = (change: ConnectorChange, removed = false) => {
-      if (!change.ok) reply(change.status, { error: change.error });
+      if (!change.ok) reply(change.status, { error: change.error, ...change.detail });
       else if (removed) reply(200, { id: change.id });
       else reply(200, listing(change.id) ?? { id: change.id });
     };
@@ -64,7 +68,7 @@ export function connectorsHttp(
       reply(404, { error: "not_found" });
     } else if (path === "/auth/connectors" && req.method === "POST") {
       const request = ConnectorCreateRequestSchema.safeParse(await readJson(req));
-      if (request.success) answer(await admin.create(request.data));
+      if (request.success) answer(await admin.create(request.data, directory));
       else reply(400, { error: "invalid_connector" });
     } else if (path === "/auth/connectors/test" && req.method === "POST") {
       const request = ConnectorTestRequestSchema.safeParse(await readJson(req));
@@ -72,10 +76,10 @@ export function connectorsHttp(
       else reply(400, { error: "invalid_connector" });
     } else if (idOf(path) !== undefined && req.method === "PUT") {
       const request = ConnectorUpdateRequestSchema.safeParse(await readJson(req));
-      if (request.success) answer(await admin.update(idOf(path) ?? "", request.data));
+      if (request.success) answer(await admin.update(idOf(path) ?? "", request.data, directory));
       else reply(400, { error: "invalid_connector" });
     } else if (idOf(path) !== undefined && req.method === "DELETE") {
-      answer(await admin.remove(idOf(path) ?? ""), true);
+      answer(await admin.remove(idOf(path) ?? "", directory), true);
     } else {
       reply(404, { error: "not_found" });
     }

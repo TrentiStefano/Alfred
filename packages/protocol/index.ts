@@ -191,6 +191,7 @@ export {
   type AttachmentSource,
 } from "./lib/attachment.ts";
 export {
+  BUILT_IN_CONNECTOR_NAMES,
   ConnectorCreateRequestSchema,
   ConnectorIdSchema,
   ConnectorListingSchema,
@@ -203,6 +204,7 @@ export {
   ConnectorsListSchema,
   RemoteConnectorConfigSchema,
   SecretNameSchema,
+  connectorNameKey,
   type ConnectorCreateRequest,
   type ConnectorListing,
   type ConnectorStatus,
