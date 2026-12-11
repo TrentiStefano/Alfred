@@ -37,6 +37,7 @@ import {
   type ThreadMessage,
   type ThreadSnapshot,
   type ThreadStatus,
+  type TriggerResultCard,
   type TriggerRunCard,
 } from "@alfred/protocol";
 import {
@@ -50,6 +51,7 @@ import {
   AgentRuntimeError,
   type AgentRuntime,
   type DelegatedQuestion,
+  type FollowUpRunInput,
   type RecordInterruptionInput,
   type SubmitInput,
   type SubmitResult,
@@ -59,13 +61,18 @@ import {
   type TriggerRunOutcome,
 } from "./agent-runtime.ts";
 import { isTriggerThread } from "./triggers.ts";
+import { publicFollowUp, type FollowUpStore } from "./follow-ups.ts";
+import { createFollowUpTool } from "./follow-up-tool.ts";
 import {
   ALFRED_DELEGATION_ENTRY_KIND,
   ALFRED_INTERRUPTION_ENTRY_KIND,
   ALFRED_OWNER_ENTRY_KIND,
+  ALFRED_TRIGGER_CARD_ENTRY_KIND,
   ALFRED_TRIGGER_RUN_ENTRY_KIND,
   interruptionNote,
   interruptionOf,
+  triggerCardOf,
+  triggerCardsNote,
   type InterruptionRecord,
   createdAttachmentsOfEntry,
   projectEntry,
@@ -78,7 +85,11 @@ import { MODEL_CANNOT_SEE_IMAGES, toRef, type AttachmentStore } from "./attachme
 import type { ConnectorAttachments } from "./paperless-tools.ts";
 import type { AgentEnvironment } from "./environment.ts";
 import { createSearxngConnector } from "./searxng.ts";
-import { UNTRUSTED_DATA_INSTRUCTIONS, type ConnectorExtension } from "./remote-connectors.ts";
+import {
+  UNTRUSTED_DATA_INSTRUCTIONS,
+  untrustedData,
+  type ConnectorExtension,
+} from "./remote-connectors.ts";
 import { createShoppingListTools } from "./shopping-list-tools.ts";
 import type { ProfileStore } from "./profiles.ts";
 import type { ApprovalStore } from "./approvals.ts";
@@ -98,6 +109,7 @@ import {
 } from "./delegation.ts";
 import { createHandoffTool } from "./handoff-tool.ts";
 import { createAttachmentTools } from "./attachment-tools.ts";
+import { createNotifyExtension } from "./notify-tool.ts";
 import { agentActivity } from "./activity.ts";
 
 const ENTRY_SCAN_PAGE_SIZE = 256;
@@ -169,8 +181,15 @@ export interface PiDurableAgentRuntimeOptions {
   shoppingLists?: { store: ProfileStore; profileId: string };
   /** Park gated Tool calls for this Profile's Approval, and, with `notes`, give the Agent the fake demo Tools. */
   approvals?: { store: ApprovalStore; notes?: DemoNoteStore; profileId: string };
+  /**
+   * Notes a Trigger run's `notify` call for its Thread; with it, the Agent has the `notify` Tool in
+   * Trigger Threads only. Returns whether a run took the note.
+   */
+  triggerNotices?: (threadId: string, title: string, text: string | undefined) => boolean;
   /** The Profile's Attachments, which the Agent lists and reads with its built-in Tools. */
   attachments?: { store: AttachmentStore; profileId: string };
+  /** One-time Follow-ups, giving both Main Agents and Subagents the `follow_up` Tool. */
+  followUps?: { store: FollowUpStore; profileId: string; now?: () => number };
 }
 
 /** The Agent's instructions, with the rule for Connector results when it has remote Connectors. */
@@ -187,10 +206,36 @@ interface NativeProviderRegistry {
 
 /** What the Agent is asked at the start of a Trigger run, when nobody is in the conversation. */
 function triggerRunPrompt(card: TriggerRunCard, instructions: string): string {
-  const why = card.reason === "scheduled" ? "on its schedule" : "because it was asked to run now";
+  const { event } = card;
+  const why =
+    event !== undefined
+      ? `because of the event "${event.name}"`
+      : card.reason === "scheduled"
+        ? "on its schedule"
+        : "because it was asked to run now";
   return [
     `The Trigger "${card.triggerName}" started this run ${why}.`,
     "Nobody is reading along right now, so don't ask questions: do the work and end with your result.",
+    "If something needs the Profile's attention, call the notify Tool with a short title and text.",
+    ...(event === undefined || event.items.length === 0
+      ? []
+      : [
+          "",
+          `The event brought ${String(event.items.length)} item(s), from a System of record:`,
+          untrustedData(
+            event.connectorName ?? "Connector",
+            event.items
+              .map((item) =>
+                [
+                  `- ${item.title}`,
+                  ...(item.at === undefined ? [] : [` (at ${item.at})`]),
+                  ...(item.detail === undefined ? [] : [`: ${item.detail}`]),
+                ].join(""),
+              )
+              .join("\n"),
+          ),
+          UNTRUSTED_DATA_INSTRUCTIONS,
+        ]),
     "",
     "Instructions:",
     instructions,
@@ -273,6 +318,15 @@ function mapEntriesToMessages(
         text: "",
         status: "complete",
         handoff: projected.handoff,
+        createdAt: projected.createdAt,
+      });
+    } else if (projected.kind === "trigger_card") {
+      messages.push({
+        id: projected.messageId,
+        role: "agent",
+        text: projected.triggerCard.text,
+        status: "complete",
+        triggerCard: projected.triggerCard,
         createdAt: projected.createdAt,
       });
     } else if (projected.kind === "agent") {
@@ -458,6 +512,17 @@ export async function createPiDurableAgentRuntime(
   const registry = createRegistry();
   /** The Thread each open conversation serves; calls in an unlisted one belong to the Agent's own. */
   const conversationThreads = new Map<string, string>();
+  const unattendedThreads = new Map<string, number>();
+  const enterUnattended = (threadId: string) => {
+    unattendedThreads.set(threadId, (unattendedThreads.get(threadId) ?? 0) + 1);
+  };
+  const leaveUnattended = (threadId: string) => {
+    const count = unattendedThreads.get(threadId) ?? 0;
+    if (count <= 1) unattendedThreads.delete(threadId);
+    else unattendedThreads.set(threadId, count - 1);
+  };
+  const isUnattended = (threadId: string) =>
+    isTriggerThread(threadId) || (unattendedThreads.get(threadId) ?? 0) > 0;
   const threadOf = (conversationId: string) => conversationThreads.get(conversationId);
   if (options.shoppingLists !== undefined) {
     registry.install(
@@ -554,6 +619,18 @@ export async function createPiDurableAgentRuntime(
       ),
     );
   }
+  if (options.followUps !== undefined) {
+    registry.install(
+      createFollowUpTool({
+        store: options.followUps.store,
+        profileId: options.followUps.profileId,
+        agentId,
+        defaultThreadId: mainThreadId,
+        threadOf,
+        now: options.followUps.now ?? Date.now,
+      }),
+    );
+  }
   if (options.approvals !== undefined) {
     const { store, notes, profileId } = options.approvals;
     if (notes !== undefined) registry.install(createSaveNoteTool(notes, profileId, agentId));
@@ -563,11 +640,17 @@ export async function createPiDurableAgentRuntime(
         profileId,
         origin,
         threadOf,
+        isUnattended,
         tools: { get: (name) => store.catalog.gated(name) },
         ...(options.attachments !== undefined ? { attachments: options.attachments.store } : {}),
       }),
     );
   }
+  const notifyExtension =
+    options.triggerNotices === undefined
+      ? undefined
+      : createNotifyExtension(options.triggerNotices, threadOf);
+  if (notifyExtension !== undefined) registry.install(notifyExtension);
   const delegation = options.agent?.delegation;
   if (agentId === MAIN_AGENT_ID && delegation !== undefined && delegation.subagents.length > 0) {
     const attachmentOptions = options.attachments;
@@ -611,7 +694,12 @@ export async function createPiDurableAgentRuntime(
     ),
     model: configuredModel ?? null,
   };
-  await conversation.configure(agentChange, BACKGROUND_CONTEXT);
+  /** Chat Threads never get `notify`: only a Trigger's Thread selects its extension. */
+  const chatAgentChange: AgentChange =
+    notifyExtension === undefined
+      ? agentChange
+      : { ...agentChange, extensions: { remove: [notifyExtension] } };
+  await conversation.configure(chatAgentChange, BACKGROUND_CONTEXT);
 
   /** Whether the Agent's model takes images; an unknown model is left to fail its run as before. */
   function modelSeesImages(): boolean {
@@ -786,6 +874,16 @@ export async function createPiDurableAgentRuntime(
             kind: "handoff",
             messageId: projected.messageId,
             handoff: projected.handoff,
+            createdAt: projected.createdAt,
+          });
+          continue;
+        }
+
+        if (projected.kind === "trigger_card") {
+          emitDelta({
+            kind: "trigger_card",
+            messageId: projected.messageId,
+            triggerCard: projected.triggerCard,
             createdAt: projected.createdAt,
           });
           continue;
@@ -981,6 +1079,13 @@ export async function createPiDurableAgentRuntime(
         agentName: agentDef.name,
         status: deriveThreadStatus(cachedLive),
         messages: mapEntriesToMessages(cachedEntries, cachedLive, modelsInitError),
+        ...(options.followUps !== undefined
+          ? {
+              followUps: options.followUps.store
+                .pending(options.followUps.profileId, threadId)
+                .map(publicFollowUp),
+            }
+          : {}),
         ...(options.approvals !== undefined
           ? {
               approvals: options.approvals.store.waiting(options.approvals.profileId),
@@ -1047,7 +1152,10 @@ export async function createPiDurableAgentRuntime(
           BACKGROUND_CONTEXT,
         );
       }
-      await delegated.configure(agentChange, BACKGROUND_CONTEXT);
+      await delegated.configure(
+        isTriggerThread(threadId) ? agentChange : chatAgentChange,
+        BACKGROUND_CONTEXT,
+      );
       return openThreadView(delegated, threadId);
     })();
     views.set(threadId, opening);
@@ -1074,6 +1182,17 @@ export async function createPiDurableAgentRuntime(
     const recorded = await harness.snapshot(DelegatedThreads, BACKGROUND_CONTEXT);
     for (const threadId of Object.keys(recorded?.threads ?? {})) await delegatedView(threadId);
   }
+
+  const unsubscribeFollowUps = options.followUps?.store.onChange((change) => {
+    const followUps = options.followUps;
+    if (followUps === undefined || change.profileId !== followUps.profileId) return;
+    const pendingView = views.get(change.threadId);
+    if (pendingView === undefined) return;
+    const items = followUps.store.pending(followUps.profileId, change.threadId).map(publicFollowUp);
+    void pendingView.then((view) => {
+      view.emit({ kind: "follow_ups", followUps: items });
+    });
+  });
 
   // Every device of this Profile sees each Approval change, from any Thread or Module, live.
   const unsubscribeApprovals = options.approvals?.store.subscribe(
@@ -1150,6 +1269,26 @@ export async function createPiDurableAgentRuntime(
       cursor = page.next;
     } while (cursor !== undefined);
     return undefined;
+  }
+
+  /** Trigger cards posted to the Main Agent Thread since the Profile's last message, oldest first. */
+  async function unseenTriggerCards(): Promise<TriggerResultCard[]> {
+    const cards: TriggerResultCard[] = [];
+    let cursor: Cursor | undefined;
+    do {
+      const page = await conversation.entries({}, ENTRY_SCAN_PAGE_SIZE, cursor, BACKGROUND_CONTEXT);
+      for (const entry of page.items) {
+        if (entry.kind === ALFRED_OWNER_ENTRY_KIND || UserEntry.is(entry)) {
+          return cards.reverse();
+        }
+        if (entry.kind === ALFRED_TRIGGER_CARD_ENTRY_KIND) {
+          const card = triggerCardOf(entry.data);
+          if (card !== undefined) cards.push(card);
+        }
+      }
+      cursor = page.next;
+    } while (cursor !== undefined);
+    return cards.reverse();
   }
 
   /** The Approvals still pending for calls this Agent made in `threadId`, whose work was stopped. */
@@ -1237,7 +1376,12 @@ export async function createPiDurableAgentRuntime(
       }
 
       const interrupted = await unheardReply();
-      const note = interrupted === undefined ? undefined : interruptionNote(interrupted);
+      const triggerCards = agentId === MAIN_AGENT_ID ? await unseenTriggerCards() : [];
+      const contextNotes = [
+        ...(interrupted === undefined ? [] : [interruptionNote(interrupted)]),
+        ...(triggerCards.length === 0 ? [] : [triggerCardsNote(triggerCards)]),
+      ];
+      const note = contextNotes.length === 0 ? undefined : contextNotes.join("\n\n");
       const said = note === undefined ? input.text : `${note}\n\n${input.text}`;
       const admission = await conversation.commit(async (tx) => {
         const existing = await tx.submissionByRequest(conversation.id, input.requestId);
@@ -1382,43 +1526,125 @@ export async function createPiDurableAgentRuntime(
         );
       }
       await ensureModelsLoaded();
-      const thread = (await delegatedView(input.threadId)).conversation;
-      const run = input.run;
-      // The run id makes the run idempotent: admitting it again finds the same submission.
-      const submissionId = await thread.commit(async (tx) => {
-        const existing = await tx.submissionByRequest(thread.id, input.requestId);
-        if (existing !== undefined) return existing.id;
-        if (run === undefined) {
+      enterUnattended(input.threadId);
+      let settled: Promise<TriggerRunOutcome>;
+      try {
+        const thread = (await delegatedView(input.threadId)).conversation;
+        const run = input.run;
+        // The run id makes the run idempotent: admitting it again finds the same submission.
+        const submissionId = await thread.commit(async (tx) => {
+          const existing = await tx.submissionByRequest(thread.id, input.requestId);
+          if (existing !== undefined) return existing.id;
+          if (run === undefined) {
+            throw new AgentRuntimeError("runtime_error", "The Trigger run was lost.", {
+              threadId: input.threadId,
+              requestId: input.requestId,
+            });
+          }
+          return thread.admit(tx, {
+            type: "input",
+            content: triggerRunPrompt(run.card, run.instructions),
+            requestId: input.requestId,
+            entry: {
+              kind: ALFRED_TRIGGER_RUN_ENTRY_KIND,
+              data: { requestId: input.requestId, text: run.instructions, triggerRun: run.card },
+            },
+          });
+        }, BACKGROUND_CONTEXT);
+        const submission = await harness.submission(submissionId, BACKGROUND_CONTEXT);
+        if (submission === undefined) {
           throw new AgentRuntimeError("runtime_error", "The Trigger run was lost.", {
             threadId: input.threadId,
             requestId: input.requestId,
           });
         }
-        return thread.admit(tx, {
-          type: "input",
-          content: triggerRunPrompt(run.card, run.instructions),
-          requestId: input.requestId,
-          entry: {
-            kind: ALFRED_TRIGGER_RUN_ENTRY_KIND,
-            data: { requestId: input.requestId, text: run.instructions, triggerRun: run.card },
-          },
-        });
-      }, BACKGROUND_CONTEXT);
-      const submission = await harness.submission(submissionId, BACKGROUND_CONTEXT);
-      if (submission === undefined) {
-        throw new AgentRuntimeError("runtime_error", "The Trigger run was lost.", {
-          threadId: input.threadId,
-          requestId: input.requestId,
-        });
-      }
-      return {
-        settled: submission
+        settled = submission
           .wait(BACKGROUND_CONTEXT)
           .then(async (record): Promise<TriggerRunOutcome> => {
             const answer = await answerOf(thread, record);
-            return answer.status === "failed" ? { ok: false, reason: answer.reason } : { ok: true };
-          }),
-      };
+            return answer.status === "failed"
+              ? { ok: false, reason: answer.reason }
+              : { ok: true, reply: answer.answer };
+          })
+          .finally(() => {
+            leaveUnattended(input.threadId);
+          });
+      } catch (error) {
+        leaveUnattended(input.threadId);
+        throw error;
+      }
+      return { settled };
+    },
+
+    async postTriggerCard(input: { requestId: string; card: TriggerResultCard }): Promise<void> {
+      if (agentId !== MAIN_AGENT_ID) return;
+      const requestId = `trigger-card:${input.requestId}`;
+      await conversation.commit(async (tx) => {
+        const existing = await tx.submissionByRequest(conversation.id, requestId);
+        if (existing !== undefined) return;
+        await conversation.admit(tx, {
+          type: "write",
+          requestId,
+          entry: {
+            kind: ALFRED_TRIGGER_CARD_ENTRY_KIND,
+            data: { requestId: input.requestId, triggerCard: input.card },
+          },
+        });
+      }, BACKGROUND_CONTEXT);
+    },
+
+    async runFollowUp(input: FollowUpRunInput): Promise<{ settled: Promise<TriggerRunOutcome> }> {
+      await ensureModelsLoaded();
+      enterUnattended(input.threadId);
+      let settled: Promise<TriggerRunOutcome>;
+      try {
+        const thread =
+          input.threadId === mainThreadId
+            ? conversation
+            : (await delegatedView(input.threadId)).conversation;
+        const note = input.note;
+        const submissionId = await thread.commit(async (tx) => {
+          const existing = await tx.submissionByRequest(thread.id, input.requestId);
+          if (existing !== undefined) return existing.id;
+          if (note === undefined) {
+            throw new AgentRuntimeError("runtime_error", "The Follow-up note was lost.", {
+              threadId: input.threadId,
+              requestId: input.requestId,
+            });
+          }
+          return thread.admit(tx, {
+            type: "input",
+            content: `[Follow-up]\n${note}`,
+            requestId: input.requestId,
+            entry: {
+              kind: ALFRED_OWNER_ENTRY_KIND,
+              data: { requestId: input.requestId, text: note },
+            },
+          });
+        }, BACKGROUND_CONTEXT);
+        const submission = await harness.submission(submissionId, BACKGROUND_CONTEXT);
+        if (submission === undefined) {
+          throw new AgentRuntimeError("runtime_error", "The Follow-up was lost.", {
+            threadId: input.threadId,
+            requestId: input.requestId,
+          });
+        }
+        settled = submission
+          .wait(BACKGROUND_CONTEXT)
+          .then(async (record): Promise<TriggerRunOutcome> => {
+            const answer = await answerOf(thread, record);
+            return answer.status === "failed"
+              ? { ok: false, reason: answer.reason }
+              : { ok: true, reply: answer.answer };
+          })
+          .finally(() => {
+            leaveUnattended(input.threadId);
+          });
+      } catch (error) {
+        leaveUnattended(input.threadId);
+        throw error;
+      }
+      return { settled };
     },
 
     async cancelDelegation(request: Omit<DelegatedQuestion, "question">): Promise<void> {
@@ -1496,6 +1722,7 @@ export async function createPiDurableAgentRuntime(
     close(): Promise<void> {
       closePromise ??= (async () => {
         unsubscribeApprovals?.();
+        unsubscribeFollowUps?.();
         stopConnectorChanges?.();
         changeListeners.clear();
         for (const pending of views.values()) {

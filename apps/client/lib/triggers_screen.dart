@@ -5,6 +5,8 @@ import 'package:phosphor_icons/phosphor_icons.dart';
 
 import 'profile_client.dart';
 import 'trigger_schedule_fields.dart';
+import 'trigger_notify_section.dart';
+import 'trigger_event_picker.dart';
 import 'triggers.dart';
 
 /// Triggers: the Profile's Agents working on instructions on a schedule.
@@ -134,7 +136,8 @@ class _TriggersScreenState extends State<TriggersScreen> {
               const SizedBox(height: 8),
               const Text(
                 'A Trigger has an Agent work on your instructions on a schedule '
-                'you choose.',
+                'you choose, or when something happens in a Connector, such as '
+                'an event about to start.',
                 textAlign: TextAlign.center,
               ),
               const SizedBox(height: 16),
@@ -158,7 +161,7 @@ class _TriggersScreenState extends State<TriggersScreen> {
               key: ValueKey<String>('trigger-${trigger.id}'),
               title: Text(trigger.name),
               subtitle: Text(
-                '${trigger.agentName}, ${trigger.schedule.describe()}\n'
+                '${trigger.agentName}, ${describeSource(trigger)}\n'
                 '${describeNextRun(trigger, now: now)}',
               ),
               isThreeLine: true,
@@ -226,6 +229,14 @@ class _TriggerFormState extends State<TriggerForm> {
   late TriggerSchedule? _schedule =
       widget.trigger?.schedule ??
       const TriggerSchedule(kind: 'daily', time: '08:00');
+  late String _notify = widget.trigger?.notify ?? 'always';
+  late bool _showContent = widget.trigger?.showContent ?? false;
+
+  /// Whether the Trigger waits for a Connector event rather than a schedule,
+  /// and the event picked so far.
+  late bool _onEvent = widget.trigger?.event != null;
+  TriggerEventChoice? _event;
+  late bool _postInMainChat = widget.trigger?.postInMainChat ?? false;
   bool _submitted = false;
   bool _busy = false;
   String? _error;
@@ -258,7 +269,9 @@ class _TriggerFormState extends State<TriggerForm> {
       _name.text.trim().isNotEmpty &&
       _instructions.text.trim().isNotEmpty &&
       _agentId != null &&
-      _schedule != null;
+      (_onEvent
+          ? (widget.trigger != null || _event != null)
+          : _schedule != null);
 
   Future<void> _save() async {
     setState(() {
@@ -275,7 +288,11 @@ class _TriggerFormState extends State<TriggerForm> {
               name: _name.text.trim(),
               agentId: _agentId!,
               instructions: _instructions.text.trim(),
-              schedule: _schedule!,
+              schedule: _onEvent ? null : _schedule,
+              event: _onEvent ? _event : null,
+              notify: _notify,
+              showContent: _showContent,
+              postInMainChat: _postInMainChat,
             )
           : await widget.profiles.updateTrigger(
               widget.token,
@@ -283,7 +300,10 @@ class _TriggerFormState extends State<TriggerForm> {
               name: _name.text.trim(),
               agentId: _agentId,
               instructions: _instructions.text.trim(),
-              schedule: _schedule,
+              schedule: _onEvent ? null : _schedule,
+              notify: _notify,
+              showContent: _showContent,
+              postInMainChat: _postInMainChat,
             );
       if (mounted) Navigator.of(context).pop(saved);
     } on ProfileRequestFailure catch (failure) {
@@ -292,6 +312,10 @@ class _TriggerFormState extends State<TriggerForm> {
         _busy = false;
         _error = switch (failure.code) {
           'unknown_agent' => 'That Agent is not one of yours any more.',
+          'connector_not_available' =>
+            'That Connector is not available to you or to that Agent.',
+          'unknown_event' ||
+          'invalid_minutes' => 'That event is not available. Pick it again.',
           'invalid_request' =>
             'The Trigger was not accepted. Check the name (up to 80 '
                 'characters) and the instructions (up to 4000).',
@@ -368,11 +392,52 @@ class _TriggerFormState extends State<TriggerForm> {
                 onChanged: (_) => setState(() {}),
               ),
               const SizedBox(height: 12),
-              TriggerScheduleFields(
-                initial: widget.trigger?.schedule,
-                showErrors: _submitted,
-                onChanged: (TriggerSchedule? schedule) =>
-                    setState(() => _schedule = schedule),
+              if (widget.trigger == null) ...<Widget>[
+                SegmentedButton<bool>(
+                  key: const ValueKey<String>('trigger-source'),
+                  segments: const <ButtonSegment<bool>>[
+                    ButtonSegment<bool>(value: false, label: Text('Schedule')),
+                    ButtonSegment<bool>(
+                      value: true,
+                      label: Text('Connector event'),
+                    ),
+                  ],
+                  selected: <bool>{_onEvent},
+                  onSelectionChanged: (Set<bool> chosen) =>
+                      setState(() => _onEvent = chosen.single),
+                ),
+                const SizedBox(height: 12),
+              ],
+              if (!_onEvent)
+                TriggerScheduleFields(
+                  initial: widget.trigger?.schedule,
+                  showErrors: _submitted,
+                  onChanged: (TriggerSchedule? schedule) =>
+                      setState(() => _schedule = schedule),
+                )
+              else if (widget.trigger == null)
+                TriggerEventPicker(
+                  profiles: widget.profiles,
+                  token: widget.token,
+                  onChanged: (TriggerEventChoice? event) =>
+                      setState(() => _event = event),
+                ),
+              const SizedBox(height: 16),
+              TriggerNotifySection(
+                notify: _notify,
+                showContent: _showContent,
+                onNotify: (String value) => setState(() => _notify = value),
+                onShowContent: (bool value) =>
+                    setState(() => _showContent = value),
+              ),
+              const SizedBox(height: 8),
+              SwitchListTile(
+                key: const ValueKey<String>('trigger-post-main-chat'),
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Also post in the main chat'),
+                value: _postInMainChat,
+                onChanged: (bool value) =>
+                    setState(() => _postInMainChat = value),
               ),
               if (_error case final String error) ...<Widget>[
                 const SizedBox(height: 12),

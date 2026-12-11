@@ -16,6 +16,7 @@ import { webAppHandler } from "./web-app.ts";
 import { pushHttp, type PushEndpointPolicy } from "./push-http.ts";
 import { connectorsHttp, isConnectorsPath } from "./connectors-http.ts";
 import { isTriggersPath, triggersHttp } from "./triggers-http.ts";
+import { followUpsHttp, isFollowUpsPath } from "./follow-ups-http.ts";
 import { permissionsHttp } from "./permissions-http.ts";
 import { createWorkAdmission } from "./work-admission.ts";
 import { hostUpdateHttp } from "./host-update-http.ts";
@@ -102,6 +103,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       ? undefined
       : hostUpdateHttp(options.profiles.store, hostReleaseChecker);
   const webApp = options.webRoot === undefined ? undefined : webAppHandler(options.webRoot);
+  const followUps = options.profiles === undefined ? undefined : followUpsHttp(options.profiles);
   const push =
     options.profiles === undefined || options.pushPublicKey === undefined
       ? undefined
@@ -187,6 +189,18 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       }).catch(() => {
         sendFailure(res);
       });
+      return;
+    }
+    if (followUps !== undefined && isFollowUpsPath(path)) {
+      const rawQuery = req.url?.includes("?") ? req.url.slice(req.url.indexOf("?") + 1) : "";
+      followUps(
+        req,
+        path,
+        (status, payload) => {
+          sendJson(res, status, payload);
+        },
+        rawQuery ? new URLSearchParams(rawQuery) : undefined,
+      );
       return;
     }
     if (attachments !== undefined && isAttachmentsPath(path)) {

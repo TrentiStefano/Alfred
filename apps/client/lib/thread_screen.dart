@@ -61,6 +61,7 @@ class ThreadScreen extends StatefulWidget {
     this.onSessionExpired,
     this.onProfile,
     this.initialApprovalId,
+    this.initialTriggerId,
     this.pushBridge,
     this.dictationStorage,
     this.voiceAudio,
@@ -89,6 +90,9 @@ class ThreadScreen extends StatefulWidget {
 
   /// Opens the Approvals inbox on this Approval, from a `/approvals/<id>` link.
   final String? initialApprovalId;
+
+  /// Opens this Trigger's Thread, from a `/triggers/<id>` link.
+  final String? initialTriggerId;
 
   /// The device's notifications and app badge; the platform's by default.
   final PushBridge? pushBridge;
@@ -721,6 +725,11 @@ class _ThreadScreenState extends State<ThreadScreen>
     _syncDropListening();
     if (_deepLinkHandled) return;
     _deepLinkHandled = true;
+    final String? triggerId = widget.initialTriggerId;
+    if (triggerId != null) {
+      unawaited(_openTriggerById(triggerId));
+      return;
+    }
     final String? approvalId = widget.initialApprovalId;
     if (approvalId == null) return;
     // A notification's deep link opens the Approvals inbox on that Approval,
@@ -732,6 +741,23 @@ class _ThreadScreenState extends State<ThreadScreen>
     } else {
       _showApprovals = true;
       _approvalsFocus = approvalId;
+    }
+  }
+
+  /// Opens a Trigger's Thread from a notification's link; a Trigger that is
+  /// gone (or not this Profile's) leaves the Thread as it is.
+  Future<void> _openTriggerById(String id) async {
+    final String? token = widget.sessionToken;
+    final ProfileClient? profiles = _profiles;
+    if (token == null || profiles == null) return;
+    try {
+      final List<Trigger> triggers = await profiles.loadTriggers(token);
+      final Trigger? trigger = triggers
+          .where((Trigger candidate) => candidate.id == id)
+          .firstOrNull;
+      if (trigger != null && mounted) _openTrigger(trigger);
+    } on Object {
+      // The Triggers page shows the failure when it is opened.
     }
   }
 
@@ -915,6 +941,21 @@ class _ThreadScreenState extends State<ThreadScreen>
     );
   }
 
+  Future<void> _cancelFollowUp(FollowUp item) async {
+    final ProfileClient? profiles = _profiles;
+    final String? token = widget.sessionToken;
+    if (profiles == null || token == null) return;
+    try {
+      await profiles.cancelFollowUp(token, item.id);
+    } on Object {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not cancel the Follow-up.')),
+        );
+      }
+    }
+  }
+
   /// Opens [trigger]'s read-only Thread of its runs.
   void _openTrigger(Trigger trigger) {
     setState(() {
@@ -929,6 +970,37 @@ class _ThreadScreenState extends State<ThreadScreen>
     });
     _client.openThread(trigger.threadId);
     unawaited(_refreshTriggerRuns());
+  }
+
+  /// Opens the Trigger's Thread from a Trigger result card in the main chat.
+  Future<void> _openTriggerResult(TriggerResultCard card) async {
+    final ProfileClient? profiles = _profiles;
+    final String? token = widget.sessionToken;
+    if (profiles != null && token != null) {
+      try {
+        final List<Trigger> triggers = await profiles.loadTriggers(token);
+        for (final Trigger trigger in triggers) {
+          if (trigger.id == card.triggerId) {
+            if (mounted) _openTrigger(trigger);
+            return;
+          }
+        }
+      } on Object {
+        // Fall through to opening the Trigger Thread directly by id.
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _trigger = null;
+      _triggerRuns = const <String, TriggerRun>{};
+      _triggerThreadSignature = null;
+      _subagent = null;
+      _delegated = false;
+      _showShoppingList = false;
+      _showApprovals = false;
+      _showTriggers = false;
+    });
+    _client.openThread(card.threadId);
   }
 
   Future<void> _refreshTriggerRuns() async {
@@ -1254,6 +1326,12 @@ class _ThreadScreenState extends State<ThreadScreen>
             _ErrorBanner(
               message:
                   'Your answer was not accepted: ${_client.approvalErrorMessage!}',
+            ),
+          if (thread?.followUps case final List<FollowUp> pending
+              when pending.isNotEmpty)
+            PendingFollowUpsBar(
+              followUps: pending,
+              onCancel: (FollowUp item) => unawaited(_cancelFollowUp(item)),
             ),
           _buildWaiting(),
         ];
@@ -1710,6 +1788,12 @@ class _ThreadScreenState extends State<ThreadScreen>
             card: card,
             startedAt: message.createdAt,
             run: _triggerRuns[card.runId],
+          );
+        }
+        if (message.triggerCard case final TriggerResultCard card) {
+          return TriggerResultCardView(
+            card: card,
+            onOpen: () => unawaited(_openTriggerResult(card)),
           );
         }
         return _MessageBubble(

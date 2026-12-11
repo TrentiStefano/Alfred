@@ -33,6 +33,8 @@ import { SEARXNG_SEARCH_TOOL, agentHasTool, type ToolCatalog } from "./tool-cata
 import { REAL_CLOCK, type ConnectorClock } from "./remote-connectors.ts";
 import { createTriggerScheduler } from "./trigger-scheduler.ts";
 import { hostTimeZone } from "./trigger-schedule.ts";
+import { createEventDirectory, createPollSource, type EventSource } from "./trigger-events.ts";
+import type { NamedEvents } from "./named-events.ts";
 
 export interface ProfileRuntimesOptions extends ProfileStoreOptions, AgentDefinitionsOptions {
   /**
@@ -45,7 +47,14 @@ export interface ProfileRuntimesOptions extends ProfileStoreOptions, AgentDefini
   /** Writes the Owner's Connector changes (Settings → Connectors); without it they are refused. */
   connectorAdmin?: ConnectorAdmin;
   /** The clock and time zone Triggers run by; the real clock and the host's time zone by default. */
-  triggers?: { clock?: ConnectorClock; timeZone?: string };
+  triggers?: {
+    clock?: ConnectorClock;
+    timeZone?: string;
+    /** Event sources besides polling, such as a stream; tests may add a fake one. */
+    sources?: readonly EventSource[];
+    /** The named events of known servers; tests may replace them. */
+    namedEvents?: NamedEvents;
+  };
 }
 
 /**
@@ -345,24 +354,65 @@ export function openProfileRuntimes(
     },
   };
 
+  const reportTriggerError = (error: unknown) => {
+    process.stderr.write(
+      `alfred-daemon could not run a Trigger: ${error instanceof Error ? error.message : String(error)}
+`,
+    );
+  };
+  /** What an Agent of a Profile may reach through Connectors, as a Trigger's events see it. */
+  const connectorAccessOf = (profileId: string, agentId: string): ConnectorAccess | undefined => {
+    const agent = definitions.agentsOf(profileId).find((candidate) => candidate.id === agentId);
+    return agent === undefined
+      ? undefined
+      : accessOf(profileId, agent, (id) => store.usernameOf(id));
+  };
+  const remote = options.remoteConnectors;
+  const pollSource =
+    remote === undefined
+      ? undefined
+      : createPollSource({
+          store: store.triggers,
+          connectors: remote,
+          accessFor: (trigger) => connectorAccessOf(trigger.profileId, trigger.agentId),
+          clock: options.triggers?.clock ?? REAL_CLOCK,
+          ...(options.triggers?.namedEvents === undefined
+            ? {}
+            : { namedEvents: options.triggers.namedEvents }),
+          onError: reportTriggerError,
+        });
+  const eventDirectory =
+    remote === undefined
+      ? undefined
+      : createEventDirectory({
+          connectors: remote,
+          accessFor: (profileId, agentId = MAIN_AGENT_ID) => connectorAccessOf(profileId, agentId),
+          ...(options.triggers?.namedEvents === undefined
+            ? {}
+            : { namedEvents: options.triggers.namedEvents }),
+        });
   const triggers = createTriggerScheduler({
     store: store.triggers,
+    approvals: store.approvals,
+    followUps: store.followUps,
     runtimeFor,
     hasAgent: (profileId, agentId) => agentsOf(profileId).some((agent) => agent.id === agentId),
     clock: options.triggers?.clock ?? REAL_CLOCK,
     timeZone: options.triggers?.timeZone ?? hostTimeZone(),
-    onError: (error) => {
-      process.stderr.write(
-        `alfred-daemon could not run a Trigger: ${error instanceof Error ? error.message : String(error)}
-`,
-      );
-    },
+    sources: [
+      ...(pollSource === undefined ? [] : [pollSource]),
+      ...(options.triggers?.sources ?? []),
+    ],
+    onError: reportTriggerError,
   });
 
   return {
     store,
     attachments,
     triggers,
+    ...(eventDirectory === undefined || pollSource === undefined
+      ? {}
+      : { triggerEvents: { directory: eventDirectory, baseline: (t) => pollSource.baseline(t) } }),
     triggerClock: options.triggers?.clock ?? REAL_CLOCK,
     connectors: connectorsView,
     subagentsNaming: (id) => definitions.subagentsNaming(id),

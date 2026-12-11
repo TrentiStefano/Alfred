@@ -17,6 +17,7 @@ import {
   rotateVapidKeys,
   startApprovalNotifications,
   startConnectorOutageNotifications,
+  startTriggerNotifications,
   startDaemonServer,
   vapidKeySource,
   type AgentEnvironment,
@@ -113,6 +114,8 @@ function createAgentRuntime(
     agent,
     ...(localAgentModel === undefined ? {} : { localModel: localAgentModel }),
     ...(modules.includes("shopping-list") ? { shoppingLists: { store, profileId } } : {}),
+    triggerNotices: (threadId, title, text) =>
+      store.triggers.recordNotice(profileId, threadId, title, text),
     approvals: {
       store: store.approvals,
       ...(modules.includes("demo-notes") ? { notes: store.demoNotes } : {}),
@@ -120,6 +123,7 @@ function createAgentRuntime(
     },
     ...(environment === undefined ? {} : { environment }),
     attachments: { store: attachments, profileId },
+    followUps: { store: store.followUps, profileId },
   });
 }
 
@@ -186,6 +190,18 @@ async function serve() {
       );
     },
   });
+  const stopTriggerNotifications = startTriggerNotifications({
+    scheduler: profiles.triggers ?? { onRunEnded: () => () => undefined },
+    store: profiles.store.triggers,
+    subscriptions: profiles.store.pushSubscriptions,
+    keys: vapidKeys,
+    onError: (error) => {
+      process.stderr.write(
+        `alfred-daemon could not send a Trigger notification: ${error instanceof Error ? error.message : String(error)}
+`,
+      );
+    },
+  });
   const stopOutageNotifications = startConnectorOutageNotifications({
     connectors: remoteConnectors,
     subscriptions: profiles.store.pushSubscriptions,
@@ -225,6 +241,7 @@ async function serve() {
     close: () => {
       stopNotifications();
       stopOutageNotifications();
+      stopTriggerNotifications();
       return server.close().finally(() => remoteConnectors.close());
     },
     onSignal: (signal) => process.stdout.write(`alfred-daemon shutting down on ${signal}\n`),
@@ -235,6 +252,7 @@ async function serve() {
     beforeClose: () => {
       stopNotifications();
       stopOutageNotifications();
+      stopTriggerNotifications();
     },
     onError: (error) => {
       process.stderr.write(

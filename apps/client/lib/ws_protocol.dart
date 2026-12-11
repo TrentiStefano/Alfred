@@ -720,6 +720,93 @@ class HandoffSuggestion {
   }
 }
 
+/// One item an event brought, such as a calendar event or a to-do.
+class TriggerEventItem {
+  const TriggerEventItem({
+    required this.id,
+    required this.title,
+    this.at,
+    this.detail,
+  });
+
+  final String id;
+  final String title;
+
+  /// When the item starts or is due, as an ISO-8601 timestamp.
+  final String? at;
+  final String? detail;
+
+  static TriggerEventItem fromJsonObject(Object? decoded, String context) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{'id', 'title', 'at', 'detail'},
+      context: context,
+    );
+    final Object? title = map['title'];
+    if (title is! String) {
+      throw FormatException('$context.title must be a string.');
+    }
+    return TriggerEventItem(
+      id: _expectNonEmptyString(map['id'], '$context.id'),
+      title: title,
+      at: _expectOptionalNonEmptyString(map['at'], '$context.at'),
+      detail: map['detail'] as String?,
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'id': id,
+    'title': title,
+    if (at != null) 'at': at,
+    if (detail != null) 'detail': detail,
+  };
+}
+
+/// The event behind a run an event started, with every item it brought.
+class TriggerRunEvent {
+  const TriggerRunEvent({
+    required this.name,
+    required this.items,
+    this.connectorName,
+  });
+
+  /// The event's name, such as "Event starts in 15 minutes".
+  final String name;
+  final String? connectorName;
+  final List<TriggerEventItem> items;
+
+  static TriggerRunEvent fromJsonObject(Object? decoded, String context) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{'name', 'connectorName', 'items'},
+      context: context,
+    );
+    final Object? rawItems = map['items'];
+    if (rawItems is! List<Object?>) {
+      throw FormatException('$context.items must be a list.');
+    }
+    return TriggerRunEvent(
+      name: _expectNonEmptyString(map['name'], '$context.name'),
+      connectorName: _expectOptionalNonEmptyString(
+        map['connectorName'],
+        '$context.connectorName',
+      ),
+      items: <TriggerEventItem>[
+        for (int i = 0; i < rawItems.length; i++)
+          TriggerEventItem.fromJsonObject(rawItems[i], '$context.items[$i]'),
+      ],
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'name': name,
+    if (connectorName != null) 'connectorName': connectorName,
+    'items': <Object?>[
+      for (final TriggerEventItem item in items) item.toJson(),
+    ],
+  };
+}
+
 /// What a run card at the start of a run in a Trigger's Thread says: which
 /// Trigger, when and why. Its status comes from the Trigger's runs list.
 class TriggerRunCard {
@@ -729,14 +816,19 @@ class TriggerRunCard {
     required this.triggerName,
     required this.reason,
     this.scheduledFor,
+    this.event,
   });
 
   final String triggerId;
   final String runId;
   final String triggerName;
 
-  /// `scheduled` when its time came due, `manual` for "Run now".
+  /// `scheduled` when its time came due, `manual` for "Run now", `event`
+  /// when a Connector event brought items.
   final String reason;
+
+  /// The event and items an event run is about.
+  final TriggerRunEvent? event;
 
   /// The due time a scheduled run was for, as an ISO-8601 timestamp.
   final String? scheduledFor;
@@ -750,6 +842,7 @@ class TriggerRunCard {
         'triggerName',
         'reason',
         'scheduledFor',
+        'event',
       },
       context: context,
     );
@@ -757,7 +850,7 @@ class TriggerRunCard {
       map['reason'],
       '$context.reason',
     );
-    if (reason != 'scheduled' && reason != 'manual') {
+    if (reason != 'scheduled' && reason != 'manual' && reason != 'event') {
       throw FormatException('$context.reason is not a run reason: $reason');
     }
     final String? scheduledFor = _expectOptionalNonEmptyString(
@@ -778,6 +871,9 @@ class TriggerRunCard {
       ),
       reason: reason,
       scheduledFor: scheduledFor,
+      event: map['event'] == null
+          ? null
+          : TriggerRunEvent.fromJsonObject(map['event'], '$context.event'),
     );
   }
 
@@ -787,6 +883,86 @@ class TriggerRunCard {
     'triggerName': triggerName,
     'reason': reason,
     if (scheduledFor != null) 'scheduledFor': scheduledFor,
+    if (event != null) 'event': event!.toJson(),
+  };
+}
+
+/// A finished Trigger run's card posted in the Profile's Main Agent Thread.
+class TriggerResultCard {
+  const TriggerResultCard({
+    required this.triggerId,
+    required this.runId,
+    required this.triggerName,
+    required this.threadId,
+    required this.finishedAt,
+    required this.status,
+    required this.text,
+  });
+
+  final String triggerId;
+  final String runId;
+  final String triggerName;
+  final String threadId;
+  final String finishedAt;
+
+  /// `done` or `failed`.
+  final String status;
+  final String text;
+
+  static TriggerResultCard fromJsonObject(Object? decoded, String context) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{
+        'triggerId',
+        'runId',
+        'triggerName',
+        'threadId',
+        'finishedAt',
+        'status',
+        'text',
+      },
+      context: context,
+    );
+    final String finishedAt = _expectNonEmptyString(
+      map['finishedAt'],
+      '$context.finishedAt',
+    );
+    if (DateTime.tryParse(finishedAt) == null) {
+      throw FormatException(
+        '$context.finishedAt must be an ISO-8601 timestamp: $finishedAt',
+      );
+    }
+    final String status = _expectNonEmptyString(
+      map['status'],
+      '$context.status',
+    );
+    if (status != 'done' && status != 'failed') {
+      throw FormatException('Unknown $context.status: $status');
+    }
+    return TriggerResultCard(
+      triggerId: _expectNonEmptyString(map['triggerId'], '$context.triggerId'),
+      runId: _expectNonEmptyString(map['runId'], '$context.runId'),
+      triggerName: _expectNonEmptyString(
+        map['triggerName'],
+        '$context.triggerName',
+      ),
+      threadId: _expectNonEmptyString(map['threadId'], '$context.threadId'),
+      finishedAt: finishedAt,
+      status: status,
+      text: map['text'] is String
+          ? map['text']! as String
+          : throw FormatException('$context.text must be a string'),
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'triggerId': triggerId,
+    'runId': runId,
+    'triggerName': triggerName,
+    'threadId': threadId,
+    'finishedAt': finishedAt,
+    'status': status,
+    'text': text,
   };
 }
 
@@ -800,6 +976,7 @@ class ThreadMessage {
     this.requestId,
     this.handoff,
     this.triggerRun,
+    this.triggerCard,
     this.attachments = const <AttachmentRef>[],
   });
 
@@ -814,6 +991,9 @@ class ThreadMessage {
 
   /// Set on the item that starts a Trigger run: the run card.
   final TriggerRunCard? triggerRun;
+
+  /// Set on a finished Trigger run's card posted in the Main Agent Thread.
+  final TriggerResultCard? triggerCard;
 
   /// Photos and files sent with the message.
   final List<AttachmentRef> attachments;
@@ -830,6 +1010,7 @@ class ThreadMessage {
         'requestId',
         'handoff',
         'triggerRun',
+        'triggerCard',
         'attachments',
         'createdAt',
       },
@@ -868,6 +1049,12 @@ class ThreadMessage {
           : TriggerRunCard.fromJsonObject(
               map['triggerRun'],
               'ThreadMessage.triggerRun',
+            ),
+      triggerCard: map['triggerCard'] == null
+          ? null
+          : TriggerResultCard.fromJsonObject(
+              map['triggerCard'],
+              'ThreadMessage.triggerCard',
             ),
       attachments: map['attachments'] == null
           ? const <AttachmentRef>[]
@@ -1082,6 +1269,72 @@ String _expectAgentId(Object? value, String context) {
   return agentId;
 }
 
+/// A one-time Follow-up scheduled by an Agent in a Thread.
+class FollowUp {
+  const FollowUp({
+    required this.id,
+    required this.threadId,
+    required this.agentId,
+    required this.dueAt,
+    required this.note,
+    required this.createdAt,
+  });
+
+  final String id;
+  final String threadId;
+  final String agentId;
+  final String dueAt;
+  final String note;
+  final String createdAt;
+
+  static FollowUp fromJsonObject(Object? decoded, String context) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{
+        'id',
+        'threadId',
+        'agentId',
+        'dueAt',
+        'note',
+        'createdAt',
+      },
+      context: context,
+    );
+    final String dueAt = _expectNonEmptyString(map['dueAt'], '$context.dueAt');
+    if (DateTime.tryParse(dueAt) == null) {
+      throw FormatException(
+        '$context.dueAt must be an ISO-8601 timestamp: $dueAt',
+      );
+    }
+    final String createdAt = _expectNonEmptyString(
+      map['createdAt'],
+      '$context.createdAt',
+    );
+    if (DateTime.tryParse(createdAt) == null) {
+      throw FormatException(
+        '$context.createdAt must be an ISO-8601 timestamp: $createdAt',
+      );
+    }
+    return FollowUp(
+      id: _expectNonEmptyString(map['id'], '$context.id'),
+      threadId: _expectNonEmptyString(map['threadId'], '$context.threadId'),
+      agentId: _expectAgentId(map['agentId'], '$context.agentId'),
+      dueAt: dueAt,
+      note: _expectNonEmptyString(map['note'], '$context.note'),
+      createdAt: createdAt,
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'id': id,
+    'threadId': threadId,
+    'agentId': agentId,
+    'dueAt': dueAt,
+    'note': note,
+    'createdAt': createdAt,
+  };
+}
+
 class ThreadSnapshot {
   const ThreadSnapshot({
     required this.id,
@@ -1095,6 +1348,7 @@ class ThreadSnapshot {
     this.delegatedFrom,
     this.activity,
     this.interruptions,
+    this.followUps,
   });
 
   final String id;
@@ -1124,6 +1378,9 @@ class ThreadSnapshot {
   /// Owner messages waiting for the Agent, oldest first; null when none.
   final List<QueuedMessage>? queued;
 
+  /// Pending Follow-ups scheduled in this Thread, soonest first.
+  final List<FollowUp>? followUps;
+
   static ThreadSnapshot fromJsonObject(Object? decoded) {
     final Map<String, Object?> map = _expectStrictObject(
       decoded,
@@ -1139,6 +1396,7 @@ class ThreadSnapshot {
         'queued',
         'activity',
         'interruptions',
+        'followUps',
       },
       context: 'ThreadSnapshot',
     );
@@ -1157,7 +1415,17 @@ class ThreadSnapshot {
         'ThreadSnapshot.interruptions must be a list.',
       );
     }
+    final Object? rawFollowUps = map['followUps'];
+    if (rawFollowUps != null && rawFollowUps is! List<Object?>) {
+      throw const FormatException('ThreadSnapshot.followUps must be a list.');
+    }
     return ThreadSnapshot(
+      followUps: (rawFollowUps as List<Object?>?)
+          ?.map(
+            (Object? item) =>
+                FollowUp.fromJsonObject(item, 'ThreadSnapshot.followUps'),
+          )
+          .toList(growable: false),
       interruptions: (rawInterruptions as List<Object?>?)
           ?.map(
             (Object? item) => Interruption.fromJsonObject(
@@ -1242,8 +1510,10 @@ sealed class DeltaEvent {
       'approval' => DeltaApprovalEvent.fromJsonObject(map),
       'queued' => DeltaQueuedEvent.fromJsonObject(map),
       'handoff' => DeltaHandoffEvent.fromJsonObject(map),
+      'trigger_card' => DeltaTriggerCardEvent.fromJsonObject(map),
       'activity' => DeltaActivityEvent.fromJsonObject(map),
       'interrupted' => DeltaInterruptedEvent.fromJsonObject(map),
+      'follow_ups' => DeltaFollowUpsEvent.fromJsonObject(map),
       _ => throw FormatException('Unknown delta event kind: $kind'),
     };
   }
@@ -1564,6 +1834,60 @@ final class DeltaHandoffEvent extends DeltaEvent {
   }
 }
 
+/// A finished Trigger run's card posted in the Profile's Main Agent Thread.
+final class DeltaTriggerCardEvent extends DeltaEvent {
+  const DeltaTriggerCardEvent({
+    required this.messageId,
+    required this.triggerCard,
+    required this.createdAt,
+  });
+
+  final String messageId;
+  final TriggerResultCard triggerCard;
+  final String createdAt;
+
+  static DeltaTriggerCardEvent fromJsonObject(Object? decoded) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{
+        'kind',
+        'messageId',
+        'triggerCard',
+        'createdAt',
+      },
+      context: 'delta.trigger_card',
+    );
+    final String createdAt = _expectNonEmptyString(
+      map['createdAt'],
+      'delta.trigger_card.createdAt',
+    );
+    if (DateTime.tryParse(createdAt) == null) {
+      throw FormatException(
+        'delta.trigger_card.createdAt must be an ISO-8601 timestamp: $createdAt',
+      );
+    }
+    return DeltaTriggerCardEvent(
+      messageId: _expectNonEmptyString(
+        map['messageId'],
+        'delta.trigger_card.messageId',
+      ),
+      triggerCard: TriggerResultCard.fromJsonObject(
+        map['triggerCard'],
+        'delta.trigger_card.triggerCard',
+      ),
+      createdAt: createdAt,
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+    'kind': 'trigger_card',
+    'messageId': messageId,
+    'triggerCard': triggerCard.toJson(),
+    'createdAt': createdAt,
+  };
+}
+
 /// The Agent's activity changed; a null [activity] means it stopped working.
 final class DeltaActivityEvent extends DeltaEvent {
   const DeltaActivityEvent({this.activity});
@@ -1625,6 +1949,41 @@ final class DeltaInterruptedEvent extends DeltaEvent {
       'interruption': interruption.toJson(),
     };
   }
+}
+
+/// Pending Follow-ups in this Thread changed (scheduled, ran, or cancelled).
+final class DeltaFollowUpsEvent extends DeltaEvent {
+  const DeltaFollowUpsEvent({required this.followUps});
+
+  final List<FollowUp> followUps;
+
+  static DeltaFollowUpsEvent fromJsonObject(Object? decoded) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{'kind', 'followUps'},
+      context: 'delta.follow_ups',
+    );
+    final Object? raw = map['followUps'];
+    if (raw is! List<Object?>) {
+      throw const FormatException('delta.follow_ups.followUps must be a list.');
+    }
+    return DeltaFollowUpsEvent(
+      followUps: raw
+          .map(
+            (Object? item) =>
+                FollowUp.fromJsonObject(item, 'delta.follow_ups.followUps'),
+          )
+          .toList(growable: false),
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+    'kind': 'follow_ups',
+    'followUps': followUps
+        .map((FollowUp f) => f.toJson())
+        .toList(growable: false),
+  };
 }
 
 sealed class DaemonMessage {

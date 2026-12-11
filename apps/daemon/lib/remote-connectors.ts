@@ -169,6 +169,16 @@ export interface ConnectorAccess {
   only?: readonly string[];
 }
 
+/** A Connector an Agent may use, as Connector events see it. */
+export interface EventConnector {
+  id: string;
+  name: string;
+  /** The name the server announced when it last answered. */
+  serverName: string | undefined;
+  /** Whether it answers now; a Connector that is down is not polled. */
+  connected: boolean;
+}
+
 interface ConnectedConnector {
   client: McpClient;
   tools: readonly McpTool[];
@@ -670,6 +680,34 @@ export function createRemoteConnectors(options: RemoteConnectorsOptions) {
         );
         return extension === undefined ? [] : [extension];
       });
+    },
+
+    /**
+     * The Connectors an Agent may use, as Connector events see them: the name its server
+     * announced, and whether it answers now. One that never answered is not listed.
+     */
+    eventConnectorsFor(access: ConnectorAccess): EventConnector[] {
+      return usableBy(access).map((entry) => ({
+        id: entry.config.id,
+        name: entry.config.name,
+        serverName: entry.serverName,
+        connected: entry.status === "connected",
+      }));
+    },
+
+    /**
+     * Call one Tool of a Connector the Agent may use and return its text, as the poll of a Connector
+     * event does. Throws when the Connector is down or not available to the Agent.
+     */
+    async readTool(
+      access: ConnectorAccess,
+      connectorId: string,
+      tool: string,
+      args: Record<string, unknown>,
+    ): Promise<string> {
+      const config = entries.get(connectorId)?.config;
+      if (config === undefined) throw new Error("This Connector isn't available.");
+      return (await callTool(config, access, tool, args)).text;
     },
 
     /** The names of the remote Connector Tools an Agent may use. */

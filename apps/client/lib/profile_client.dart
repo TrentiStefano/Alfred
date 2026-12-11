@@ -124,6 +124,7 @@ class ToolRules {
     required this.effectiveRisk,
     required this.standingAllowed,
     required this.standingApproval,
+    this.standingUnattended = false,
     this.standingApprovals = const <String>[],
     this.ownRisk,
     this.profileRisks = const <ProfileRisk>[],
@@ -151,6 +152,7 @@ class ToolRules {
       effectiveRisk: data['effectiveRisk'] as String,
       standingAllowed: data['standingAllowed'] as bool,
       standingApproval: data['standingApproval'] as bool,
+      standingUnattended: data['standingUnattended'] as bool? ?? false,
       standingApprovals:
           (data['standingApprovals'] as List<Object?>?)?.cast<String>() ??
           const <String>[],
@@ -203,6 +205,9 @@ class ToolRules {
 
   /// Whether the signed-in Profile granted its own Standing Approval.
   final bool standingApproval;
+
+  /// Whether the Standing Approval also covers unattended runs (Triggers and Follow-ups).
+  final bool standingUnattended;
 
   /// For the Owner: the other Profiles with a Standing Approval for the Tool.
   final List<String> standingApprovals;
@@ -714,14 +719,20 @@ class ProfileClient {
         .toList(growable: false);
   }
 
-  /// Adds a Trigger. Throws [ProfileRequestFailure] with code
-  /// `invalid_request` or `unknown_agent` when the daemon refuses it.
+  /// Adds a Trigger on a [schedule], or on a Connector event ([event]):
+  /// exactly one of them. Throws [ProfileRequestFailure] with code
+  /// `invalid_request`, `unknown_agent`, `connector_not_available`,
+  /// `unknown_event` or `invalid_minutes` when the daemon refuses it.
   Future<Trigger> createTrigger(
     String token, {
     required String name,
     required String agentId,
     required String instructions,
-    required TriggerSchedule schedule,
+    TriggerSchedule? schedule,
+    TriggerEventChoice? event,
+    String notify = 'always',
+    bool showContent = false,
+    bool postInMainChat = false,
   }) async => Trigger.fromJson(
     await _request(
       '/auth/triggers',
@@ -731,7 +742,11 @@ class ProfileClient {
         'name': name,
         'agentId': agentId,
         'instructions': instructions,
-        'schedule': schedule.toJson(),
+        'schedule': ?schedule?.toJson(),
+        'event': ?event?.toJson(),
+        'notify': notify,
+        'showContent': showContent,
+        if (postInMainChat) 'postInMainChat': true,
       },
     ),
   );
@@ -747,6 +762,9 @@ class ProfileClient {
     String? instructions,
     TriggerSchedule? schedule,
     bool? paused,
+    String? notify,
+    bool? showContent,
+    bool? postInMainChat,
   }) async => Trigger.fromJson(
     await _request(
       '/auth/triggers/$id',
@@ -758,13 +776,32 @@ class ProfileClient {
         'instructions': ?instructions,
         'schedule': ?schedule?.toJson(),
         'paused': ?paused,
+        'notify': ?notify,
+        'showContent': ?showContent,
+        'postInMainChat': ?postInMainChat,
       },
     ),
   );
 
+  /// The named events of the Connectors the Profile may use.
+  Future<List<ConnectorEvents>> loadTriggerEvents(String token) async {
+    final Map<String, Object?> result = await _request(
+      '/auth/trigger-events',
+      token: token,
+    ) as Map<String, Object?>;
+    return (result['connectors']! as List<Object?>)
+        .map(ConnectorEvents.fromJson)
+        .toList(growable: false);
+  }
+
   /// Deletes a Trigger; its Thread is kept.
   Future<void> deleteTrigger(String token, String id) async {
     await _request('/auth/triggers/$id', token: token, method: 'DELETE');
+  }
+
+  /// Cancels a pending Follow-up so it never runs.
+  Future<void> cancelFollowUp(String token, String id) async {
+    await _request('/auth/follow-ups/$id', token: token, method: 'DELETE');
   }
 
   /// Starts a run at once.

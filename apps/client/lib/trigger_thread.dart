@@ -2,7 +2,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:phosphor_icons/phosphor_icons.dart';
 
 import 'triggers.dart';
-import 'ws_protocol.dart' show TriggerRunCard;
+import 'ws_protocol.dart'
+    show FollowUp, TriggerEventItem, TriggerResultCard, TriggerRunCard;
 
 /// The card that starts a run in a Trigger's Thread: when it ran, why, and
 /// how the run is going. [run] is the run's entry in the Trigger's runs list,
@@ -32,6 +33,7 @@ class TriggerRunCardView extends StatelessWidget {
       card.reason,
       scheduledFor: card.scheduledFor,
       startedAt: started,
+      event: card.event,
     );
     final String when = describeMoment(started, now: clock());
     final TriggerRun? known = run;
@@ -42,6 +44,11 @@ class TriggerRunCardView extends StatelessWidget {
               'Running',
               PhosphorIconsLight.hourglass,
               colors.onSurfaceVariant,
+            ),
+            'waiting_approval' => (
+              'Waiting for Approval',
+              PhosphorIconsLight.handPalm,
+              colors.tertiary,
             ),
             'failed' => (
               'Failed',
@@ -72,6 +79,23 @@ class TriggerRunCardView extends StatelessWidget {
               ),
               const SizedBox(height: 2),
               Text('$why, $when', style: theme.textTheme.bodySmall),
+              if (card.event case final event? when event.items.isNotEmpty)
+                Padding(
+                  key: ValueKey<String>('run-items-${card.runId}'),
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      for (final TriggerEventItem item in event.items)
+                        Text(
+                          item.at == null
+                              ? item.title
+                              : '${item.title}, ${describeMoment(DateTime.parse(item.at!), now: clock())}',
+                          style: theme.textTheme.bodyMedium,
+                        ),
+                    ],
+                  ),
+                ),
               if (status != null) ...<Widget>[
                 const SizedBox(height: 6),
                 Row(
@@ -138,8 +162,7 @@ class TriggerHeader extends StatelessWidget {
               const SizedBox(width: 8),
               Flexible(
                 child: Text(
-                  '${trigger.name}: ${trigger.agentName}, '
-                  '${trigger.schedule.describe()}'
+                  '${trigger.name}: ${trigger.agentName}, ${describeSource(trigger)}'
                   '${trigger.paused ? ' (paused)' : ''}',
                   style: theme.textTheme.labelLarge,
                 ),
@@ -194,6 +217,138 @@ class TriggerThreadNote extends StatelessWidget {
           textAlign: TextAlign.center,
         ),
       ),
+    );
+  }
+}
+
+/// A finished Trigger run's card posted in the Main Agent's Thread, linking
+/// back to the Trigger's Thread.
+class TriggerResultCardView extends StatelessWidget {
+  const TriggerResultCardView({super.key, required this.card, this.onOpen});
+
+  final TriggerResultCard card;
+  final VoidCallback? onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme colors = theme.colorScheme;
+    final DateTime? finished = DateTime.tryParse(card.finishedAt)?.toLocal();
+    final String title = finished == null
+        ? card.triggerName
+        : '${card.triggerName} · ${formatClock(finished.hour, finished.minute)}';
+    final bool failed = card.status == 'failed';
+    return Card(
+      key: ValueKey<String>('trigger-result-card-${card.runId}'),
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Icon(
+                  failed
+                      ? PhosphorIconsLight.warningCircle
+                      : PhosphorIconsLight.clock,
+                  size: 16,
+                  color: failed ? colors.error : colors.primary,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    title,
+                    style: theme.textTheme.titleSmall,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+            if (card.text.isNotEmpty) ...<Widget>[
+              const SizedBox(height: 6),
+              Text(
+                card.text,
+                style: failed
+                    ? theme.textTheme.bodyMedium?.copyWith(color: colors.error)
+                    : theme.textTheme.bodyMedium,
+              ),
+            ],
+            if (onOpen != null) ...<Widget>[
+              const SizedBox(height: 4),
+              TextButton(
+                key: ValueKey<String>('trigger-card-open-${card.runId}'),
+                onPressed: onOpen,
+                child: const Text('Open Trigger'),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Pending Follow-ups scheduled in the open Thread, each with a Cancel button.
+class PendingFollowUpsBar extends StatelessWidget {
+  const PendingFollowUpsBar({
+    super.key,
+    required this.followUps,
+    required this.onCancel,
+    this.clock = DateTime.now,
+  });
+
+  final List<FollowUp> followUps;
+  final ValueChanged<FollowUp> onCancel;
+  final DateTime Function() clock;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final DateTime now = clock();
+    return Column(
+      key: const ValueKey<String>('pending-follow-ups'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        for (final FollowUp item in followUps) ...<Widget>[
+          Card(
+            key: ValueKey<String>('follow-up-${item.id}'),
+            margin: const EdgeInsets.only(bottom: 8),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Row(
+                children: <Widget>[
+                  const Icon(PhosphorIconsLight.clock, size: 16),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          'Follow-up: ${describeMoment(DateTime.parse(item.dueAt), now: now)}',
+                          style: theme.textTheme.labelMedium,
+                        ),
+                        Text(
+                          item.note,
+                          style: theme.textTheme.bodySmall,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ),
+                  ),
+                  TextButton(
+                    key: ValueKey<String>('follow-up-cancel-${item.id}'),
+                    onPressed: () => onCancel(item),
+                    child: const Text('Cancel'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ],
     );
   }
 }

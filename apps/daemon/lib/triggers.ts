@@ -1,9 +1,15 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
+  TriggerNotifySchema,
   TriggerScheduleSchema,
   type TriggerCreateRequest,
   type TriggerUpdateRequest,
+  type TriggerNotify,
+  TriggerEventSourceViewSchema,
+  TriggerRunEventSchema,
+  type TriggerEventSourceView,
+  type TriggerRunEvent,
   type TriggerRun,
   type TriggerRunReason,
   type TriggerRunStatus,
@@ -27,8 +33,17 @@ export interface StoredTrigger {
   name: string;
   agentId: string;
   instructions: string;
-  schedule: TriggerSchedule;
+  /** Set for a scheduled Trigger; a Connector event Trigger has `event` instead. */
+  schedule: TriggerSchedule | undefined;
+  /** Set for a Connector event Trigger. */
+  event: TriggerEventSourceView | undefined;
+  /** Whether what the Connector already had is recorded as seen, so only newer items fire. */
+  baselined: boolean;
+  /** Whether each finished run also posts a Trigger card in the Main Agent Thread. */
+  postInMainChat: boolean;
   threadId: string;
+  notify: TriggerNotify;
+  showContent: boolean;
   createdAt: number;
   updatedAt: number;
   /** The last due time the scheduler handled; the next one comes after it. */
@@ -46,11 +61,16 @@ interface TriggerRow {
   agent_id: string;
   instructions: string;
   schedule: string;
+  post_in_main_chat: number;
   created_at: number;
   updated_at: number;
   last_due_at: number | null;
   deleted: number;
   paused: number;
+  notify: string | null;
+  show_content: number | null;
+  event: string | null;
+  baselined: number;
 }
 
 interface RunRow {
@@ -63,6 +83,7 @@ interface RunRow {
   finished_at: number | null;
   status: string;
   error: string | null;
+  event: string | null;
 }
 
 /** A run as the daemon keeps it, with the Profile it belongs to. */
@@ -77,8 +98,15 @@ function toTrigger(row: TriggerRow): StoredTrigger {
     name: row.name,
     agentId: row.agent_id,
     instructions: row.instructions,
-    schedule: TriggerScheduleSchema.parse(JSON.parse(row.schedule)),
+    schedule:
+      row.event === null ? TriggerScheduleSchema.parse(JSON.parse(row.schedule)) : undefined,
+    event:
+      row.event === null ? undefined : TriggerEventSourceViewSchema.parse(JSON.parse(row.event)),
+    baselined: row.baselined === 1,
+    postInMainChat: row.post_in_main_chat === 1,
     threadId: triggerThreadId(row.id),
+    notify: TriggerNotifySchema.catch("always").parse(row.notify),
+    showContent: row.show_content === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     lastDueAt: row.last_due_at ?? undefined,
@@ -100,6 +128,7 @@ function toRun(row: RunRow): StoredTriggerRun {
     ...(row.finished_at === null ? {} : { finishedAt: new Date(row.finished_at).toISOString() }),
     status: row.status as TriggerRunStatus,
     ...(row.error === null ? {} : { error: row.error }),
+    ...(row.event === null ? {} : { event: TriggerRunEventSchema.parse(JSON.parse(row.event)) }),
   };
 }
 
@@ -112,7 +141,8 @@ export function createTriggerStore(db: DatabaseSync) {
     CREATE TABLE IF NOT EXISTS triggers (
       id TEXT PRIMARY KEY, profile_id TEXT NOT NULL REFERENCES profiles(id),
       name TEXT NOT NULL, agent_id TEXT NOT NULL, instructions TEXT NOT NULL,
-      schedule TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+      schedule TEXT NOT NULL, post_in_main_chat INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
       last_due_at INTEGER, deleted INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS triggers_by_profile ON triggers(profile_id);
@@ -124,12 +154,46 @@ export function createTriggerStore(db: DatabaseSync) {
     );
     CREATE INDEX IF NOT EXISTS trigger_runs_by_trigger ON trigger_runs(trigger_id, started_at);
   `);
+  // Added after the first Triggers shipped: a database from before has these columns.
   const columns = (db.prepare("PRAGMA table_info(triggers)").all() as { name: string }[]).map(
     (column) => column.name,
   );
   if (!columns.includes("paused")) {
     db.exec("ALTER TABLE triggers ADD COLUMN paused INTEGER NOT NULL DEFAULT 0");
   }
+  if (!columns.includes("notify")) {
+    db.exec("ALTER TABLE triggers ADD COLUMN notify TEXT NOT NULL DEFAULT 'always'");
+  }
+  if (!columns.includes("post_in_main_chat")) {
+    db.exec("ALTER TABLE triggers ADD COLUMN post_in_main_chat INTEGER NOT NULL DEFAULT 0");
+  }
+  if (!columns.includes("show_content")) {
+    db.exec("ALTER TABLE triggers ADD COLUMN show_content INTEGER NOT NULL DEFAULT 0");
+  }
+  // Event sources came after the first release of these tables.
+  const hasColumn = (table: string, column: string) =>
+    (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some(
+      (info) => info.name === column,
+    );
+  if (!hasColumn("triggers", "event")) {
+    db.exec("ALTER TABLE triggers ADD COLUMN event TEXT");
+    db.exec("ALTER TABLE triggers ADD COLUMN baselined INTEGER NOT NULL DEFAULT 0");
+  }
+  if (!hasColumn("trigger_runs", "event")) {
+    db.exec("ALTER TABLE trigger_runs ADD COLUMN event TEXT");
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS trigger_event_seen (
+      trigger_id TEXT NOT NULL REFERENCES triggers(id), item_id TEXT NOT NULL,
+      PRIMARY KEY (trigger_id, item_id)
+    );
+  `);
+  // What the Agent said with `notify` during a run: at most one per run, the last call.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS trigger_notices (
+      run_id TEXT PRIMARY KEY REFERENCES trigger_runs(id), title TEXT NOT NULL, text TEXT
+    );
+  `);
   const listeners = new Set<() => void>();
   const changed = () => {
     for (const listener of [...listeners]) listener();
@@ -143,20 +207,31 @@ export function createTriggerStore(db: DatabaseSync) {
   }
 
   return {
-    create(profileId: string, request: TriggerCreateRequest, at: number): StoredTrigger {
+    /** Add a Trigger; an event Trigger comes with its `event` source as it is shown. */
+    create(
+      profileId: string,
+      request: TriggerCreateRequest,
+      at: number,
+      event?: TriggerEventSourceView,
+    ): StoredTrigger {
       const id = randomUUID();
       db.prepare(
-        `INSERT INTO triggers (id, profile_id, name, agent_id, instructions, schedule, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO triggers (id, profile_id, name, agent_id, instructions, schedule, created_at, updated_at, notify, show_content, event, post_in_main_chat)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         id,
         profileId,
         request.name,
         request.agentId,
         request.instructions,
-        JSON.stringify(request.schedule),
+        // An event Trigger has no schedule; the column predates event sources.
+        JSON.stringify(request.schedule ?? null),
         at,
         at,
+        request.notify ?? "always",
+        request.showContent === true ? 1 : 0,
+        event === undefined ? null : JSON.stringify(event),
+        request.postInMainChat === true ? 1 : 0,
       );
       changed();
       return get(profileId, id) as StoredTrigger;
@@ -203,18 +278,24 @@ export function createTriggerStore(db: DatabaseSync) {
         instructions: changes.instructions ?? current.instructions,
         schedule: changes.schedule ?? current.schedule,
         paused: changes.paused ?? current.paused,
+        notify: changes.notify ?? current.notify,
+        showContent: changes.showContent ?? current.showContent,
+        postInMainChat: changes.postInMainChat ?? current.postInMainChat,
       };
       const replanned =
         changes.schedule !== undefined || (current.paused && changes.paused === false);
       db.prepare(
         `UPDATE triggers SET name = ?, agent_id = ?, instructions = ?, schedule = ?, paused = ?,
-           updated_at = ?, last_due_at = ? WHERE profile_id = ? AND id = ?`,
+           notify = ?, show_content = ?, post_in_main_chat = ?, updated_at = ?, last_due_at = ? WHERE profile_id = ? AND id = ?`,
       ).run(
         next.name,
         next.agentId,
         next.instructions,
-        JSON.stringify(next.schedule),
+        JSON.stringify(next.schedule ?? null),
         next.paused ? 1 : 0,
+        next.notify,
+        next.showContent ? 1 : 0,
+        next.postInMainChat ? 1 : 0,
         at,
         replanned ? at : (current.lastDueAt ?? null),
         profileId,
@@ -252,21 +333,90 @@ export function createTriggerStore(db: DatabaseSync) {
       reason: TriggerRunReason,
       at: number,
       scheduledFor?: number,
+      event?: TriggerRunEvent,
     ): StoredTriggerRun {
       const id = randomUUID();
       db.prepare(
-        `INSERT INTO trigger_runs (id, trigger_id, profile_id, reason, scheduled_for, started_at, status)
-         VALUES (?, ?, ?, ?, ?, ?, 'running')`,
-      ).run(id, trigger.id, trigger.profileId, reason, scheduledFor ?? null, at);
+        `INSERT INTO trigger_runs (id, trigger_id, profile_id, reason, scheduled_for, started_at, status, event)
+         VALUES (?, ?, ?, ?, ?, ?, 'running', ?)`,
+      ).run(
+        id,
+        trigger.id,
+        trigger.profileId,
+        reason,
+        scheduledFor ?? null,
+        at,
+        event === undefined ? null : JSON.stringify(event),
+      );
       changed();
       return this.run(id) as StoredTriggerRun;
     },
 
-    finishRun(id: string, status: "done" | "failed", at: number, error?: string): void {
-      db.prepare(
-        "UPDATE trigger_runs SET status = ?, finished_at = ?, error = ? WHERE id = ? AND status = 'running'",
-      ).run(status, at, error ?? null, id);
+    /** The ids of the items an event Trigger already saw. */
+    seenItems(triggerId: string): Set<string> {
+      return new Set(
+        (
+          db
+            .prepare("SELECT item_id FROM trigger_event_seen WHERE trigger_id = ?")
+            .all(triggerId) as { item_id: string }[]
+        ).map((row) => row.item_id),
+      );
+    },
+
+    markSeen(triggerId: string, itemIds: readonly string[]): void {
+      const insert = db.prepare(
+        "INSERT OR IGNORE INTO trigger_event_seen (trigger_id, item_id) VALUES (?, ?)",
+      );
+      for (const itemId of itemIds) insert.run(triggerId, itemId);
+    },
+
+    /** Record that what the Connector already had is seen. */
+    markBaselined(triggerId: string): void {
+      db.prepare("UPDATE triggers SET baselined = 1 WHERE id = ?").run(triggerId);
+    },
+
+    /** End a run still going; `false` when it had ended already. */
+    finishRun(id: string, status: "done" | "failed", at: number, error?: string): boolean {
+      const ended =
+        db
+          .prepare(
+            "UPDATE trigger_runs SET status = ?, finished_at = ?, error = ? WHERE id = ? AND status IN ('running', 'waiting_approval')",
+          )
+          .run(status, at, error ?? null, id).changes === 1;
       changed();
+      return ended;
+    },
+
+    /**
+     * Note what the Agent's `notify` said in the Trigger's run now going; `false` when the
+     * Profile has no such Trigger Thread or nothing is running in it.
+     */
+    recordNotice(profileId: string, threadId: string, title: string, text?: string): boolean {
+      const trigger = this.byThread(profileId, threadId);
+      const running = trigger === undefined ? undefined : this.runs(trigger.id)[0];
+      if (running?.status !== "running") return false;
+      db.prepare(
+        "INSERT OR REPLACE INTO trigger_notices (run_id, title, text) VALUES (?, ?, ?)",
+      ).run(running.id, title, text ?? null);
+      return true;
+    },
+
+    /** What the Agent's `notify` said during a run, if it was called. */
+    noticeOf(runId: string): { title: string; text?: string } | undefined {
+      const row = db
+        .prepare("SELECT title, text FROM trigger_notices WHERE run_id = ?")
+        .get(runId) as { title: string; text: string | null } | undefined;
+      if (row === undefined) return undefined;
+      return { title: row.title, ...(row.text === null ? {} : { text: row.text }) };
+    },
+
+    setRunStatus(triggerId: string, status: "running" | "waiting_approval"): void {
+      const updated = db
+        .prepare(
+          "UPDATE trigger_runs SET status = ? WHERE trigger_id = ? AND status IN ('running', 'waiting_approval') AND status != ?",
+        )
+        .run(status, triggerId, status);
+      if (updated.changes > 0) changed();
     },
 
     run(id: string): StoredTriggerRun | undefined {
@@ -290,7 +440,7 @@ export function createTriggerStore(db: DatabaseSync) {
     unfinishedRuns(): StoredTriggerRun[] {
       return (
         db
-          .prepare("SELECT * FROM trigger_runs WHERE status = 'running'")
+          .prepare("SELECT * FROM trigger_runs WHERE status IN ('running', 'waiting_approval')")
           .all() as unknown as RunRow[]
       ).map(toRun);
     },

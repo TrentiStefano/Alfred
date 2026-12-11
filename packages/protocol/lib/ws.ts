@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { PROTOCOL_VERSION } from "./version.ts";
 import { AgentIdSchema, ProfileSessionTokenSchema } from "./profile.ts";
-import { TriggerRunCardSchema } from "./trigger.ts";
+import { FollowUpSchema, TriggerResultCardSchema, TriggerRunCardSchema } from "./trigger.ts";
 import {
   ApprovalDecisionMessageSchema,
   ApprovalSchema,
@@ -125,6 +125,8 @@ export const ThreadMessageSchema = z.strictObject({
   attachments: z.array(AttachmentRefSchema).exactOptional(),
   /** Set on the item that starts a Trigger run: the run card in the Trigger's Thread. */
   triggerRun: TriggerRunCardSchema.exactOptional(),
+  /** Set on a finished Trigger run's card posted in the Profile's Main Agent Thread. */
+  triggerCard: TriggerResultCardSchema.exactOptional(),
   createdAt: z.iso.datetime(),
 });
 export type ThreadMessage = z.infer<typeof ThreadMessageSchema>;
@@ -188,6 +190,8 @@ export const ThreadSnapshotSchema = z.strictObject({
   activity: AgentActivitySchema.exactOptional(),
   /** Where the Profile stopped listening to spoken replies, oldest first. */
   interruptions: z.array(InterruptionSchema).exactOptional(),
+  /** Pending Follow-ups scheduled in this Thread, soonest first. */
+  followUps: z.array(FollowUpSchema).exactOptional(),
 });
 export type ThreadSnapshot = z.infer<typeof ThreadSnapshotSchema>;
 
@@ -258,6 +262,15 @@ export const DeltaHandoffEventSchema = z.strictObject({
 });
 export type DeltaHandoffEvent = z.infer<typeof DeltaHandoffEventSchema>;
 
+/** A finished Trigger run's card posted in the Profile's Main Agent Thread. */
+export const DeltaTriggerCardEventSchema = z.strictObject({
+  kind: z.literal("trigger_card"),
+  messageId: z.string().min(1),
+  triggerCard: TriggerResultCardSchema,
+  createdAt: z.iso.datetime(),
+});
+export type DeltaTriggerCardEvent = z.infer<typeof DeltaTriggerCardEventSchema>;
+
 /** The Agent's activity changed; without `activity` the Agent stopped working. */
 export const DeltaActivityEventSchema = z.strictObject({
   kind: z.literal("activity"),
@@ -272,6 +285,13 @@ export const DeltaInterruptedEventSchema = z.strictObject({
 });
 export type DeltaInterruptedEvent = z.infer<typeof DeltaInterruptedEventSchema>;
 
+/** Pending Follow-ups in this Thread changed (scheduled, ran, or cancelled). */
+export const DeltaFollowUpsEventSchema = z.strictObject({
+  kind: z.literal("follow_ups"),
+  followUps: z.array(FollowUpSchema),
+});
+export type DeltaFollowUpsEvent = z.infer<typeof DeltaFollowUpsEventSchema>;
+
 export const DeltaEventSchema = z.discriminatedUnion("kind", [
   DeltaTurnStartEventSchema,
   DeltaTextDeltaEventSchema,
@@ -280,8 +300,10 @@ export const DeltaEventSchema = z.discriminatedUnion("kind", [
   DeltaApprovalEventSchema,
   DeltaQueuedEventSchema,
   DeltaHandoffEventSchema,
+  DeltaTriggerCardEventSchema,
   DeltaActivityEventSchema,
   DeltaInterruptedEventSchema,
+  DeltaFollowUpsEventSchema,
 ]);
 export type DeltaEvent = z.infer<typeof DeltaEventSchema>;
 

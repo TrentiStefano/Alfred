@@ -78,11 +78,14 @@ export {
 } from "./lib/web-push.ts";
 export { applePushEndpoints, type PushEndpointPolicy } from "./lib/push-http.ts";
 export { startApprovalNotifications } from "./lib/push-notifications.ts";
+export { startTriggerNotifications } from "./lib/trigger-notifications.ts";
 export { startConnectorOutageNotifications } from "./lib/connector-outage-notifications.ts";
 export { createHostReleaseChecker } from "./lib/host-release-checker.ts";
 export { createWorkAdmission, type WorkAdmission } from "./lib/work-admission.ts";
 export { watchHostDrainControl } from "./lib/host-drain-control.ts";
 export { toolActivityLabel } from "./lib/activity.ts";
+export { NAMED_EVENTS, type NamedEvent, type NamedEvents } from "./lib/named-events.ts";
+export type { EventSink, EventSource, TriggerEventBatch } from "./lib/trigger-events.ts";
 export { createToolCatalog, type CatalogTool, type ToolCatalog } from "./lib/tool-catalog.ts";
 export {
   UNTRUSTED_DATA_INSTRUCTIONS,

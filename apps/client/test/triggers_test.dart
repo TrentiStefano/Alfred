@@ -154,7 +154,10 @@ class _FakeDaemon {
       if (createError != null) {
         return json(<String, Object?>{'error': createError}, 400);
       }
-      final Map<String, Object?> made = trigger()..['name'] = body['name'];
+      final Map<String, Object?> made = trigger()
+        ..['name'] = body['name']
+        ..['notify'] = body['notify']
+        ..['showContent'] = body['showContent'];
       triggers.add(made);
       return json(made, 201);
     }
@@ -186,6 +189,11 @@ class _FakeDaemon {
       calls.add('delete');
       triggers = <Map<String, Object?>>[];
       return json(<String, Object?>{'id': 'trigger-1'});
+    }
+    if (path.startsWith('/auth/follow-ups/') && request.method == 'DELETE') {
+      final String id = path.substring('/auth/follow-ups/'.length);
+      calls.add('cancel-follow-up:$id');
+      return json(<String, Object?>{'id': id});
     }
     return http.Response('{}', 404);
   }
@@ -227,8 +235,9 @@ class _Harness {
 Future<_Harness> _open(
   WidgetTester tester,
   _FakeDaemon daemon,
-  String layout,
-) async {
+  String layout, {
+  String? initialTriggerId,
+}) async {
   tester.view.physicalSize = _viewports[layout]!;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
@@ -237,6 +246,7 @@ Future<_Harness> _open(
     AlfredApp(
       daemonBaseUri: Uri.parse('https://alfred.example'),
       profileStorage: _Storage(),
+      initialTriggerId: initialTriggerId,
       httpClient: MockClient((http.Request r) async => daemon.handle(r)),
       webSocketChannelFactory: (Uri _) {
         final _Socket socket = _Socket();
@@ -378,9 +388,108 @@ void main() {
         'agentId': 'main',
         'instructions': 'Recap the day.\nKeep it short.',
         'schedule': <String, Object?>{'kind': 'daily', 'time': '08:00'},
+        'notify': 'always',
+        'showContent': false,
       });
       expect(find.text('Add Trigger'), findsNothing);
       expect(find.text('Evening recap'), findsOneWidget);
+    });
+
+    testWidgets(
+      'the form has its own Notify me section and sends the choices, on $layout',
+      (WidgetTester tester) async {
+        final _FakeDaemon daemon = _FakeDaemon();
+        await _open(tester, daemon, layout);
+        await _openTriggers(tester, layout);
+
+        await tester.tap(find.byKey(const ValueKey<String>('trigger-add')));
+        await tester.pumpAndSettle();
+        expect(find.text('Every time it runs'), findsOneWidget);
+        expect(
+          find.text('Show the content in the notification'),
+          findsOneWidget,
+        );
+        expect(
+          tester
+              .widget<SwitchListTile>(
+                find.byKey(const ValueKey<String>('trigger-show-content')),
+              )
+              .value,
+          isFalse,
+        );
+
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('trigger-name')),
+          'Inbox watch',
+        );
+        await tester.tap(find.byKey(const ValueKey<String>('trigger-agent')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Alfred').last);
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('trigger-instructions')),
+          'Check my inbox.',
+        );
+        await tester.ensureVisible(
+          find.byKey(const ValueKey<String>('trigger-notify')),
+        );
+        await tester.tap(find.byKey(const ValueKey<String>('trigger-notify')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Only when the Agent decides').last);
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(
+          find.byKey(const ValueKey<String>('trigger-show-content')),
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('trigger-show-content')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey<String>('trigger-save')));
+        await tester.pumpAndSettle();
+
+        expect(daemon.created.single['notify'], 'agent');
+        expect(daemon.created.single['showContent'], true);
+      },
+    );
+
+    testWidgets('a notification'
+        's link opens the Trigger Thread, on $layout', (
+      WidgetTester tester,
+    ) async {
+      final _FakeDaemon daemon = _FakeDaemon();
+      daemon.triggers = <Map<String, Object?>>[daemon.trigger()];
+      final _Harness harness = await _open(
+        tester,
+        daemon,
+        layout,
+        initialTriggerId: 'trigger-1',
+      );
+      harness.socket.send(
+        DaemonSnapshotMessage(
+          protocolVersion: 1,
+          seq: 1,
+          thread: ThreadSnapshot(
+            id: 'trigger:trigger-1',
+            agentName: 'Alfred',
+            agentId: 'main',
+            kind: ThreadKind.trigger,
+            status: ThreadStatus.idle,
+            messages: <ThreadMessage>[
+              _card('run-1', 'scheduled', '2026-12-08T07:30:00.000Z'),
+              const ThreadMessage(
+                id: 'reply-1',
+                role: ThreadMessageRole.agent,
+                text: 'Here is your digest.',
+                status: ThreadMessageStatus.complete,
+                createdAt: '2026-12-08T07:30:05.000Z',
+              ),
+            ],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Here is your digest.'), findsOneWidget);
+      expect(find.byType(TextField), findsNothing);
     });
 
     testWidgets('the form says plainly what is missing, on $layout', (
@@ -504,6 +613,41 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('Running'), findsOneWidget);
+    });
+
+    testWidgets('Run card and list show Waiting for Approval, on $layout', (
+      WidgetTester tester,
+    ) async {
+      final _FakeDaemon daemon = _FakeDaemon();
+      daemon.triggers = <Map<String, Object?>>[
+        daemon.trigger(lastRun: _run('run-10', 'waiting_approval')),
+      ];
+      daemon.runs = <Map<String, Object?>>[_run('run-10', 'waiting_approval')];
+      final _Harness harness = await _open(tester, daemon, layout);
+      await _openTriggers(tester, layout);
+      expect(find.text('Waiting for Approval'), findsOneWidget);
+
+      await _openTriggerThread(tester, harness, <ThreadMessage>[
+        ThreadMessage(
+          id: 'msg-run-10',
+          role: ThreadMessageRole.owner,
+          text: 'Summarise my day.',
+          createdAt: '2026-12-10T07:30:00.000Z',
+          status: ThreadMessageStatus.complete,
+          triggerRun: TriggerRunCard(
+            triggerId: 'trigger-1',
+            runId: 'run-10',
+            triggerName: 'Morning digest',
+            reason: 'scheduled',
+            scheduledFor: '2026-12-10T07:30:00.000Z',
+          ),
+        ),
+      ]);
+      expect(
+        find.byKey(const ValueKey<String>('run-card-run-10')),
+        findsOneWidget,
+      );
+      expect(find.text('Waiting for Approval'), findsOneWidget);
     });
 
     testWidgets('Run now starts a run, on $layout', (
@@ -694,8 +838,18 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Jul').last);
       await tester.pumpAndSettle();
+      await tester.ensureVisible(
+        find.byKey(const ValueKey<String>('trigger-year-day')),
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey<String>('trigger-year-day')));
       await tester.pumpAndSettle();
+      // The menu opens on the day chosen so far; on a phone the 4th may be scrolled away.
+      await tester.scrollUntilVisible(
+        find.text('4'),
+        -100,
+        scrollable: find.byType(Scrollable).last,
+      );
       await tester.tap(find.text('4').last);
       await tester.pumpAndSettle();
       await save(tester);
@@ -829,10 +983,157 @@ void main() {
           'day': 'last',
           'time': '09:15',
         },
+        'notify': 'always',
+        'showContent': false,
+        'postInMainChat': false,
       });
       expect(find.text('Edit Trigger'), findsNothing);
       expect(find.textContaining('Month end'), findsOneWidget);
     });
+    testWidgets(
+      'Also post in the main chat switch and Trigger card in main chat, on $layout',
+      (WidgetTester tester) async {
+        final _FakeDaemon daemon = _FakeDaemon();
+        daemon.triggers = <Map<String, Object?>>[daemon.trigger()];
+        final _Harness harness = await _open(tester, daemon, layout);
+
+        // 1. Trigger card in the main chat renders and links to the Trigger's Thread.
+        harness.socket.send(
+          const DaemonDeltaMessage(
+            protocolVersion: 1,
+            threadId: 'main',
+            seq: 1,
+            event: DeltaTriggerCardEvent(
+              messageId: 'entry-42',
+              triggerCard: TriggerResultCard(
+                triggerId: 'trigger-1',
+                runId: 'run-42',
+                triggerName: 'Morning Briefing',
+                threadId: 'trigger:trigger-1',
+                finishedAt: '2026-12-10T07:30:00.000Z',
+                status: 'done',
+                text: 'Two meetings today.',
+              ),
+              createdAt: '2026-12-10T07:30:00.000Z',
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('trigger-result-card-run-42')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Morning Briefing'), findsOneWidget);
+        expect(find.text('Two meetings today.'), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('trigger-card-open-run-42')),
+        );
+        await tester.pumpAndSettle();
+        harness.socket.send(
+          const DaemonSnapshotMessage(
+            protocolVersion: 1,
+            seq: 2,
+            thread: ThreadSnapshot(
+              id: 'trigger:trigger-1',
+              agentName: 'Alfred',
+              agentId: 'main',
+              kind: ThreadKind.trigger,
+              status: ThreadStatus.idle,
+              messages: <ThreadMessage>[],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('trigger-run-now')),
+          findsOneWidget,
+        );
+
+        // 2. Form switch "Also post in the main chat" sends postInMainChat: true.
+        await _openTriggers(tester, layout);
+        await tester.tap(find.byKey(const ValueKey<String>('trigger-add')));
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('trigger-name')),
+          'Evening check',
+        );
+        await tester.tap(find.byKey(const ValueKey<String>('trigger-agent')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Alfred').last);
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('trigger-instructions')),
+          'Check tasks.',
+        );
+        final Finder mainChatSwitch = find.byKey(
+          const ValueKey<String>('trigger-post-main-chat'),
+        );
+        await tester.ensureVisible(mainChatSwitch);
+        await tester.tap(mainChatSwitch);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey<String>('trigger-save')));
+        await tester.pumpAndSettle();
+
+        expect(daemon.created.last['postInMainChat'], isTrue);
+      },
+    );
+
+    testWidgets(
+      'Pending Follow-ups show in the Thread with Cancel, on $layout',
+      (WidgetTester tester) async {
+        final _FakeDaemon daemon = _FakeDaemon();
+        final _Harness harness = await _open(tester, daemon, layout);
+
+        harness.socket.send(
+          const DaemonDeltaMessage(
+            protocolVersion: 1,
+            threadId: 'main',
+            seq: 1,
+            event: DeltaFollowUpsEvent(
+              followUps: <FollowUp>[
+                FollowUp(
+                  id: 'fu-1',
+                  threadId: 'main',
+                  agentId: 'main',
+                  dueAt: '2026-12-12T09:00:00.000Z',
+                  note: 'Check parcel delivery.',
+                  createdAt: '2026-12-11T16:00:00.000Z',
+                ),
+              ],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('follow-up-fu-1')),
+          findsOneWidget,
+        );
+        expect(find.text('Check parcel delivery.'), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('follow-up-cancel-fu-1')),
+        );
+        await tester.pumpAndSettle();
+        expect(daemon.calls, <String>['cancel-follow-up:fu-1']);
+
+        harness.socket.send(
+          const DaemonDeltaMessage(
+            protocolVersion: 1,
+            threadId: 'main',
+            seq: 2,
+            event: DeltaFollowUpsEvent(followUps: <FollowUp>[]),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('follow-up-fu-1')),
+          findsNothing,
+        );
+      },
+    );
   }
 
   test('TriggerSchedule words and encodes every kind', () {

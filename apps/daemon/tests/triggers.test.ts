@@ -1,4 +1,6 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { createECDH, randomBytes } from "node:crypto";
+import { createServer, type Server } from "node:http";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -7,11 +9,15 @@ import {
   createModels,
   fauxAssistantMessage,
   fauxProvider,
+  fauxToolCall,
   type Context as AiContext,
   type FauxResponseStep,
 } from "@earendil-works/pi-ai";
 import {
+  DEFAULT_MAIN_THREAD_ID,
+  PermissionsSchema,
   ProfileSessionSchema,
+  RuleHistorySchema,
   TriggerRunSchema,
   TriggerRunsListSchema,
   TriggerSchema,
@@ -19,13 +25,16 @@ import {
   createHelloMessage,
   createSubmitMessage,
   parseDaemonMessage,
+  type Approval,
   type DaemonMessage,
   type ThreadSnapshot,
 } from "@alfred/protocol";
 import {
   createPiDurableAgentRuntime,
   openProfileRuntimes,
+  startApprovalNotifications,
   startDaemonServer,
+  vapidKeySource,
   type ConnectorClock,
   type DaemonServer,
 } from "../index.ts";
@@ -69,11 +78,14 @@ function manualClock(start = START): ConnectorClock & { advance(ms: number): voi
   };
 }
 
-async function until<T>(read: () => Promise<T | undefined> | T | undefined): Promise<T> {
+async function until<T>(
+  read: () => Promise<T | undefined> | T | undefined,
+  label = "condition",
+): Promise<T> {
   return await vi.waitFor(
     async () => {
       const value = await read();
-      if (value === undefined) throw new Error("condition not reached yet");
+      if (value === undefined) throw new Error(`${label} not reached yet`);
       return value;
     },
     { timeout: 5000, interval: 20 },
@@ -115,10 +127,20 @@ describe("Triggers", () => {
       dir?: string;
       clock?: ReturnType<typeof manualClock>;
       timeZone?: string;
+      subagents?: Record<string, string>;
     } = {},
   ) {
     const dir = options.dir ?? mkdtempSync(join(tmpdir(), "alfred-triggers-"));
     if (options.dir === undefined) dirs.push(dir);
+    if (options.subagents !== undefined) {
+      mkdirSync(join(dir, "agents"), { recursive: true });
+      for (const [id, name] of Object.entries(options.subagents)) {
+        writeFileSync(
+          join(dir, "agents", `${id}.md`),
+          `---\nname: ${name}\ndescription: Helper ${name}\n---\nYou are ${name}.\n`,
+        );
+      }
+    }
     const asked: string[] = [];
     const faux = fauxProvider({ tokensPerSecond: 10_000 });
     faux.setResponses(
@@ -146,9 +168,9 @@ describe("Triggers", () => {
           agent,
           model: { provider: faux.provider.id, modelId: faux.getModel().id },
           retry: { enabled: false },
-          approvals: { store: store.approvals, profileId },
+          approvals: { store: store.approvals, notes: store.demoNotes, profileId },
         }),
-      { triggers: { clock, timeZone: options.timeZone ?? "UTC" } },
+      { now: () => clock.now(), triggers: { clock, timeZone: options.timeZone ?? "UTC" } },
     );
     if (options.dir === undefined) await profiles.store.bootstrap("owner", OWNER_PASSWORD);
     server = await startDaemonServer({ host: "127.0.0.1", port: 0, profiles });
@@ -209,6 +231,7 @@ describe("Triggers", () => {
       dir,
       clock,
       asked,
+      profiles,
       call,
       openThread,
       signIn,
@@ -235,7 +258,9 @@ describe("Triggers", () => {
       /** Resolves once the Trigger has a finished run, newest first. */
       async finished(triggerId: string, count = 1) {
         return await until(async () => {
-          const runs = (await this.runs(triggerId)).filter((run) => run.status !== "running");
+          const runs = (await this.runs(triggerId)).filter(
+            (run) => run.status === "done" || run.status === "failed",
+          );
           return runs.length >= count ? runs : undefined;
         });
       },
@@ -612,5 +637,577 @@ describe("Triggers", () => {
       (await daemon.call("PATCH", `/auth/triggers/${trigger.id}`, { paused: true }, member)).status,
     ).toBe(404);
     expect((await daemon.list())[0]?.paused).toBe(false);
+  });
+
+  it("parks a write call in a Trigger run, pushes, shows waiting_approval, and continues on approve", async () => {
+    const pushed: string[] = [];
+    const pushServer: Server = createServer((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        pushed.push(req.url ?? "");
+        res.writeHead(201).end();
+      });
+    });
+    await new Promise<void>((resolve) =>
+      pushServer.listen(0, "127.0.0.1", () => {
+        resolve();
+      }),
+    );
+    const pushPort = (pushServer.address() as { port: number }).port;
+    closers.push(
+      () =>
+        new Promise<void>((resolve) => {
+          pushServer.closeAllConnections();
+          pushServer.close(() => {
+            resolve();
+          });
+        }),
+    );
+
+    const dir = mkdtempSync(join(tmpdir(), "alfred-triggers-push-"));
+    dirs.push(dir);
+    const vapidPath = join(dir, "vapid.json");
+    const keys = vapidKeySource(vapidPath, "mailto:test@example.invalid");
+
+    const clock = manualClock();
+    const faux = fauxProvider({ tokensPerSecond: 10_000 });
+    faux.setResponses([
+      fauxAssistantMessage(fauxToolCall("alfred_save_note", { text: "Trigger note" }), {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage("Saved the note from Trigger."),
+    ]);
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const profiles = openProfileRuntimes(
+      dir,
+      (sqlitePath, profileId, store, agent) =>
+        createPiDurableAgentRuntime({
+          sqlitePath,
+          models,
+          agent,
+          model: { provider: faux.provider.id, modelId: faux.getModel().id },
+          retry: { enabled: false },
+          approvals: { store: store.approvals, notes: store.demoNotes, profileId },
+        }),
+      { now: () => clock.now(), triggers: { clock, timeZone: "UTC" } },
+    );
+    await profiles.store.bootstrap("owner", OWNER_PASSWORD);
+    const stopNotifier = startApprovalNotifications({
+      approvals: profiles.store.approvals,
+      subscriptions: profiles.store.pushSubscriptions,
+      keys,
+      now: () => clock.now(),
+    });
+    closers.push(stopNotifier);
+    server = await startDaemonServer({
+      host: "127.0.0.1",
+      port: 0,
+      profiles,
+      pushPublicKey: () => keys().publicKey,
+      pushEndpoints: () => true,
+    });
+    const origin = `http://127.0.0.1:${String(server.port)}`;
+    const signInRes = await fetch(`${origin}/auth/sign-in`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "owner", password: OWNER_PASSWORD }),
+    });
+    const token = ProfileSessionSchema.parse(await signInRes.json()).token;
+    const ecdh = createECDH("prime256v1");
+    const enableRes = await fetch(`${origin}/auth/push/enable`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        endpoint: `http://127.0.0.1:${String(pushPort)}/push/device-1`,
+        keys: {
+          p256dh: ecdh.generateKeys().toString("base64url"),
+          auth: randomBytes(16).toString("base64url"),
+        },
+        appOrigin: "https://alfred.example.invalid",
+      }),
+    });
+    expect(enableRes.status).toBe(200);
+
+    const created = await fetch(`${origin}/auth/triggers`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "Note Trigger",
+        agentId: "main",
+        instructions: "Save a note.",
+        schedule: { kind: "daily", time: "07:30" },
+      }),
+    });
+    const trigger = TriggerSchema.parse(await created.json());
+
+    const ws = new WebSocket(`ws://127.0.0.1:${String(server.port)}/ws`);
+    closers.push(() => {
+      ws.close();
+    });
+    const inbox: DaemonMessage[] = [];
+    ws.on("message", (data: Buffer) => {
+      inbox.push(parseDaemonMessage(JSON.parse(data.toString("utf8"))));
+    });
+    await new Promise<void>((resolve) =>
+      ws.once("open", () => {
+        resolve();
+      }),
+    );
+    ws.send(
+      JSON.stringify({ ...createHelloMessage(), sessionToken: token, threadId: trigger.threadId }),
+    );
+    await until(() => inbox.find((m) => m.type === "snapshot"));
+
+    await fetch(`${origin}/auth/triggers/${trigger.id}/run`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}` },
+    });
+
+    const pendingMsg = await until(() =>
+      inbox.find(
+        (m): m is Extract<DaemonMessage, { type: "delta" }> =>
+          m.type === "delta" &&
+          m.event.kind === "approval" &&
+          m.event.approval.status === "pending",
+      ),
+    );
+    const approval: Approval =
+      pendingMsg.event.kind === "approval"
+        ? pendingMsg.event.approval
+        : (() => {
+            throw new Error("unreachable");
+          })();
+    expect(approval.tool).toBe("alfred_save_note");
+    expect(approval.threadId).toBe(trigger.threadId);
+    await until(() => (pushed.length > 0 ? pushed : undefined), "pushed");
+
+    const waitingRun = await until(async () => {
+      const res = await fetch(`${origin}/auth/triggers/${trigger.id}/runs`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      const list = TriggerRunsListSchema.parse(await res.json());
+      return list.runs[0]?.status === "waiting_approval" ? list.runs[0] : undefined;
+    }, "waitingRun");
+    expect(waitingRun.status).toBe("waiting_approval");
+
+    ws.send(
+      JSON.stringify({
+        type: "approval_decision",
+        requestId: "approve-trigger-call",
+        approvalId: approval.id,
+        decision: "approve",
+        digest: approval.digest,
+      }),
+    );
+
+    const doneRun = await until(async () => {
+      const res = await fetch(`${origin}/auth/triggers/${trigger.id}/runs`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      const list = TriggerRunsListSchema.parse(await res.json());
+      return list.runs[0]?.status === "done" ? list.runs[0] : undefined;
+    }, "doneRun");
+    expect(doneRun.status).toBe("done");
+  });
+
+  it("ends a Trigger run cleanly with a plain note when an Approval is rejected or expires", async () => {
+    const clock = manualClock();
+    const daemon = await startDaemon({
+      clock,
+      replies: [
+        fauxAssistantMessage(fauxToolCall("alfred_save_note", { text: "Rejected note" }), {
+          stopReason: "toolUse",
+        }),
+        fauxAssistantMessage("Skipped saving because it was not approved."),
+        fauxAssistantMessage(fauxToolCall("alfred_save_note", { text: "Expired note" }), {
+          stopReason: "toolUse",
+        }),
+        fauxAssistantMessage("Skipped saving because the Approval expired."),
+      ],
+    });
+    const trigger = await daemon.create();
+
+    const ws = new WebSocket(`ws://127.0.0.1:${String((server as DaemonServer).port)}/ws`);
+    closers.push(() => {
+      ws.close();
+    });
+    const inbox: DaemonMessage[] = [];
+    ws.on("message", (data: Buffer) => {
+      inbox.push(parseDaemonMessage(JSON.parse(data.toString("utf8"))));
+    });
+    await new Promise<void>((resolve) =>
+      ws.once("open", () => {
+        resolve();
+      }),
+    );
+    ws.send(
+      JSON.stringify({
+        ...createHelloMessage(),
+        sessionToken: daemon.ownerToken,
+        threadId: trigger.threadId,
+      }),
+    );
+    await until(() => inbox.find((m) => m.type === "snapshot"));
+
+    // 1. Reject
+    await daemon.call("POST", `/auth/triggers/${trigger.id}/run`);
+    const firstPending = await until(() =>
+      inbox.find(
+        (m): m is Extract<DaemonMessage, { type: "delta" }> =>
+          m.type === "delta" &&
+          m.event.kind === "approval" &&
+          m.event.approval.status === "pending",
+      ),
+    );
+    const firstApproval =
+      firstPending.event.kind === "approval"
+        ? firstPending.event.approval
+        : (() => {
+            throw new Error("unreachable");
+          })();
+    ws.send(
+      JSON.stringify({
+        type: "approval_decision",
+        requestId: "reject-trigger-call",
+        approvalId: firstApproval.id,
+        decision: "reject",
+        digest: firstApproval.digest,
+      }),
+    );
+    const [rejectedRun] = await daemon.finished(trigger.id);
+    expect(rejectedRun?.status).toBe("done");
+    const afterReject = await daemon.openThread(trigger.threadId);
+    expect(afterReject.messages.at(-1)).toMatchObject({
+      role: "agent",
+      text: "Skipped saving because it was not approved.",
+    });
+
+    // 2. Expire (advance clock past 7 days and sweep)
+    inbox.length = 0;
+    await daemon.call("POST", `/auth/triggers/${trigger.id}/run`);
+    await until(() =>
+      inbox.find(
+        (m) =>
+          m.type === "delta" &&
+          m.event.kind === "approval" &&
+          m.event.approval.status === "pending",
+      ),
+    );
+    // Stop the scheduler before advancing 8 days so daily runs don't fire during the expiry jump.
+    daemon.profiles.triggers?.stop();
+    clock.advance(8 * 24 * HOUR);
+    const { woken } = daemon.profiles.store.approvals.expireDue((err) => {
+      throw err;
+    });
+    expect(woken).toHaveLength(1);
+    const firstWoken = woken[0];
+    if (firstWoken === undefined) throw new Error("expected woken approval");
+    const runtime = await daemon.profiles.runtimeFor("owner", "main");
+    await runtime.wakeApproval?.(firstWoken.taskId, firstWoken.approval.id);
+
+    const runs = await until(async () => {
+      const list = await daemon.runs(trigger.id);
+      return list[0]?.status === "done" && list.length === 2 ? list : undefined;
+    }, "expiredRun");
+    expect(runs[0]?.status).toBe("done");
+    const afterExpire = await daemon.openThread(trigger.threadId);
+    expect(afterExpire.messages.at(-1)).toMatchObject({
+      role: "agent",
+      text: "Skipped saving because the Approval expired.",
+    });
+  });
+
+  it("applies Standing Approval in unattended runs only when standingUnattended is on, and never for destructive calls", async () => {
+    const daemon = await startDaemon({
+      replies: [
+        // 1. Chat: covered by Standing Approval
+        fauxAssistantMessage(fauxToolCall("alfred_save_note", { text: "In chat" }), {
+          stopReason: "toolUse",
+        }),
+        fauxAssistantMessage("Saved in chat."),
+        // 2. Trigger without standingUnattended: parks
+        fauxAssistantMessage(fauxToolCall("alfred_save_note", { text: "In trigger 1" }), {
+          stopReason: "toolUse",
+        }),
+        fauxAssistantMessage("Done trigger 1."),
+        // 3. Trigger with standingUnattended: runs without asking
+        fauxAssistantMessage(fauxToolCall("alfred_save_note", { text: "In trigger 2" }), {
+          stopReason: "toolUse",
+        }),
+        fauxAssistantMessage("Done trigger 2."),
+        // 4. Destructive call in Trigger with standingUnattended: still parks
+        fauxAssistantMessage(fauxToolCall("alfred_delete_note", { text: "In chat" }), {
+          stopReason: "toolUse",
+        }),
+        fauxAssistantMessage("Deleted after approval."),
+      ],
+    });
+
+    await daemon.call("POST", "/auth/permissions/rules", {
+      kind: "standing_allowed",
+      tool: "alfred_save_note",
+      allowed: true,
+    });
+    await daemon.call("POST", "/auth/permissions/rules", {
+      kind: "standing_approval",
+      tool: "alfred_save_note",
+      granted: true,
+    });
+
+    const ws = new WebSocket(`ws://127.0.0.1:${String((server as DaemonServer).port)}/ws`);
+    closers.push(() => {
+      ws.close();
+    });
+    const inbox: DaemonMessage[] = [];
+    ws.on("message", (data: Buffer) => {
+      inbox.push(parseDaemonMessage(JSON.parse(data.toString("utf8"))));
+    });
+    await new Promise<void>((resolve) =>
+      ws.once("open", () => {
+        resolve();
+      }),
+    );
+    ws.send(
+      JSON.stringify({
+        ...createHelloMessage(),
+        sessionToken: daemon.ownerToken,
+        threadId: DEFAULT_MAIN_THREAD_ID,
+      }),
+    );
+    await until(() => inbox.find((m) => m.type === "snapshot"));
+
+    // 1. Chat: runs without Approval
+    ws.send(
+      JSON.stringify(
+        createSubmitMessage({
+          threadId: DEFAULT_MAIN_THREAD_ID,
+          requestId: "chat-1",
+          text: "Save a note.",
+        }),
+      ),
+    );
+    await until(() => inbox.find((m) => m.type === "delta" && m.event.kind === "turn_finish"));
+    expect(inbox.some((m) => m.type === "delta" && m.event.kind === "approval")).toBe(false);
+
+    // 2. Trigger without standingUnattended: parks!
+    const trigger = await daemon.create();
+    inbox.length = 0;
+    await daemon.call("POST", `/auth/triggers/${trigger.id}/run`);
+    const parked1 = await until(() =>
+      inbox.find(
+        (m): m is Extract<DaemonMessage, { type: "delta" }> =>
+          m.type === "delta" &&
+          m.event.kind === "approval" &&
+          m.event.approval.status === "pending",
+      ),
+    );
+    const app1 =
+      parked1.event.kind === "approval"
+        ? parked1.event.approval
+        : (() => {
+            throw new Error("unreachable");
+          })();
+    ws.send(
+      JSON.stringify({
+        type: "approval_decision",
+        requestId: "approve-1",
+        approvalId: app1.id,
+        decision: "approve",
+        digest: app1.digest,
+      }),
+    );
+    await daemon.finished(trigger.id);
+
+    // 3. Enable standingUnattended: Trigger runs without Approval!
+    await daemon.call("POST", "/auth/permissions/rules", {
+      kind: "standing_unattended",
+      tool: "alfred_save_note",
+      allowed: true,
+    });
+    const perms = PermissionsSchema.parse((await daemon.call("GET", "/auth/permissions")).json);
+    expect(perms.tools.find((t) => t.tool === "alfred_save_note")).toMatchObject({
+      standingApproval: true,
+      standingUnattended: true,
+    });
+    const history = RuleHistorySchema.parse(
+      (await daemon.call("GET", "/auth/permissions/history")).json,
+    );
+    expect(history.changes.some((c) => c.kind === "standing_unattended" && c.to === true)).toBe(
+      true,
+    );
+
+    inbox.length = 0;
+    await daemon.call("POST", `/auth/triggers/${trigger.id}/run`);
+    await until(async () => {
+      const runs = await daemon.runs(trigger.id);
+      return runs.length === 2 && runs[0]?.status === "done" ? runs : undefined;
+    });
+    expect(inbox.some((m) => m.type === "delta" && m.event.kind === "approval")).toBe(false);
+
+    // 4. Destructive call always parks!
+    inbox.length = 0;
+    await daemon.call("POST", `/auth/triggers/${trigger.id}/run`);
+    const parkedDestructive = await until(() =>
+      inbox.find(
+        (m): m is Extract<DaemonMessage, { type: "delta" }> =>
+          m.type === "delta" &&
+          m.event.kind === "approval" &&
+          m.event.approval.status === "pending",
+      ),
+    );
+    const appDestructive =
+      parkedDestructive.event.kind === "approval"
+        ? parkedDestructive.event.approval
+        : (() => {
+            throw new Error("unreachable");
+          })();
+    expect(appDestructive.tool).toBe("alfred_delete_note");
+    expect(appDestructive.risk).toBe("destructive");
+    ws.send(
+      JSON.stringify({
+        type: "approval_decision",
+        requestId: "approve-destructive",
+        approvalId: appDestructive.id,
+        decision: "approve",
+        digest: appDestructive.digest,
+        password: OWNER_PASSWORD,
+      }),
+    );
+    await until(async () => {
+      const runs = await daemon.runs(trigger.id);
+      return runs.length === 3 && runs[0]?.status === "done" ? runs : undefined;
+    });
+  });
+
+  it("posts a Trigger card in the Main Agent Thread when postInMainChat is on, and gives the Main Agent its content as context", async () => {
+    const daemon = await startDaemon({
+      subagents: { helper: "Helper" },
+      replies: [
+        fauxAssistantMessage("Off-chat result."),
+        fauxAssistantMessage("Two meetings and a parcel."),
+        fauxAssistantMessage("Filing the second item now."),
+        fauxAssistantMessage("Subagent check complete."),
+      ],
+    });
+
+    // 1. Trigger with postInMainChat off (default): nothing in main chat.
+    const quiet = await daemon.create({ name: "Quiet" });
+    expect(quiet.postInMainChat).toBe(false);
+    await daemon.call("POST", `/auth/triggers/${quiet.id}/run`);
+    await daemon.finished(quiet.id);
+    const mainBefore = await daemon.openThread(DEFAULT_MAIN_THREAD_ID);
+    expect(mainBefore.messages).toEqual([]);
+
+    // 2. Trigger with postInMainChat on: posts card to main chat, and Main Agent reads it.
+    const ws = new WebSocket(`ws://127.0.0.1:${String((server as DaemonServer).port)}/ws`);
+    closers.push(() => {
+      ws.close();
+    });
+    const inbox: DaemonMessage[] = [];
+    ws.on("message", (data: Buffer) => {
+      inbox.push(parseDaemonMessage(JSON.parse(data.toString("utf8"))));
+    });
+    await new Promise<void>((resolve) => {
+      ws.once("open", () => {
+        resolve();
+      });
+    });
+    ws.send(
+      JSON.stringify({
+        ...createHelloMessage(),
+        sessionToken: daemon.ownerToken,
+        threadId: DEFAULT_MAIN_THREAD_ID,
+      }),
+    );
+    await until(() => inbox.find((m) => m.type === "snapshot"));
+
+    const briefing = await daemon.create({ name: "Morning Briefing", postInMainChat: true });
+    expect(briefing.postInMainChat).toBe(true);
+    await daemon.call("POST", `/auth/triggers/${briefing.id}/run`);
+    await daemon.finished(briefing.id);
+    const afterBriefing = await daemon.openThread(DEFAULT_MAIN_THREAD_ID);
+    expect(afterBriefing.messages.some((m) => m.triggerCard?.triggerId === briefing.id)).toBe(true);
+
+    const cardDelta = await until(
+      () => inbox.find((m) => m.type === "delta" && m.event.kind === "trigger_card"),
+      "cardDelta",
+    );
+    expect(cardDelta).toMatchObject({
+      type: "delta",
+      event: {
+        kind: "trigger_card",
+        triggerCard: {
+          triggerId: briefing.id,
+          triggerName: "Morning Briefing",
+          threadId: briefing.threadId,
+          status: "done",
+          text: "Two meetings and a parcel.",
+        },
+      },
+    });
+
+    // Main Agent's next turn receives the card's content as context.
+    ws.send(
+      JSON.stringify(
+        createSubmitMessage({
+          threadId: DEFAULT_MAIN_THREAD_ID,
+          requestId: "follow-up-in-main",
+          text: "ok, file the second one",
+        }),
+      ),
+    );
+    await until(
+      () =>
+        inbox.find(
+          (m) => m.type === "delta" && m.event.kind === "turn_finish" && m.event.messageId !== "",
+        ) && (daemon.asked.length >= 3 ? true : undefined),
+      "mainTurn",
+    );
+    expect(daemon.asked[2]).toContain("Morning Briefing");
+    expect(daemon.asked[2]).toContain("Two meetings and a parcel.");
+    expect(daemon.asked[2]).toContain("ok, file the second one");
+
+    // 3. A Trigger run by a Subagent still posts its card to the Profile's Main Agent Thread.
+    const subTrigger = await daemon.create({
+      name: "Subagent Watch",
+      agentId: "helper",
+      postInMainChat: true,
+    });
+    await daemon.call("POST", `/auth/triggers/${subTrigger.id}/run`);
+    await daemon.finished(subTrigger.id);
+
+    const subCardDelta = await until(
+      () =>
+        inbox.find(
+          (m) =>
+            m.type === "delta" &&
+            m.event.kind === "trigger_card" &&
+            m.event.triggerCard.triggerId === subTrigger.id,
+        ),
+      "subCardDelta",
+    );
+    expect(subCardDelta).toMatchObject({
+      type: "delta",
+      event: {
+        kind: "trigger_card",
+        triggerCard: {
+          triggerId: subTrigger.id,
+          triggerName: "Subagent Watch",
+          threadId: subTrigger.threadId,
+          status: "done",
+          text: "Subagent check complete.",
+        },
+      },
+    });
+
+    // Snapshot also includes both Trigger cards.
+    const mainSnapshot = await daemon.openThread(DEFAULT_MAIN_THREAD_ID);
+    const cards = mainSnapshot.messages.filter((m) => m.triggerCard !== undefined);
+    expect(cards).toHaveLength(2);
+    expect(cards.map((c) => c.triggerCard?.triggerName)).toEqual([
+      "Morning Briefing",
+      "Subagent Watch",
+    ]);
   });
 });

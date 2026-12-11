@@ -47,13 +47,54 @@ export type TriggerSchedule = z.infer<typeof TriggerScheduleSchema>;
 export const TriggerNameSchema = z.string().trim().min(1).max(80);
 export const TriggerInstructionsSchema = z.string().trim().min(1).max(4000);
 
-/** A Profile adds a Trigger for one of its own Agents. */
-export const TriggerCreateRequestSchema = z.strictObject({
-  name: TriggerNameSchema,
-  agentId: AgentIdSchema,
-  instructions: TriggerInstructionsSchema,
-  schedule: TriggerScheduleSchema,
+/** When a finished run notifies the Profile: every time, only when the Agent calls `notify`, or never. */
+export const TriggerNotifySchema = z.enum(["always", "agent", "never"]);
+export type TriggerNotify = z.infer<typeof TriggerNotifySchema>;
+
+/** The fewest minutes between two checks of a polled Connector event. */
+export const TRIGGER_MIN_POLL_MINUTES = 5;
+
+/**
+ * What a Connector event Trigger waits for: one of the Connector's named events, such as "Event
+ * starts in N minutes". A polled event is checked every `intervalMinutes`, never more often than
+ * every 5 minutes.
+ */
+export const TriggerEventSourceSchema = z.strictObject({
+  connectorId: z.string().min(1),
+  /** The named event's key, as the events catalog lists it. */
+  key: z.string().min(1).max(80),
+  /** The "N minutes" of an event that takes them. */
+  minutes: z.number().int().min(1).max(10080).exactOptional(),
+  intervalMinutes: z.number().int().min(TRIGGER_MIN_POLL_MINUTES).max(1440),
 });
+export type TriggerEventSource = z.infer<typeof TriggerEventSourceSchema>;
+
+/** A Connector event source as a Profile sees it, with the words to show for it. */
+export const TriggerEventSourceViewSchema = TriggerEventSourceSchema.extend({
+  connectorName: z.string().min(1),
+  /** The event's name with its minutes, such as "Event starts in 15 minutes". */
+  label: z.string().min(1),
+});
+export type TriggerEventSourceView = z.infer<typeof TriggerEventSourceViewSchema>;
+
+/** A Profile adds a Trigger for one of its own Agents, on a schedule or on a Connector event. */
+export const TriggerCreateRequestSchema = z
+  .strictObject({
+    name: TriggerNameSchema,
+    agentId: AgentIdSchema,
+    instructions: TriggerInstructionsSchema,
+    schedule: TriggerScheduleSchema.exactOptional(),
+    event: TriggerEventSourceSchema.exactOptional(),
+    /** Default `always`. */
+    notify: TriggerNotifySchema.exactOptional(),
+    /** Whether a notification carries the reply or the `notify` text; default `false`. */
+    showContent: z.boolean().exactOptional(),
+    /** Default `false`. */
+    postInMainChat: z.boolean().exactOptional(),
+  })
+  .refine((request) => (request.schedule === undefined) !== (request.event === undefined), {
+    error: "A Trigger has exactly one source: a schedule or a Connector event.",
+  });
 export type TriggerCreateRequest = z.infer<typeof TriggerCreateRequestSchema>;
 
 /** Changes to a Trigger: any of its fields, and `paused` to pause or resume it. */
@@ -64,16 +105,63 @@ export const TriggerUpdateRequestSchema = z
     instructions: TriggerInstructionsSchema,
     schedule: TriggerScheduleSchema,
     paused: z.boolean(),
+    notify: TriggerNotifySchema,
+    showContent: z.boolean(),
+    postInMainChat: z.boolean(),
   })
   .partial()
   .refine((update) => Object.keys(update).length > 0);
 export type TriggerUpdateRequest = z.infer<typeof TriggerUpdateRequestSchema>;
 
-/** Why a run started: its schedule came due, or the Profile asked with "Run now". */
-export const TriggerRunReasonSchema = z.enum(["scheduled", "manual"]);
+/** One item an event brought, such as a calendar event or a to-do. */
+export const TriggerEventItemSchema = z.strictObject({
+  id: z.string().min(1),
+  title: z.string(),
+  /** When the item starts or is due. */
+  at: z.iso.datetime().exactOptional(),
+  detail: z.string().exactOptional(),
+});
+export type TriggerEventItem = z.infer<typeof TriggerEventItemSchema>;
+
+/** The event behind a run, with every item it brought. */
+export const TriggerRunEventSchema = z.strictObject({
+  name: z.string().min(1),
+  connectorName: z.string().min(1).exactOptional(),
+  items: z.array(TriggerEventItemSchema),
+});
+export type TriggerRunEvent = z.infer<typeof TriggerRunEventSchema>;
+
+/** The named events of each Connector a Profile may use, for the Add form. */
+export const TriggerEventCatalogSchema = z.strictObject({
+  connectors: z.array(
+    z.strictObject({
+      connectorId: z.string().min(1),
+      connectorName: z.string().min(1),
+      events: z.array(
+        z.strictObject({
+          key: z.string().min(1),
+          /** The event's name, with "N" where it takes minutes. */
+          name: z.string().min(1),
+          /** Present when the event takes a number of minutes. */
+          minutes: z
+            .strictObject({
+              default: z.number().int(),
+              min: z.number().int(),
+              max: z.number().int(),
+            })
+            .exactOptional(),
+        }),
+      ),
+    }),
+  ),
+});
+export type TriggerEventCatalog = z.infer<typeof TriggerEventCatalogSchema>;
+
+/** Why a run started: its schedule came due, a Connector event brought items, or "Run now". */
+export const TriggerRunReasonSchema = z.enum(["scheduled", "manual", "event"]);
 export type TriggerRunReason = z.infer<typeof TriggerRunReasonSchema>;
 
-export const TriggerRunStatusSchema = z.enum(["running", "done", "failed"]);
+export const TriggerRunStatusSchema = z.enum(["running", "waiting_approval", "done", "failed"]);
 export type TriggerRunStatus = z.infer<typeof TriggerRunStatusSchema>;
 
 /** One run of a Trigger, as its run card and the Triggers list show it. */
@@ -88,6 +176,8 @@ export const TriggerRunSchema = z.strictObject({
   status: TriggerRunStatusSchema,
   /** Why a failed run failed, in plain words. */
   error: z.string().min(1).exactOptional(),
+  /** The event and items behind a run an event started. */
+  event: TriggerRunEventSchema.exactOptional(),
 });
 export type TriggerRun = z.infer<typeof TriggerRunSchema>;
 
@@ -99,7 +189,14 @@ export const TriggerSchema = z.strictObject({
   /** The Agent's name, as the Profile sees it. */
   agentName: z.string().min(1),
   instructions: TriggerInstructionsSchema,
-  schedule: TriggerScheduleSchema,
+  /** Set for a scheduled Trigger; exactly one of `schedule` and `event` is set. */
+  schedule: TriggerScheduleSchema.exactOptional(),
+  /** Set for a Connector event Trigger. */
+  event: TriggerEventSourceViewSchema.exactOptional(),
+  notify: TriggerNotifySchema,
+  showContent: z.boolean(),
+  /** Whether each finished run also posts a Trigger card in the Profile's Main Agent Thread. */
+  postInMainChat: z.boolean(),
   /** The Trigger's own Thread, where its runs go. */
   threadId: z.string().min(1),
   /** A paused Trigger never runs until it is resumed. */
@@ -128,5 +225,33 @@ export const TriggerRunCardSchema = z.strictObject({
   triggerName: TriggerNameSchema,
   reason: TriggerRunReasonSchema,
   scheduledFor: z.iso.datetime().exactOptional(),
+  /** The event and items an event run is about. */
+  event: TriggerRunEventSchema.exactOptional(),
 });
 export type TriggerRunCard = z.infer<typeof TriggerRunCardSchema>;
+
+/** A finished Trigger run's card posted in the Profile's Main Agent Thread. */
+export const TriggerResultCardSchema = z.strictObject({
+  triggerId: z.string().min(1),
+  runId: z.string().min(1),
+  triggerName: TriggerNameSchema,
+  threadId: z.string().min(1),
+  finishedAt: z.iso.datetime(),
+  status: z.enum(["done", "failed"]),
+  /** The Agent's reply (or failure reason), shown on the card and read by the Main Agent. */
+  text: z.string(),
+});
+export type TriggerResultCard = z.infer<typeof TriggerResultCardSchema>;
+/** A one-time Follow-up scheduled by an Agent in a Thread. */
+export const FollowUpSchema = z.strictObject({
+  id: z.string().min(1),
+  threadId: z.string().min(1),
+  agentId: AgentIdSchema,
+  dueAt: z.iso.datetime(),
+  note: z.string().trim().min(1).max(4000),
+  createdAt: z.iso.datetime(),
+});
+export type FollowUp = z.infer<typeof FollowUpSchema>;
+
+export const FollowUpsListSchema = z.strictObject({ followUps: z.array(FollowUpSchema) });
+export type FollowUpsList = z.infer<typeof FollowUpsListSchema>;

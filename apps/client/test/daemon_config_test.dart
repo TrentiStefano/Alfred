@@ -107,6 +107,23 @@ void main() {
     );
   });
 
+  test('triggerIdFromLink reads only /triggers/<id> links', () {
+    expect(
+      triggerIdFromLink(
+        Uri.parse('https://alfred-dev.example.ts.net/triggers/t-1'),
+      ),
+      't-1',
+    );
+    expect(
+      triggerIdFromLink(Uri.parse('http://127.0.0.1:4040/triggers/')),
+      isNull,
+    );
+    expect(
+      triggerIdFromLink(Uri.parse('http://127.0.0.1:4040/approvals/a')),
+      isNull,
+    );
+  });
+
   test('resolveDaemonBaseUri uses IO env override when valid', () {
     expect(
       resolveDaemonBaseUri(envDaemonUrl: 'http://127.0.0.1:4999'),
