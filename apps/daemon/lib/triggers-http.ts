@@ -11,9 +11,18 @@ export function isTriggersPath(path: string): boolean {
   return path === "/auth/triggers" || path.startsWith("/auth/triggers/");
 }
 
+/** A run as its Profile sees it, without the daemon's own bookkeeping. */
 function publicRun(run: StoredTriggerRun): TriggerRun {
-  const { profileId: _profileId, ...shown } = run;
-  return shown;
+  return {
+    id: run.id,
+    triggerId: run.triggerId,
+    reason: run.reason,
+    ...(run.scheduledFor === undefined ? {} : { scheduledFor: run.scheduledFor }),
+    startedAt: run.startedAt,
+    ...(run.finishedAt === undefined ? {} : { finishedAt: run.finishedAt }),
+    status: run.status,
+    ...(run.error === undefined ? {} : { error: run.error }),
+  };
 }
 
 /**
