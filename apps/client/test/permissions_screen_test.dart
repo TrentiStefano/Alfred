@@ -93,6 +93,7 @@ class _FakeRules {
   bool saveNoteOwnerExplicit = false;
   bool saveNoteStandingAllowed = false;
   bool saveNoteStanding = false;
+  bool saveNoteStandingUnattended = false;
 
   /// Other Profiles with a Standing Approval for saving notes, as the Owner
   /// sees them.
@@ -230,6 +231,7 @@ class _FakeRules {
       ],
       'standingAllowed': saveNoteStandingAllowed,
       'standingApproval': saveNoteStanding,
+      'standingUnattended': saveNoteStandingUnattended,
       if (owner) 'standingApprovals': saveNoteStandingProfiles,
       'agents': <Object?>[
         <String, Object?>{'id': 'main', 'name': 'Alfred'},
@@ -358,6 +360,7 @@ class _FakeRules {
         changes.add(change);
         if (change['kind'] == 'standing_approval') {
           final bool granted = change['granted']! as bool;
+          if (!granted) saveNoteStandingUnattended = false;
           if (change['profile'] != null) {
             if (!owner) {
               return http.Response('{"error":"rule_owner_only"}', 403);
@@ -383,6 +386,8 @@ class _FakeRules {
             return http.Response('{"error":"rule_below_baseline"}', 409);
           }
           saveNoteOwnRisk = risk;
+        } else if (change['kind'] == 'standing_unattended') {
+          saveNoteStandingUnattended = change['allowed']! as bool;
         } else if (!owner) {
           return http.Response('{"error":"rule_owner_only"}', 403);
         } else if (change['kind'] == 'standing_allowed') {
@@ -1490,6 +1495,38 @@ void main() {
           (historyContainer.decoration as BoxDecoration?)?.borderRadius,
           BorderRadius.circular(AlfredRadii.innerBlock),
         );
+      },
+    );
+
+    testWidgets(
+      'Standing Approval has an Also in unattended runs switch, on ${viewport.key}',
+      (WidgetTester tester) async {
+        final _FakeRules rules = _FakeRules(owner: false)
+          ..saveNoteStandingAllowed = true
+          ..saveNoteStanding = true;
+        await _pumpSignedIn(tester, rules, viewport.value);
+        await _openPermissions(tester, viewport.key);
+
+        final Finder unattendedSwitch = find.byKey(
+          const ValueKey<String>('standing-unattended-alfred_save_note'),
+        );
+        await tester.scrollUntilVisible(
+          unattendedSwitch,
+          200,
+          scrollable: find.byType(Scrollable).last,
+        );
+        expect(unattendedSwitch, findsOneWidget);
+        expect(tester.widget<Switch>(unattendedSwitch).value, isFalse);
+
+        await _tapVisible(tester, unattendedSwitch);
+        expect(rules.changes, <Map<String, Object?>>[
+          <String, Object?>{
+            'kind': 'standing_unattended',
+            'tool': 'alfred_save_note',
+            'allowed': true,
+          },
+        ]);
+        expect(tester.widget<Switch>(unattendedSwitch).value, isTrue);
       },
     );
   }

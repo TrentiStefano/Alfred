@@ -124,6 +124,7 @@ export function createApprovalRules(
     CREATE TABLE IF NOT EXISTS tool_standing_approvals (
       profile_id TEXT NOT NULL,
       tool TEXT NOT NULL,
+      unattended INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (profile_id, tool)
     );
     CREATE TABLE IF NOT EXISTS tool_standing_allowed (tool TEXT PRIMARY KEY);
@@ -147,6 +148,16 @@ export function createApprovalRules(
       to_value TEXT NOT NULL
     );
   `);
+  const standingColumns = new Set(
+    (
+      db.prepare("PRAGMA table_info(tool_standing_approvals)").all() as unknown as {
+        name: string;
+      }[]
+    ).map((column) => column.name),
+  );
+  if (!standingColumns.has("unattended")) {
+    db.exec("ALTER TABLE tool_standing_approvals ADD COLUMN unattended INTEGER NOT NULL DEFAULT 0");
+  }
 
   const listeners = new Set<RuleListener>();
 
@@ -169,6 +180,16 @@ export function createApprovalRules(
     return (
       db
         .prepare("SELECT 1 FROM tool_standing_approvals WHERE profile_id = ? AND tool = ?")
+        .get(profileId, tool) !== undefined
+    );
+  }
+
+  function hasStandingUnattended(profileId: string, tool: string): boolean {
+    return (
+      db
+        .prepare(
+          "SELECT 1 FROM tool_standing_approvals WHERE profile_id = ? AND tool = ? AND unattended = 1",
+        )
         .get(profileId, tool) !== undefined
     );
   }
@@ -283,6 +304,7 @@ export function createApprovalRules(
       profileRisks: viewerId === OWNER_ID ? profileRisks(tool, viewerId) : [],
       standingAllowed: standingAllowed(tool),
       standingApproval: hasStanding(viewerId, tool),
+      standingUnattended: hasStandingUnattended(viewerId, tool),
       ...(viewerId === OWNER_ID ? { standingApprovals: standingProfiles(tool, viewerId) } : {}),
     };
   }
@@ -394,10 +416,9 @@ export function createApprovalRules(
         const from = hasStanding(profileId, request.tool);
         if (from === request.granted) return undefined;
         if (request.granted) {
-          db.prepare("INSERT INTO tool_standing_approvals VALUES (?, ?)").run(
-            profileId,
-            request.tool,
-          );
+          db.prepare(
+            "INSERT INTO tool_standing_approvals (profile_id, tool, unattended) VALUES (?, ?, 0)",
+          ).run(profileId, request.tool);
         } else {
           db.prepare("DELETE FROM tool_standing_approvals WHERE profile_id = ? AND tool = ?").run(
             profileId,
@@ -405,6 +426,24 @@ export function createApprovalRules(
           );
         }
         return record(actor, request.tool, "standing_approval", profileId, from, request.granted);
+      }
+      case "standing_unattended": {
+        if (actor === "alfred") throw new RuleChangeRefusal("rule_not_allowed");
+        const from = hasStandingUnattended(actor.id, request.tool);
+        if (from === request.allowed) return undefined;
+        if (!hasStanding(actor.id, request.tool)) {
+          throw new RuleChangeRefusal("rule_not_allowed");
+        }
+        if (request.allowed) {
+          if (!standingAllowed(request.tool)) throw new RuleChangeRefusal("rule_not_allowed");
+          const risk = effectiveRisk(actor.id, request.tool, declaredRisk(request.tool));
+          if (risk === "destructive") throw new RuleChangeRefusal("rule_destructive_standing");
+          refuseForRead(risk);
+        }
+        db.prepare(
+          "UPDATE tool_standing_approvals SET unattended = ? WHERE profile_id = ? AND tool = ?",
+        ).run(request.allowed ? 1 : 0, actor.id, request.tool);
+        return record(actor, request.tool, "standing_unattended", actor.id, from, request.allowed);
       }
     }
   }
@@ -620,14 +659,20 @@ export function createApprovalRules(
     /**
      * Decides, when the call runs, whether `profileId`'s call to `tool` needs an Approval and from
      * whom. The Owner's explicit rule always asks the Owner. A Standing Approval covers a `write`
-     * call only while the Owner allows Standing Approval for the Tool. A `destructive` call always
-     * asks, and no Standing Approval covers it.
+     * call only while the Owner allows Standing Approval for the Tool, and in unattended runs
+     * (Triggers and Follow-ups) only when the Profile enabled that option. A `destructive` call
+     * always asks, and no Standing Approval covers it.
      */
-    route(profileId: string, tool: string, declared: RiskLevel): ApprovalRoute {
+    route(profileId: string, tool: string, declared: RiskLevel, unattended = false): ApprovalRoute {
       const risk = effectiveRisk(profileId, tool, declared);
       if (risk === "read") return { ask: false };
       if (ownerExplicit(tool)) return { ask: true, risk, deciderId: OWNER_ID };
-      if (risk === "write" && standingAllowed(tool) && hasStanding(profileId, tool)) {
+      if (
+        risk === "write" &&
+        standingAllowed(tool) &&
+        hasStanding(profileId, tool) &&
+        (!unattended || hasStandingUnattended(profileId, tool))
+      ) {
         const grant = standingGrant(profileId, tool);
         return grant === undefined ? { ask: false } : { ask: false, standing: grant };
       }

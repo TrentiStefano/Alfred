@@ -1,8 +1,14 @@
 import type { TriggerRun, TriggerRunReason } from "@alfred/protocol";
 import type { AgentRuntime } from "./agent-runtime.ts";
+import type { ApprovalStore } from "./approvals.ts";
 import type { ConnectorClock } from "./remote-connectors.ts";
 import { latestDue, nextDue } from "./trigger-schedule.ts";
-import type { StoredTrigger, StoredTriggerRun, TriggerStore } from "./triggers.ts";
+import {
+  isTriggerThread,
+  type StoredTrigger,
+  type StoredTriggerRun,
+  type TriggerStore,
+} from "./triggers.ts";
 import type { WorkAdmission } from "./work-admission.ts";
 import { sanitizeErrorMessage } from "./sanitize-error.ts";
 
@@ -20,6 +26,8 @@ export interface TriggerSchedulerOptions {
   clock: ConnectorClock;
   timeZone: string;
   onError(error: unknown): void;
+  /** Approval store, so Trigger runs show when they are waiting for an Approval. */
+  approvals?: Pick<ApprovalStore, "subscribeAll" | "hasPendingInThread">;
 }
 
 /**
@@ -107,6 +115,12 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
           threadId: trigger.threadId,
           requestId: run.id,
         });
+        if (options.approvals !== undefined) {
+          store.setRunStatus(
+            run.triggerId,
+            options.approvals.hasPendingInThread(trigger.threadId) ? "waiting_approval" : "running",
+          );
+        }
         follow(run.id, settled);
       } catch (error) {
         store.finishRun(run.id, "failed", clock.now(), plainReason(error));
@@ -175,6 +189,15 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
   const unsubscribe = store.onChange(() => {
     if (!passing) arm();
   });
+  const unsubscribeApprovals = options.approvals?.subscribeAll((approval) => {
+    if (!isTriggerThread(approval.threadId)) return;
+    const triggerId = approval.threadId.slice("trigger:".length);
+    if (approval.status === "pending") {
+      store.setRunStatus(triggerId, "waiting_approval");
+    } else if (!options.approvals?.hasPendingInThread(approval.threadId)) {
+      store.setRunStatus(triggerId, "running");
+    }
+  });
 
   return {
     nextRunAt,
@@ -205,6 +228,7 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
     stop(): void {
       stopped = true;
       unsubscribe();
+      unsubscribeApprovals?.();
       if (timer !== undefined) clock.clearTimeout(timer);
       timer = undefined;
     },
