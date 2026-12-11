@@ -497,11 +497,15 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
     eventTriggers: () => store.active().filter((trigger) => trigger.event !== undefined),
     async emit(batch) {
       const trigger = store.active().find((candidate) => candidate.id === batch.triggerId);
-      const source = trigger?.event ?? trigger?.alfredEvent;
-      if (trigger === undefined || source === undefined) return false;
+      const onEvent =
+        trigger !== undefined &&
+        (trigger.event !== undefined || trigger.alfredEvent !== undefined || trigger.webhook);
+      if (trigger === undefined || !onEvent) return false;
+      const connectorName =
+        trigger.event?.connectorName ?? (trigger.alfredEvent ? "Alfred" : undefined);
       const run = await begin(trigger, "event", undefined, {
         name: batch.eventName,
-        connectorName: trigger.event?.connectorName ?? "Alfred",
+        ...(connectorName === undefined ? {} : { connectorName }),
         items: batch.items,
       });
       return run !== undefined;

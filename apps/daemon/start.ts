@@ -163,6 +163,8 @@ async function serve() {
   const profiles = openProfileRuntimes(dataDir, createAgentRuntime, {
     toolCatalog,
     remoteConnectors,
+    // Webhook Triggers keep their tokens beside the Connector secrets.
+    triggers: { secrets },
     connectorAdmin: createConnectorAdmin({
       configPath: connectorsPath,
       secrets,

@@ -22,13 +22,14 @@ export function isTriggersPath(path: string): boolean {
  * - `PATCH /auth/triggers/:id` changes any of its fields, and pauses or resumes it with `paused`;
  * - `DELETE /auth/triggers/:id` stops one for good, keeping its Thread;
  * - `POST /auth/triggers/:id/run` starts a run now;
+ * - `POST /auth/triggers/:id/webhook-token` replaces a webhook Trigger's token and shows it once;
  * - `GET /auth/triggers/:id/runs` lists its runs, newest first;
  * - `POST /auth/triggers/:id/runs/:runId/run` and `.../skip` answer a missed run's card.
  */
 export function triggersHttp(
   profiles: Pick<
     ProfileAccess,
-    "store" | "agentsOf" | "triggers" | "triggerClock" | "triggerEvents"
+    "store" | "agentsOf" | "triggers" | "triggerClock" | "triggerEvents" | "triggerWebhooks"
   >,
 ) {
   const { store } = profiles;
@@ -79,9 +80,10 @@ export function triggersHttp(
       return;
     }
 
-    const match = /^\/auth\/triggers\/([^/]+)(\/run|\/runs|\/runs\/[^/]+\/(?:run|skip))?$/.exec(
-      path,
-    );
+    const match =
+      /^\/auth\/triggers\/([^/]+)(\/run|\/runs|\/webhook-token|\/runs\/[^/]+\/(?:run|skip))?$/.exec(
+        path,
+      );
     const trigger = match?.[1] === undefined ? undefined : store.triggers.get(profileId, match[1]);
     if (match === null || trigger === undefined || trigger.deleted) {
       reply(404, { error: "not_found" });
@@ -91,6 +93,18 @@ export function triggersHttp(
     if (action === undefined && method === "DELETE") {
       manager.remove(profileId, trigger);
       reply(200, { id: trigger.id });
+      return;
+    }
+    if (action === "/webhook-token" && method === "POST") {
+      // A new token replaces the old one at once; it is shown this once, like the first.
+      if (!trigger.webhook || profiles.triggerWebhooks === undefined) {
+        reply(400, { error: "not_a_webhook_trigger" });
+        return;
+      }
+      reply(200, {
+        ...manager.shown(trigger),
+        webhookToken: profiles.triggerWebhooks.issue(trigger.id),
+      });
       return;
     }
     if (action === undefined && method === "PATCH") {

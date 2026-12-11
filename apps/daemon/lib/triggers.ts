@@ -63,6 +63,8 @@ export interface StoredTrigger {
   alfredEvent: TriggerAlfredEventView | undefined;
   /** Why the Trigger paused itself, when it did. */
   pausedReason: string | undefined;
+  /** Whether calls to the Trigger's webhook URL run it; its token is in the SecretStore. */
+  webhook: boolean;
   /** Whether what the Connector already had is recorded as seen, so only newer items fire. */
   baselined: boolean;
   /** Whether each finished run also posts a Trigger card in the Main Agent Thread. */
@@ -99,6 +101,7 @@ interface TriggerRow {
   baselined: number;
   alfred_event: string | null;
   paused_reason: string | null;
+  webhook: number;
 }
 
 interface RunRow {
@@ -127,7 +130,7 @@ function toTrigger(row: TriggerRow): StoredTrigger {
     agentId: row.agent_id,
     instructions: row.instructions,
     schedule:
-      row.event === null && row.alfred_event === null
+      row.event === null && row.alfred_event === null && row.webhook !== 1
         ? TriggerScheduleSchema.parse(JSON.parse(row.schedule))
         : undefined,
     alfredEvent:
@@ -135,6 +138,7 @@ function toTrigger(row: TriggerRow): StoredTrigger {
         ? undefined
         : TriggerAlfredEventViewSchema.parse(JSON.parse(row.alfred_event)),
     pausedReason: row.paused_reason ?? undefined,
+    webhook: row.webhook === 1,
     event:
       row.event === null ? undefined : TriggerEventSourceViewSchema.parse(JSON.parse(row.event)),
     baselined: row.baselined === 1,
@@ -214,6 +218,9 @@ export function createTriggerStore(db: DatabaseSync) {
     db.exec("ALTER TABLE triggers ADD COLUMN event TEXT");
     db.exec("ALTER TABLE triggers ADD COLUMN baselined INTEGER NOT NULL DEFAULT 0");
   }
+  if (!hasColumn("triggers", "webhook")) {
+    db.exec("ALTER TABLE triggers ADD COLUMN webhook INTEGER NOT NULL DEFAULT 0");
+  }
   if (!hasColumn("trigger_runs", "event")) {
     db.exec("ALTER TABLE trigger_runs ADD COLUMN event TEXT");
   }
@@ -261,8 +268,8 @@ export function createTriggerStore(db: DatabaseSync) {
       if (this.list(profileId).length >= TRIGGER_LIMIT_PER_PROFILE) throw new TriggerLimitError();
       const id = randomUUID();
       db.prepare(
-        `INSERT INTO triggers (id, profile_id, name, agent_id, instructions, schedule, created_at, updated_at, notify, show_content, event, post_in_main_chat, alfred_event)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO triggers (id, profile_id, name, agent_id, instructions, schedule, created_at, updated_at, notify, show_content, event, post_in_main_chat, alfred_event, webhook)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         id,
         profileId,
@@ -280,6 +287,7 @@ export function createTriggerStore(db: DatabaseSync) {
         request.alfredEvent === undefined
           ? null
           : JSON.stringify(alfredEventView(request.alfredEvent)),
+        request.webhook === undefined ? 0 : 1,
       );
       changed();
       return get(profileId, id) as StoredTrigger;

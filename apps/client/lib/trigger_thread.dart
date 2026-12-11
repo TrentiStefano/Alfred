@@ -244,9 +244,13 @@ class TriggerHeader extends StatelessWidget {
     required this.onDelete,
     required this.onEdit,
     required this.onTogglePause,
+    this.onRegenerateToken,
   });
 
   final Trigger trigger;
+
+  /// Replaces a webhook Trigger's token; the button shows only for one.
+  final VoidCallback? onRegenerateToken;
   final VoidCallback onRunNow;
   final VoidCallback onDelete;
   final VoidCallback onEdit;
@@ -294,6 +298,12 @@ class TriggerHeader extends StatelessWidget {
                 onPressed: onTogglePause,
                 child: Text(trigger.paused ? 'Resume' : 'Pause'),
               ),
+              if (trigger.isWebhook && onRegenerateToken != null)
+                OutlinedButton(
+                  key: const ValueKey<String>('trigger-regenerate-token'),
+                  onPressed: onRegenerateToken,
+                  child: const Text('New token'),
+                ),
               TextButton(
                 key: const ValueKey<String>('trigger-delete'),
                 onPressed: onDelete,

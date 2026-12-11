@@ -232,7 +232,7 @@ function triggerRunPrompt(card: TriggerRunCard, instructions: string): string {
           "",
           `The event brought ${String(event.items.length)} item(s), from a System of record:`,
           untrustedData(
-            event.connectorName ?? "Connector",
+            event.connectorName ?? "Webhook",
             event.items
               .map((item) =>
                 [

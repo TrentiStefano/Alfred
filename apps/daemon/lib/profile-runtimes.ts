@@ -38,6 +38,8 @@ import { TRIGGER_TOOL_NAMES } from "./trigger-tools.ts";
 import { hostTimeZone } from "./trigger-schedule.ts";
 import { createEventDirectory, createPollSource, type EventSource } from "./trigger-events.ts";
 import type { NamedEvents } from "./named-events.ts";
+import { createWebhookSource } from "./trigger-webhooks.ts";
+import type { SecretStore } from "@alfred/plugin-sdk";
 
 export interface ProfileRuntimesOptions extends ProfileStoreOptions, AgentDefinitionsOptions {
   /**
@@ -57,6 +59,8 @@ export interface ProfileRuntimesOptions extends ProfileStoreOptions, AgentDefini
     sources?: readonly EventSource[];
     /** The named events of known servers; tests may replace them. */
     namedEvents?: NamedEvents;
+    /** Where webhook Triggers keep their tokens; without it, webhook Triggers are refused. */
+    secrets?: SecretStore;
   };
 }
 
@@ -400,6 +404,10 @@ export function openProfileRuntimes(
             ? {}
             : { namedEvents: options.triggers.namedEvents }),
         });
+  const webhookSource =
+    options.triggers?.secrets === undefined
+      ? undefined
+      : createWebhookSource({ secrets: options.triggers.secrets });
   const triggers = createTriggerScheduler({
     store: store.triggers,
     approvals: store.approvals,
@@ -415,6 +423,7 @@ export function openProfileRuntimes(
         store: store.triggers,
         onError: reportTriggerError,
       }),
+      ...(webhookSource === undefined ? [] : [webhookSource]),
       ...(options.triggers?.sources ?? []),
     ],
     onError: reportTriggerError,
@@ -437,6 +446,7 @@ export function openProfileRuntimes(
     ...(eventDirectory === undefined || pollSource === undefined
       ? {}
       : { triggerEvents: { directory: eventDirectory, baseline: (t) => pollSource.baseline(t) } }),
+    ...(webhookSource === undefined ? {} : { triggerWebhooks: webhookSource }),
     triggerClock: options.triggers?.clock ?? REAL_CLOCK,
     connectors: connectorsView,
     subagentsNaming: (id) => definitions.subagentsNaming(id),

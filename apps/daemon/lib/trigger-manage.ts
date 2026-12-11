@@ -7,6 +7,7 @@ import {
   type TriggerUpdateRequest,
 } from "@alfred/protocol";
 import type { ProfileAccess } from "./profiles.ts";
+import { webhookPathOf } from "./trigger-webhooks.ts";
 import { TriggerLimitError, type StoredTrigger, type StoredTriggerRun } from "./triggers.ts";
 
 /** A change the Triggers refused: the HTTP status and error code, and why in plain words. */
@@ -42,7 +43,7 @@ export function publicRun(run: StoredTriggerRun): TriggerRun {
 export function createTriggerManager(
   profiles: Pick<
     ProfileAccess,
-    "store" | "agentsOf" | "triggers" | "triggerClock" | "triggerEvents"
+    "store" | "agentsOf" | "triggers" | "triggerClock" | "triggerEvents" | "triggerWebhooks"
   >,
 ) {
   const { store } = profiles;
@@ -70,6 +71,7 @@ export function createTriggerManager(
       ...(trigger.schedule === undefined ? {} : { schedule: trigger.schedule }),
       ...(trigger.event === undefined ? {} : { event: trigger.event }),
       ...(trigger.alfredEvent === undefined ? {} : { alfredEvent: trigger.alfredEvent }),
+      ...(trigger.webhook ? { webhook: { path: webhookPathOf(trigger.id) } } : {}),
       paused: trigger.paused,
       ...(trigger.pausedReason === undefined ? {} : { pausedReason: trigger.pausedReason }),
       finished: profiles.triggers?.finished(trigger) ?? false,
@@ -106,7 +108,22 @@ export function createTriggerManager(
     async create(
       profileId: string,
       request: TriggerCreateRequest,
-    ): Promise<TriggerOutcome<Trigger>> {
+    ): Promise<TriggerOutcome<Trigger & { webhookToken?: string }>> {
+      if (request.webhook !== undefined) {
+        const webhooks = profiles.triggerWebhooks;
+        if (webhooks === undefined) return refuse(501, "webhooks_unavailable");
+        try {
+          const created = store.triggers.create(profileId, request, now());
+          // The one time the token is shown: later reads never carry it.
+          return {
+            ok: true,
+            value: { ...shown(created), webhookToken: webhooks.issue(created.id) },
+          };
+        } catch (error) {
+          if (!(error instanceof TriggerLimitError)) throw error;
+          return refuse(409, error.code, error.message);
+        }
+      }
       if (request.event === undefined) {
         try {
           return { ok: true, value: shown(store.triggers.create(profileId, request, now())) };
@@ -146,7 +163,8 @@ export function createTriggerManager(
       const parsed = TriggerUpdateRequestSchema.safeParse(body);
       // A Connector event Trigger keeps its event: it never gains a schedule.
       if (!parsed.success) return refuse(400, "invalid_request", issuesOf(parsed.error));
-      const onEvent = trigger.event !== undefined || trigger.alfredEvent !== undefined;
+      const onEvent =
+        trigger.event !== undefined || trigger.alfredEvent !== undefined || trigger.webhook;
       if (onEvent && parsed.data.schedule !== undefined) {
         return refuse(
           400,
@@ -173,6 +191,7 @@ export function createTriggerManager(
     /** Stop a Trigger for good; its Thread stays. */
     remove(profileId: string, trigger: StoredTrigger): void {
       store.triggers.remove(profileId, trigger.id, now());
+      if (trigger.webhook) profiles.triggerWebhooks?.forget(trigger.id);
     },
 
     /** One of the Profile's Triggers that is not deleted. */

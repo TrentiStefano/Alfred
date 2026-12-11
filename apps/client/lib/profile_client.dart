@@ -733,6 +733,7 @@ class ProfileClient {
     TriggerSchedule? schedule,
     TriggerEventChoice? event,
     TriggerAlfredEventChoice? alfredEvent,
+    bool webhook = false,
     String notify = 'always',
     bool showContent = false,
     bool postInMainChat = false,
@@ -748,6 +749,7 @@ class ProfileClient {
         'schedule': ?schedule?.toJson(),
         'event': ?event?.toJson(),
         'alfredEvent': ?alfredEvent?.toJson(),
+        if (webhook) 'webhook': <String, Object?>{},
         'notify': notify,
         'showContent': showContent,
         if (postInMainChat) 'postInMainChat': true,
@@ -797,6 +799,20 @@ class ProfileClient {
         .map(ConnectorEvents.fromJson)
         .toList(growable: false);
   }
+
+  /// Replaces a webhook Trigger's token. The returned Trigger carries the new
+  /// token this once ([Trigger.webhookToken]); the old one stops working.
+  Future<Trigger> regenerateWebhookToken(String token, String id) async =>
+      Trigger.fromJson(
+        await _request(
+          '/auth/triggers/$id/webhook-token',
+          token: token,
+          body: <String, Object?>{},
+        ),
+      );
+
+  /// The full address a webhook Trigger is called at, from its [path].
+  String webhookUrl(String path) => baseUri.resolve(path).toString();
 
   /// Deletes a Trigger; its Thread is kept.
   Future<void> deleteTrigger(String token, String id) async {
