@@ -163,7 +163,7 @@ class TriggerHeader extends StatelessWidget {
               Flexible(
                 child: Text(
                   '${trigger.name}: ${trigger.agentName}, ${describeSource(trigger)}'
-                  '${trigger.paused ? ' (paused)' : ''}',
+                  '${trigger.paused ? ' (paused${trigger.pausedReason == null ? '' : ': ${trigger.pausedReason}'})' : ''}',
                   style: theme.textTheme.labelLarge,
                 ),
               ),

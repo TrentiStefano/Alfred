@@ -6,6 +6,7 @@ import 'package:phosphor_icons/phosphor_icons.dart';
 import 'profile_client.dart';
 import 'trigger_schedule_fields.dart';
 import 'trigger_notify_section.dart';
+import 'trigger_alfred_event_fields.dart';
 import 'trigger_event_picker.dart';
 import 'triggers.dart';
 
@@ -162,7 +163,8 @@ class _TriggersScreenState extends State<TriggersScreen> {
               title: Text(trigger.name),
               subtitle: Text(
                 '${trigger.agentName}, ${describeSource(trigger)}\n'
-                '${describeNextRun(trigger, now: now)}',
+                '${describeNextRun(trigger, now: now)}'
+                '${trigger.pausedReason == null ? '' : '\n${trigger.pausedReason}'}',
               ),
               isThreeLine: true,
               trailing: Column(
@@ -234,8 +236,14 @@ class _TriggerFormState extends State<TriggerForm> {
 
   /// Whether the Trigger waits for a Connector event rather than a schedule,
   /// and the event picked so far.
-  late bool _onEvent = widget.trigger?.event != null;
+  late bool _onEvent =
+      widget.trigger?.event != null || widget.trigger?.alfredEvent != null;
   TriggerEventChoice? _event;
+
+  /// Whether the Trigger waits for one of Alfred's own events (New
+  /// Attachment), and the choice made.
+  late bool _onAlfred = widget.trigger?.alfredEvent != null;
+  TriggerAlfredEventChoice _alfredEvent = const TriggerAlfredEventChoice();
   late bool _postInMainChat = widget.trigger?.postInMainChat ?? false;
   bool _submitted = false;
   bool _busy = false;
@@ -270,7 +278,7 @@ class _TriggerFormState extends State<TriggerForm> {
       _instructions.text.trim().isNotEmpty &&
       _agentId != null &&
       (_onEvent
-          ? (widget.trigger != null || _event != null)
+          ? (widget.trigger != null || _onAlfred || _event != null)
           : _schedule != null);
 
   Future<void> _save() async {
@@ -289,7 +297,8 @@ class _TriggerFormState extends State<TriggerForm> {
               agentId: _agentId!,
               instructions: _instructions.text.trim(),
               schedule: _onEvent ? null : _schedule,
-              event: _onEvent ? _event : null,
+              event: _onEvent && !_onAlfred ? _event : null,
+              alfredEvent: _onAlfred ? _alfredEvent : null,
               notify: _notify,
               showContent: _showContent,
               postInMainChat: _postInMainChat,
@@ -316,6 +325,9 @@ class _TriggerFormState extends State<TriggerForm> {
             'That Connector is not available to you or to that Agent.',
           'unknown_event' ||
           'invalid_minutes' => 'That event is not available. Pick it again.',
+          'trigger_limit' =>
+            'You have reached the limit of 50 Triggers. Delete one '
+                'before adding another.',
           'invalid_request' =>
             'The Trigger was not accepted. Check the name (up to 80 '
                 'characters) and the instructions (up to 4000).',
@@ -393,18 +405,34 @@ class _TriggerFormState extends State<TriggerForm> {
               ),
               const SizedBox(height: 12),
               if (widget.trigger == null) ...<Widget>[
-                SegmentedButton<bool>(
+                SegmentedButton<String>(
                   key: const ValueKey<String>('trigger-source'),
-                  segments: const <ButtonSegment<bool>>[
-                    ButtonSegment<bool>(value: false, label: Text('Schedule')),
-                    ButtonSegment<bool>(
-                      value: true,
+                  segments: const <ButtonSegment<String>>[
+                    ButtonSegment<String>(
+                      value: 'schedule',
+                      label: Text('Schedule'),
+                    ),
+                    ButtonSegment<String>(
+                      value: 'event',
                       label: Text('Connector event'),
                     ),
+                    ButtonSegment<String>(
+                      value: 'alfred',
+                      label: Text('New Attachment'),
+                    ),
                   ],
-                  selected: <bool>{_onEvent},
-                  onSelectionChanged: (Set<bool> chosen) =>
-                      setState(() => _onEvent = chosen.single),
+                  selected: <String>{
+                    if (_onAlfred)
+                      'alfred'
+                    else if (_onEvent)
+                      'event'
+                    else
+                      'schedule',
+                  },
+                  onSelectionChanged: (Set<String> chosen) => setState(() {
+                    _onAlfred = chosen.single == 'alfred';
+                    _onEvent = chosen.single != 'schedule';
+                  }),
                 ),
                 const SizedBox(height: 12),
               ],
@@ -414,6 +442,18 @@ class _TriggerFormState extends State<TriggerForm> {
                   showErrors: _submitted,
                   onChanged: (TriggerSchedule? schedule) =>
                       setState(() => _schedule = schedule),
+                )
+              else if (_onAlfred)
+                TriggerAttachmentFilterField(
+                  key: const ValueKey<String>('trigger-attachment-filter'),
+                  filter:
+                      widget.trigger?.alfredEvent?.filter ??
+                      _alfredEvent.filter,
+                  enabled: widget.trigger == null,
+                  onChanged: (String filter) => setState(
+                    () =>
+                        _alfredEvent = TriggerAlfredEventChoice(filter: filter),
+                  ),
                 )
               else if (widget.trigger == null)
                 TriggerEventPicker(

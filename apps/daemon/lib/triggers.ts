@@ -7,6 +7,10 @@ import {
   type TriggerUpdateRequest,
   type TriggerNotify,
   TriggerEventSourceViewSchema,
+  TriggerAlfredEventViewSchema,
+  TRIGGER_LIMIT_PER_PROFILE,
+  type TriggerAlfredEvent,
+  type TriggerAlfredEventView,
   TriggerRunEventSchema,
   type TriggerEventSourceView,
   type TriggerRunEvent,
@@ -26,6 +30,24 @@ export function isTriggerThread(threadId: string): boolean {
   return threadId.startsWith("trigger:") && threadId.length > "trigger:".length;
 }
 
+/** Why a Trigger could not be added: the Profile already has as many as it may. */
+export class TriggerLimitError extends Error {
+  readonly code = "trigger_limit";
+
+  constructor() {
+    super(
+      `You can have at most ${String(TRIGGER_LIMIT_PER_PROFILE)} Triggers. Delete one before adding another.`,
+    );
+    this.name = "TriggerLimitError";
+  }
+}
+
+/** The words for an Alfred event source. */
+export function alfredEventView(event: TriggerAlfredEvent): TriggerAlfredEventView {
+  const what = { any: "", photos: " (photos)", pdfs: " (PDFs)" }[event.filter];
+  return { ...event, label: `New Attachment${what}` };
+}
+
 /** A Trigger as the daemon keeps it. */
 export interface StoredTrigger {
   id: string;
@@ -37,6 +59,10 @@ export interface StoredTrigger {
   schedule: TriggerSchedule | undefined;
   /** Set for a Connector event Trigger. */
   event: TriggerEventSourceView | undefined;
+  /** Set for an Alfred event Trigger, such as "New Attachment". */
+  alfredEvent: TriggerAlfredEventView | undefined;
+  /** Why the Trigger paused itself, when it did. */
+  pausedReason: string | undefined;
   /** Whether what the Connector already had is recorded as seen, so only newer items fire. */
   baselined: boolean;
   /** Whether each finished run also posts a Trigger card in the Main Agent Thread. */
@@ -71,6 +97,8 @@ interface TriggerRow {
   show_content: number | null;
   event: string | null;
   baselined: number;
+  alfred_event: string | null;
+  paused_reason: string | null;
 }
 
 interface RunRow {
@@ -99,7 +127,14 @@ function toTrigger(row: TriggerRow): StoredTrigger {
     agentId: row.agent_id,
     instructions: row.instructions,
     schedule:
-      row.event === null ? TriggerScheduleSchema.parse(JSON.parse(row.schedule)) : undefined,
+      row.event === null && row.alfred_event === null
+        ? TriggerScheduleSchema.parse(JSON.parse(row.schedule))
+        : undefined,
+    alfredEvent:
+      row.alfred_event === null
+        ? undefined
+        : TriggerAlfredEventViewSchema.parse(JSON.parse(row.alfred_event)),
+    pausedReason: row.paused_reason ?? undefined,
     event:
       row.event === null ? undefined : TriggerEventSourceViewSchema.parse(JSON.parse(row.event)),
     baselined: row.baselined === 1,
@@ -182,6 +217,12 @@ export function createTriggerStore(db: DatabaseSync) {
   if (!hasColumn("trigger_runs", "event")) {
     db.exec("ALTER TABLE trigger_runs ADD COLUMN event TEXT");
   }
+  if (!hasColumn("triggers", "alfred_event")) {
+    db.exec("ALTER TABLE triggers ADD COLUMN alfred_event TEXT");
+  }
+  if (!hasColumn("triggers", "paused_reason")) {
+    db.exec("ALTER TABLE triggers ADD COLUMN paused_reason TEXT");
+  }
   db.exec(`
     CREATE TABLE IF NOT EXISTS trigger_event_seen (
       trigger_id TEXT NOT NULL REFERENCES triggers(id), item_id TEXT NOT NULL,
@@ -207,17 +248,21 @@ export function createTriggerStore(db: DatabaseSync) {
   }
 
   return {
-    /** Add a Trigger; an event Trigger comes with its `event` source as it is shown. */
+    /**
+     * Add a Trigger; an event Trigger comes with its `event` source as it is shown. Throws
+     * {@link TriggerLimitError} when the Profile has as many Triggers as it may.
+     */
     create(
       profileId: string,
       request: TriggerCreateRequest,
       at: number,
       event?: TriggerEventSourceView,
     ): StoredTrigger {
+      if (this.list(profileId).length >= TRIGGER_LIMIT_PER_PROFILE) throw new TriggerLimitError();
       const id = randomUUID();
       db.prepare(
-        `INSERT INTO triggers (id, profile_id, name, agent_id, instructions, schedule, created_at, updated_at, notify, show_content, event, post_in_main_chat)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO triggers (id, profile_id, name, agent_id, instructions, schedule, created_at, updated_at, notify, show_content, event, post_in_main_chat, alfred_event)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         id,
         profileId,
@@ -232,6 +277,9 @@ export function createTriggerStore(db: DatabaseSync) {
         request.showContent === true ? 1 : 0,
         event === undefined ? null : JSON.stringify(event),
         request.postInMainChat === true ? 1 : 0,
+        request.alfredEvent === undefined
+          ? null
+          : JSON.stringify(alfredEventView(request.alfredEvent)),
       );
       changed();
       return get(profileId, id) as StoredTrigger;
@@ -286,7 +334,7 @@ export function createTriggerStore(db: DatabaseSync) {
         changes.schedule !== undefined || (current.paused && changes.paused === false);
       db.prepare(
         `UPDATE triggers SET name = ?, agent_id = ?, instructions = ?, schedule = ?, paused = ?,
-           notify = ?, show_content = ?, post_in_main_chat = ?, updated_at = ?, last_due_at = ? WHERE profile_id = ? AND id = ?`,
+           notify = ?, show_content = ?, post_in_main_chat = ?, updated_at = ?, last_due_at = ?, paused_reason = ? WHERE profile_id = ? AND id = ?`,
       ).run(
         next.name,
         next.agentId,
@@ -298,6 +346,8 @@ export function createTriggerStore(db: DatabaseSync) {
         next.postInMainChat ? 1 : 0,
         at,
         replanned ? at : (current.lastDueAt ?? null),
+        // A Profile who pauses clears an earlier reason; resuming clears it too.
+        next.paused && current.paused ? (current.pausedReason ?? null) : null,
         profileId,
         id,
       );
@@ -321,6 +371,18 @@ export function createTriggerStore(db: DatabaseSync) {
           .run(at, profileId, id).changes === 1;
       if (removed) changed();
       return removed;
+    },
+
+    /** Pause a Trigger for a reason of its own, such as running too often; `false` if it was paused. */
+    pauseWithReason(profileId: string, id: string, reason: string, at: number): boolean {
+      const paused =
+        db
+          .prepare(
+            "UPDATE triggers SET paused = 1, paused_reason = ?, updated_at = ? WHERE profile_id = ? AND id = ? AND deleted = 0 AND paused = 0",
+          )
+          .run(reason, at, profileId, id).changes === 1;
+      if (paused) changed();
+      return paused;
     },
 
     /** Record that the scheduler handled the due time `dueAt`. */

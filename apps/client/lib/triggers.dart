@@ -281,6 +281,39 @@ class TriggerEventChoice {
   };
 }
 
+/// The Alfred event a Trigger waits for, such as "New Attachment (photos)".
+class TriggerAlfredEvent {
+  const TriggerAlfredEvent({required this.filter, required this.label});
+
+  factory TriggerAlfredEvent.fromJson(Object? value) {
+    final Map<String, Object?> data = value! as Map<String, Object?>;
+    return TriggerAlfredEvent(
+      filter: data['filter']! as String,
+      label: data['label']! as String,
+    );
+  }
+
+  /// `any`, `photos` or `pdfs`.
+  final String filter;
+
+  /// Such as "New Attachment (photos)".
+  final String label;
+}
+
+/// The Alfred event a Profile picked in the Add form: "New Attachment" with
+/// its type filter.
+class TriggerAlfredEventChoice {
+  const TriggerAlfredEventChoice({this.filter = 'any'});
+
+  /// `any`, `photos` or `pdfs`.
+  final String filter;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'key': 'new_attachment',
+    'filter': filter,
+  };
+}
+
 /// The fewest minutes between two checks of a polled event.
 const int kMinPollMinutes = 5;
 
@@ -302,13 +335,17 @@ class Trigger {
     this.showContent = false,
     this.schedule,
     this.event,
+    this.alfredEvent,
+    this.pausedReason,
     this.nextRunAt,
     this.lastRun,
   });
 
   factory Trigger.fromJson(Object? value) {
     final Map<String, Object?> data = value! as Map<String, Object?>;
-    if (data['schedule'] == null && data['event'] == null) {
+    if (data['schedule'] == null &&
+        data['event'] == null &&
+        data['alfredEvent'] == null) {
       throw const FormatException('A Trigger has a schedule or an event.');
     }
     return Trigger(
@@ -325,6 +362,10 @@ class Trigger {
       event: data['event'] == null
           ? null
           : TriggerEventSource.fromJson(data['event']),
+      alfredEvent: data['alfredEvent'] == null
+          ? null
+          : TriggerAlfredEvent.fromJson(data['alfredEvent']),
+      pausedReason: data['pausedReason'] as String?,
       postInMainChat: data['postInMainChat'] as bool? ?? false,
       threadId: data['threadId']! as String,
       notify: data['notify'] as String? ?? 'always',
@@ -358,6 +399,13 @@ class Trigger {
 
   /// The Connector event it waits for; null for a scheduled Trigger.
   final TriggerEventSource? event;
+
+  /// The Alfred event it waits for, such as "New Attachment"; null otherwise.
+  final TriggerAlfredEvent? alfredEvent;
+
+  /// Why the Trigger paused itself, such as running too often; null when it
+  /// was not paused or the Profile paused it.
+  final String? pausedReason;
 
   /// Whether finished runs also post a Trigger card in the Main Agent Thread.
   final bool postInMainChat;
@@ -428,6 +476,8 @@ String describeMoment(DateTime moment, {required DateTime now}) {
 /// What the list and the Thread say [trigger] waits for: its schedule, or
 /// its Connector event and how often it is checked.
 String describeSource(Trigger trigger) {
+  final TriggerAlfredEvent? alfred = trigger.alfredEvent;
+  if (alfred != null) return alfred.label;
   final TriggerEventSource? event = trigger.event;
   if (event == null) return trigger.schedule?.describe() ?? '';
   return '${event.connectorName}: ${event.label}, checked every '
@@ -438,7 +488,9 @@ String describeSource(Trigger trigger) {
 String describeNextRun(Trigger trigger, {required DateTime now}) {
   if (trigger.paused) return 'Next: paused';
   if (trigger.finished) return 'Finished, no next run';
-  if (trigger.event != null) return 'Next: when the event happens';
+  if (trigger.event != null || trigger.alfredEvent != null) {
+    return 'Next: when the event happens';
+  }
   final DateTime? next = trigger.nextRunAt;
   return next == null
       ? 'Next: nothing due'
