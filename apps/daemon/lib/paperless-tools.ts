@@ -32,11 +32,24 @@ export type ConnectorCall = (tool: string, args: Record<string, unknown>) => Pro
 export interface ConnectorAttachments {
   /** An Attachment the Agent may read, by id: its name and bytes. */
   read(id: string): { name: string; bytes: Buffer } | undefined;
-  /** Store a file as a new Attachment in the Thread of `conversationId`; may refuse it. */
-  create(conversationId: string, name: string, bytes: Buffer): Promise<AttachmentRef>;
+  /**
+   * Store a file as a new Attachment in the Thread of `conversationId`; refuses, with an
+   * `AttachmentRefusalError`, a file that is too large or of a type Alfred can't read.
+   * `mediaTypeHint` is what the server says the file is.
+   */
+  create(
+    conversationId: string,
+    name: string,
+    bytes: Buffer,
+    mediaTypeHint: string,
+  ): Promise<AttachmentRef>;
 }
 
-function offered(serverName: string | undefined, serverTools: readonly string[], tool: string) {
+function serverOffers(
+  serverName: string | undefined,
+  serverTools: readonly string[],
+  tool: string,
+) {
   return serverName === PAPERLESS_SERVER_NAME && serverTools.includes(tool);
 }
 
@@ -53,7 +66,7 @@ export function paperlessCatalogTools(
 ): CatalogTool[] {
   const source = { kind: "connector" as const, name: config.name };
   const tools: CatalogTool[] = [];
-  if (offered(serverName, serverTools, UPLOAD_TOOL)) {
+  if (serverOffers(serverName, serverTools, UPLOAD_TOOL)) {
     tools.push({
       name: nameOf(SAVE_ATTACHMENT_NAME),
       label: "File an attachment",
@@ -63,7 +76,7 @@ export function paperlessCatalogTools(
       fixedRisk: true,
     });
   }
-  if (offered(serverName, serverTools, DOWNLOAD_TOOL)) {
+  if (serverOffers(serverName, serverTools, DOWNLOAD_TOOL)) {
     tools.push({
       name: nameOf(ATTACH_DOCUMENT_NAME),
       label: "Fetch a document as an attachment",
@@ -89,20 +102,22 @@ interface AttachArgs {
   original?: boolean;
 }
 
-const text = (value: string) => [{ type: "text" as const, text: value }];
-const failure = (message: string) => ({ output: text(message), isError: true });
+const textContent = (value: string) => [{ type: "text" as const, text: value }];
+const errorResult = (message: string) => ({ output: textContent(message), isError: true });
 
-/** What `download_document` answers: the file as base64, with its size. */
+/** What `download_document` answers: the file as base64, and the type the server gives it. */
 function parseDownload(
   answer: string,
-): { filename: string; size: number; base64: string } | undefined {
+): { filename: string; contentType: string; base64: string } | undefined {
   try {
     const value = JSON.parse(answer) as Record<string, unknown>;
-    const { filename, size_bytes: size, content_base64: base64 } = value;
-    if (typeof filename !== "string" || typeof size !== "number" || typeof base64 !== "string") {
-      return undefined;
-    }
-    return { filename, size, base64 };
+    const { filename, content_type: contentType, content_base64: base64 } = value;
+    if (typeof filename !== "string" || typeof base64 !== "string") return undefined;
+    return {
+      filename,
+      contentType: typeof contentType === "string" ? contentType : "application/octet-stream",
+      base64,
+    };
   } catch {
     return undefined;
   }
@@ -125,7 +140,7 @@ export function paperlessExtension(
     ToolRegistration<Schema<SaveArgs>> | ToolRegistration<Schema<AttachArgs>>
   )[] = [];
 
-  if (offered(serverName, serverTools, UPLOAD_TOOL)) {
+  if (serverOffers(serverName, serverTools, UPLOAD_TOOL)) {
     registrations.push({
       name: nameOf(SAVE_ATTACHMENT_NAME),
       description: `${config.name}: file one of the Profile's attachments (a photo or file in the Thread) into Paperless as a new document. Give the attachment's id; optionally a title, correspondent, document type and tag names. Needs Approval. Risk level: write.`,
@@ -139,7 +154,7 @@ export function paperlessExtension(
       replay: "unsafe",
       execute: async (args: SaveArgs) => {
         const file = attachments.read(args.attachmentId);
-        if (file === undefined) return failure("That attachment isn't available to you.");
+        if (file === undefined) return errorResult("That attachment isn't available to you.");
         const answer = await call(UPLOAD_TOOL, {
           filename: file.name,
           content_base64: file.bytes.toString("base64"),
@@ -152,12 +167,12 @@ export function paperlessExtension(
             : { document_type_name: args.document_type_name }),
           ...(args.tag_names === undefined ? {} : { tag_names: args.tag_names }),
         });
-        return { output: text(fence(answer)) };
+        return { output: textContent(fence(answer)) };
       },
     });
   }
 
-  if (offered(serverName, serverTools, DOWNLOAD_TOOL)) {
+  if (serverOffers(serverName, serverTools, DOWNLOAD_TOOL)) {
     registrations.push({
       name: nameOf(ATTACH_DOCUMENT_NAME),
       description: `${config.name}: bring a Paperless document into the Thread as an attachment the Profile can open. Give the document's id; set original to get the file as first uploaded. At most 10 MB. Risk level: read.`,
@@ -169,27 +184,31 @@ export function paperlessExtension(
           ...(args.original === undefined ? {} : { original: args.original }),
         });
         const file = parseDownload(answer);
-        if (file === undefined)
-          return failure(`${config.name} sent back something Alfred can't read.`);
-        if (file.size > MAX_ATTACHMENT_BYTES) {
-          return failure(
-            `That document is ${String(Math.ceil(file.size / (1024 * 1024)))} MB; attachments can be at most 10 MB.`,
+        if (file === undefined) {
+          return errorResult(`${config.name} sent back something Alfred can't read.`);
+        }
+        // The size the server states is not trusted: the bytes received decide.
+        const bytes = Buffer.from(file.base64, "base64");
+        if (bytes.length > MAX_ATTACHMENT_BYTES) {
+          return errorResult(
+            `That document is ${String(Math.ceil(bytes.length / (1024 * 1024)))} MB; attachments can be at most 10 MB.`,
           );
         }
         try {
           const ref = await attachments.create(
             String(api.conversationId),
             file.filename,
-            Buffer.from(file.base64, "base64"),
+            bytes,
+            file.contentType,
           );
           return {
-            output: text(
+            output: textContent(
               `Fetched document ${String(args.document_id)} as attachment ${ref.id}. It shows in your reply. ${fence(`${ref.name}, ${String(ref.size)} bytes`)}`,
             ),
             details: { attachments: [AttachmentRefSchema.parse(ref)] },
           };
         } catch (error) {
-          if (error instanceof AttachmentRefusalError) return failure(error.message);
+          if (error instanceof AttachmentRefusalError) return errorResult(error.message);
           throw error;
         }
       },

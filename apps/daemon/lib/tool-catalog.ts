@@ -134,6 +134,12 @@ export interface ToolCatalog {
   unavailableReason(name: string): string | undefined;
   /** Mark a remote Connector's Tools unusable for `reason`, or usable again with `null`. */
   setConnectorUnavailable(connector: string, reason: string | null): void;
+  /**
+   * Say why the Tools of the remote Connector `connectorId` are unknown: it never answered, so
+   * none are registered, but rules stored for its Tools (named `<id>_…`) show `reason`. `null`
+   * clears it.
+   */
+  setConnectorSilent(connectorId: string, reason: string | null): void;
   /** Replace the Tools a remote Connector registers, by its source name; `[]` removes them. */
   setConnectorTools(connector: string, tools: readonly CatalogTool[]): void;
   /** Hear every change to the registered Tools; returns a function that stops listening. */
@@ -144,6 +150,7 @@ export interface ToolCatalog {
 export function createToolCatalog(enabledConnectors: readonly string[] = []): ToolCatalog {
   const connectorTools = new Map<string, readonly CatalogTool[]>();
   const unavailable = new Map<string, string>();
+  const silent = new Map<string, string>();
   const listeners = new Set<() => void>();
   let byName = new Map(BUILT_IN_TOOLS.map((tool) => [tool.name, tool]));
   let remote = new Set<string>();
@@ -164,7 +171,15 @@ export function createToolCatalog(enabledConnectors: readonly string[] = []): To
     isRemote: (name) => remote.has(name),
     unavailableReason(name) {
       const tool = byName.get(name);
-      return tool !== undefined && remote.has(name) ? unavailable.get(tool.source.name) : undefined;
+      if (tool === undefined) {
+        for (const [id, reason] of silent) if (name.startsWith(`${id}_`)) return reason;
+        return undefined;
+      }
+      return remote.has(name) ? unavailable.get(tool.source.name) : undefined;
+    },
+    setConnectorSilent(connectorId, reason) {
+      if (reason === null) silent.delete(connectorId);
+      else silent.set(connectorId, reason);
     },
     setConnectorUnavailable(connector, reason) {
       if (reason === null) unavailable.delete(connector);

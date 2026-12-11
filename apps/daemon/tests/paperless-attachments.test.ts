@@ -45,7 +45,7 @@ const PAPERLESS_TOOLS: FakeMcpTool[] = [
 
 /** A small photo: JPEG magic bytes, then filler. */
 const PHOTO = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(64, 7)]);
-const PDF_TEXT = Buffer.from("%PDF-1.4 example receipt body", "utf8");
+const INVOICE_TEXT = Buffer.from("Invoice 17: example receipt body", "utf8");
 
 interface Client {
   next(match: (message: DaemonMessage) => boolean): Promise<DaemonMessage>;
@@ -109,7 +109,7 @@ function downloadAnswer(file: { name: string; bytes: Buffer; sizeBytes?: number 
   return JSON.stringify({
     document_id: 1,
     filename: file.name,
-    content_type: "application/pdf",
+    content_type: file.name.endsWith(".txt") ? "text/plain" : "application/octet-stream",
     requested_version: "archived",
     size_bytes: file.sizeBytes ?? file.bytes.length,
     content_base64: file.bytes.toString("base64"),
@@ -334,7 +334,7 @@ describe("Paperless and Attachments, both ways", () => {
   });
 
   it("brings a Paperless document into the Thread as an Attachment, without asking", async () => {
-    const daemon = await startDaemon({ download: { name: "invoice.pdf", bytes: PDF_TEXT } });
+    const daemon = await startDaemon({ download: { name: "invoice.txt", bytes: INVOICE_TEXT } });
     daemon.script([
       { tool: "paperless_attach_document", args: { document_id: 1, original: true } },
     ]);
@@ -346,29 +346,43 @@ describe("Paperless and Attachments, both ways", () => {
     expect(daemon.paperless.calls.map((call) => [call.tool, call.arguments])).toEqual([
       ["download_document", { document_id: 1, original: true }],
     ]);
-    expect(text).toContain("invoice.pdf");
+    expect(text).toContain("invoice.txt");
     const stored = await daemon.attachments();
     expect(stored).toHaveLength(1);
     expect(stored[0]).toMatchObject({
-      name: "invoice.pdf",
-      size: PDF_TEXT.length,
+      name: "invoice.txt",
+      size: INVOICE_TEXT.length,
       source: "agent",
       threadId: DEFAULT_MAIN_THREAD_ID,
     });
-    expect(text).not.toContain(PDF_TEXT.toString("base64"));
+    expect(text).not.toContain(INVOICE_TEXT.toString("base64"));
   });
 
-  it("refuses a document over the size limit with a plain message and stores nothing", async () => {
+  it("refuses a document over the size limit by the bytes it received, not the size the server claims", async () => {
     const daemon = await startDaemon({
-      download: { name: "huge.pdf", bytes: PDF_TEXT, sizeBytes: 11 * 1024 * 1024 },
+      download: { name: "huge.txt", bytes: Buffer.alloc(11 * 1024 * 1024, 97), sizeBytes: 5 },
     });
     daemon.script([{ tool: "paperless_attach_document", args: { document_id: 1 } }]);
     const owner = await daemon.device();
 
-    ask(owner, "req-huge", "Get document 1");
+    ask(owner, "req-lies", "Get document 1");
     const text = await daemon.finished("call-0");
 
     expect(text).toContain("at most 10 MB");
+    expect(await daemon.attachments()).toEqual([]);
+  });
+
+  it("refuses a file of a type Alfred can't read with a plain message and stores nothing", async () => {
+    const daemon = await startDaemon({
+      download: { name: "archive.bin", bytes: Buffer.from([0, 1, 2, 3, 200, 201, 202, 0]) },
+    });
+    daemon.script([{ tool: "paperless_attach_document", args: { document_id: 1 } }]);
+    const owner = await daemon.device();
+
+    ask(owner, "req-type", "Get document 1");
+    const text = await daemon.finished("call-0");
+
+    expect(text).toContain("can't read this kind of file");
     expect(await daemon.attachments()).toEqual([]);
   });
 

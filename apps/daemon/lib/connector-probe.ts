@@ -10,7 +10,7 @@ export interface ProbeOptions {
   requestTimeoutMs?: number | undefined;
 }
 
-const NONE: Pick<ConnectorTestResult, "tools" | "toolCount"> = { tools: [], toolCount: 0 };
+const NO_TOOLS: Pick<ConnectorTestResult, "tools" | "toolCount"> = { tools: [], toolCount: 0 };
 
 /**
  * Connect to a draft Connector's MCP server and list its Tools, without registering anything.
@@ -44,8 +44,8 @@ export async function probeConnector(options: ProbeOptions): Promise<ConnectorTe
     const tools = await client.listTools();
     return { result: "ok", tools: tools.map((tool) => tool.name), toolCount: tools.length };
   } catch {
-    if (answered === 401 || answered === 403) return { result: "token_rejected", ...NONE };
-    return { result: answered === undefined ? "unreachable" : "not_mcp", ...NONE };
+    if (answered === 401 || answered === 403) return { result: "token_rejected", ...NO_TOOLS };
+    return { result: answered === undefined ? "unreachable" : "not_mcp", ...NO_TOOLS };
   } finally {
     await client.close().catch(() => undefined);
   }
