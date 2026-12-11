@@ -1,0 +1,52 @@
+# Example services for Alfred's remote Connectors (docs/connectors-setup.md).
+#
+# Copy this file to `compose.yaml` (gitignored) next to a `.env` file (also gitignored) and fill in
+# the values. Every host, user name and password below is a placeholder. Never commit the real
+# files: `pnpm check:repo` fails when `compose.yaml` or `.env` is tracked.
+#
+# Every MCP server listens on 127.0.0.1 only, asks for a bearer token, and holds only the
+# credentials of its own System of record. Each image is pinned by digest: change a digest only
+# after reading what changed upstream.
+
+services:
+  # ---------------------------------------------------------------------------------------------
+  # Calendar and to-dos: Radicale (CalDAV) and its MCP server (#168)
+  # ---------------------------------------------------------------------------------------------
+
+  # The calendar System of record. Not published on the host: only the MCP server reaches it.
+  # To sync a phone or desktop calendar app as well, publish it with
+  #   ports: ["127.0.0.1:5232:5232"]
+  # and put your own TLS proxy in front of it. Never publish it on 0.0.0.0.
+  radicale:
+    image: ghcr.io/kozea/radicale:3.5.9@sha256:3310e38e755c6cb82def9f2923b69fa62672096ad5b5ac061da5ad9c3a071902
+    command: ["--config", "/config/config"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      # config and users (bcrypt htpasswd) from ./radicale, see docs/connectors-setup.md
+      - ./radicale:/config:ro
+      - radicale-data:/var/lib/radicale
+
+  # dav-mcp 6.0.0 (https://github.com/PhilflowIO/dav-mcp): speaks Streamable HTTP itself and
+  # checks `Authorization: Bearer <CALENDAR_MCP_TOKEN>`. It announces itself as "dav-mcp".
+  calendar-mcp:
+    image: ghcr.io/philflowio/dav-mcp:6.0.0@sha256:dff51e40af3a4ff0cac267300ac2601d46b6c4acff7e63ed70a69b336d4588da
+    restart: unless-stopped
+    depends_on: [radicale]
+    # Alfred connects to http://127.0.0.1:8766/mcp
+    ports: ["127.0.0.1:8766:3000"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
+    environment:
+      BEARER_TOKEN: ${CALENDAR_MCP_TOKEN:?set CALENDAR_MCP_TOKEN in .env (openssl rand -hex 32)}
+      CALDAV_SERVER_URL: http://radicale:5232
+      CALDAV_USERNAME: ${RADICALE_USER:-alfred}
+      CALDAV_PASSWORD: ${RADICALE_PASSWORD:?set RADICALE_PASSWORD in .env}
+      CORS_ALLOWED_ORIGINS: ""
+
+volumes:
+  radicale-data:

@@ -264,6 +264,8 @@ class ConnectorEntry {
     required this.builtIn,
     required this.toolCount,
     required this.unclassifiedCount,
+    this.hasSecret = false,
+    this.profiles = const <String>[],
   });
 
   factory ConnectorEntry.fromJson(Object? value) {
@@ -276,6 +278,9 @@ class ConnectorEntry {
       builtIn: data['builtIn']! as bool,
       toolCount: data['toolCount']! as int,
       unclassifiedCount: data['unclassifiedCount']! as int,
+      hasSecret: data['hasSecret'] as bool? ?? false,
+      profiles: (data['profiles'] as List<Object?>? ?? <Object?>[])
+          .cast<String>(),
     );
   }
 
@@ -292,6 +297,29 @@ class ConnectorEntry {
 
   /// Tools with no Owner Risk level yet, which stay `destructive`.
   final int unclassifiedCount;
+
+  /// Whether a token is stored for it. The token itself is never sent back.
+  final bool hasSecret;
+
+  /// Usernames, besides the Owner, that may use it.
+  final List<String> profiles;
+}
+
+/// How a test connection ended: `ok`, `unreachable`, `token_rejected` or
+/// `not_mcp`, with the Tool names the server offers when it worked.
+class ConnectorTestResult {
+  const ConnectorTestResult(this.result, this.tools);
+
+  factory ConnectorTestResult.fromJson(Object? value) {
+    final Map<String, Object?> data = value! as Map<String, Object?>;
+    return ConnectorTestResult(
+      data['result']! as String,
+      (data['tools']! as List<Object?>).cast<String>(),
+    );
+  }
+
+  final String result;
+  final List<String> tools;
 }
 
 /// What the Connectors page shows: every Connector and why the last edit of
@@ -532,6 +560,74 @@ class ProfileClient {
       configError: result['configError'] as String?,
     );
   }
+
+  /// Adds a Connector. The token is sent once and never read back.
+  Future<ConnectorEntry> createConnector(
+    String token, {
+    required String name,
+    required String url,
+    String? connectorToken,
+    List<String> profiles = const <String>[],
+  }) async => ConnectorEntry.fromJson(
+    await _request(
+      '/auth/connectors',
+      token: token,
+      body: <String, Object?>{
+        'name': name,
+        'url': url,
+        if (connectorToken != null && connectorToken.isNotEmpty)
+          'token': connectorToken,
+        'profiles': profiles,
+      },
+    ),
+  );
+
+  /// Changes a Connector; without [connectorToken] its stored token is kept.
+  Future<ConnectorEntry> updateConnector(
+    String token,
+    String id, {
+    required String name,
+    required String url,
+    String? connectorToken,
+    required List<String> profiles,
+  }) async => ConnectorEntry.fromJson(
+    await _request(
+      '/auth/connectors/$id',
+      token: token,
+      method: 'PUT',
+      body: <String, Object?>{
+        'name': name,
+        'url': url,
+        if (connectorToken != null && connectorToken.isNotEmpty)
+          'token': connectorToken,
+        'profiles': profiles,
+      },
+    ),
+  );
+
+  Future<void> removeConnector(String token, String id) async {
+    await _request('/auth/connectors/$id', token: token, method: 'DELETE');
+  }
+
+  /// Tries a draft Connector without saving it. With [id] and no
+  /// [connectorToken], the daemon uses the token stored for that Connector.
+  Future<ConnectorTestResult> testConnector(
+    String token, {
+    required String url,
+    String? connectorToken,
+    String? id,
+  }) async => ConnectorTestResult.fromJson(
+    await _request(
+      '/auth/connectors/test',
+      token: token,
+      body: <String, Object?>{
+        'url': url,
+        if (connectorToken != null && connectorToken.isNotEmpty)
+          'token': connectorToken,
+        'id': ?id,
+      },
+    ),
+  );
 
   Future<List<ToolRules>> loadPermissions(String token) async =>
       (await loadPermissionsPage(token)).tools;

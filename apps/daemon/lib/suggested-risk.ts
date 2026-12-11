@@ -13,11 +13,46 @@ export type KnownServers = Readonly<Record<string, Readonly<Record<string, RiskL
  * per Tool: `read` for search, list and get; `write` for create, edit, tag, complete and upload;
  * `destructive` for delete.
  *
- * Paperless and CalDAV entries are added with their Connectors (#167, #168). Shape:
+ * Paperless and CalDAV entries come with their Connectors (#167, #168). Shape:
  *
  *     "paperless-mcp": { search_documents: "read", update_document: "write", delete_document: "destructive" },
  */
-export const KNOWN_SERVERS: KnownServers = {};
+export const KNOWN_SERVERS: KnownServers = {
+  /**
+   * dav-mcp 6.0.0 (the CalDAV Connector, `compose.example.yaml`): one entry per Tool it advertises.
+   * The server marks its update Tools `destructiveHint`; editing and completing are `write` here.
+   * Its contact Tools are listed too, so none of them is ever unclassified.
+   */
+  "dav-mcp": {
+    list_calendars: "read",
+    list_events: "read",
+    calendar_query: "read",
+    freebusy_query: "read",
+    calendar_multi_get: "read",
+    create_event: "write",
+    update_event: "write",
+    update_event_raw: "write",
+    delete_event: "destructive",
+    make_calendar: "write",
+    update_calendar: "write",
+    delete_calendar: "destructive",
+    list_todos: "read",
+    todo_query: "read",
+    todo_multi_get: "read",
+    create_todo: "write",
+    update_todo: "write",
+    update_todo_raw: "write",
+    delete_todo: "destructive",
+    list_addressbooks: "read",
+    list_contacts: "read",
+    addressbook_query: "read",
+    addressbook_multi_get: "read",
+    create_contact: "write",
+    update_contact: "write",
+    update_contact_raw: "write",
+    delete_contact: "destructive",
+  },
+};
 
 /** The annotations an MCP server may attach to a Tool. */
 export interface ToolHints {
