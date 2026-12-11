@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { PROTOCOL_VERSION } from "./version.ts";
 import { AgentIdSchema, ProfileSessionTokenSchema } from "./profile.ts";
+import { TriggerRunCardSchema } from "./trigger.ts";
 import {
   ApprovalDecisionMessageSchema,
   ApprovalSchema,
@@ -122,6 +123,8 @@ export const ThreadMessageSchema = z.strictObject({
   handoff: HandoffSuggestionSchema.exactOptional(),
   /** Photos and files sent with the message. */
   attachments: z.array(AttachmentRefSchema).exactOptional(),
+  /** Set on the item that starts a Trigger run: the run card in the Trigger's Thread. */
+  triggerRun: TriggerRunCardSchema.exactOptional(),
   createdAt: z.iso.datetime(),
 });
 export type ThreadMessage = z.infer<typeof ThreadMessageSchema>;
@@ -141,9 +144,10 @@ export type QueuedMessage = z.infer<typeof QueuedMessageSchema>;
 
 /**
  * What a Thread is: the Main Agent Thread, a Subagent's direct Thread with the Profile, or a
- * Subagent's read-only Thread for questions delegated by a Main Agent Thread.
+ * Subagent's read-only Thread for questions delegated by a Main Agent Thread, or a Trigger's
+ * read-only Thread of its runs.
  */
-export const ThreadKindSchema = z.enum(["main", "direct", "delegated"]);
+export const ThreadKindSchema = z.enum(["main", "direct", "delegated", "trigger"]);
 export type ThreadKind = z.infer<typeof ThreadKindSchema>;
 
 /**
@@ -211,6 +215,7 @@ export const DeltaTurnStartEventSchema = z.strictObject({
   text: z.string().exactOptional(),
   requestId: z.string().min(1).exactOptional(),
   attachments: z.array(AttachmentRefSchema).exactOptional(),
+  triggerRun: TriggerRunCardSchema.exactOptional(),
   createdAt: z.iso.datetime(),
 });
 export type DeltaTurnStartEvent = z.infer<typeof DeltaTurnStartEventSchema>;
