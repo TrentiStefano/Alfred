@@ -91,4 +91,5 @@ export {
   type RemoteConnectors,
 } from "./lib/remote-connectors.ts";
 export { openFileSecretStore } from "./lib/secret-store.ts";
+export { KNOWN_SERVERS, suggestRisk, type KnownServers } from "./lib/suggested-risk.ts";
 export { sentenceEnds, speakableSentences, type Speakable } from "./lib/speakable-text.ts";

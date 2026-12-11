@@ -1,5 +1,9 @@
 import type { IncomingMessage } from "node:http";
-import { RuleChangeRequestSchema, type ToolRules } from "@alfred/protocol";
+import {
+  AcceptSuggestionsRequestSchema,
+  RuleChangeRequestSchema,
+  type ToolRules,
+} from "@alfred/protocol";
 import { RuleChangeRefusal, type StoredToolRules } from "./approval-rules.ts";
 import { bearerToken, readJson } from "./profile-http.ts";
 import type { ProfileAccess } from "./profiles.ts";
@@ -13,6 +17,8 @@ type Reply = (status: number, payload: unknown) => void;
  *   Agents that have it, and whether to show its one-time Shopping List grant-again notice.
  * - `POST /auth/permissions/regrant-notice`: dismiss that notice for good.
  * - `POST /auth/permissions/rules`: change one rule; answers with that Tool's rules.
+ * - `POST /auth/permissions/accept-suggestions`: the Owner sets each unclassified Tool of a Connector
+ *   to its suggested Risk level; answers with the Tools it changed.
  * - `GET /auth/permissions/history`: the rule-change history: all of it for the Owner, and for a
  *   Profile the entries that affect its calls.
  * - `GET /auth/permissions/standing-calls`: calls Standing Approvals let through; the Owner reads
@@ -74,6 +80,24 @@ export function permissionsHttp(profiles: Pick<ProfileAccess, "store" | "agentsO
         const request = RuleChangeRequestSchema.safeParse(body);
         if (!request.success) throw new RuleChangeRefusal("invalid_rule_change");
         reply(200, { tool: withAgents(actor.id, store.approvals.change(actor, request.data)) });
+      } catch (error) {
+        if (!(error instanceof RuleChangeRefusal)) throw error;
+        reply(error.status, { error: error.code });
+      }
+      return;
+    }
+    if (path === "/auth/permissions/accept-suggestions" && req.method === "POST") {
+      const body = await readJson(req);
+      const actor = store.identity(bearer);
+      if (actor === undefined) {
+        reply(401, { error: "unauthorized" });
+        return;
+      }
+      try {
+        const request = AcceptSuggestionsRequestSchema.safeParse(body);
+        if (!request.success) throw new RuleChangeRefusal("invalid_rule_change");
+        const tools = store.approvals.acceptSuggestedLevels(actor, request.data.connector);
+        reply(200, { tools: tools.map((rules) => withAgents(actor.id, rules)) });
       } catch (error) {
         if (!(error instanceof RuleChangeRefusal)) throw error;
         reply(error.status, { error: error.code });

@@ -116,6 +116,8 @@ class ToolRules {
     required this.builtInRisk,
     required this.source,
     required this.baseline,
+    this.unclassified = false,
+    this.suggestedRisk,
     required this.ownerExplicit,
     required this.effectiveRisk,
     required this.standingAllowed,
@@ -140,6 +142,8 @@ class ToolRules {
           ? null
           : ToolSource(source['kind'] as String, source['name'] as String),
       baseline: data['baseline'] as String?,
+      unclassified: data['unclassified'] as bool? ?? false,
+      suggestedRisk: data['suggestedRisk'] as String?,
       ownerExplicit: data['ownerExplicit'] as bool,
       effectiveRisk: data['effectiveRisk'] as String,
       standingAllowed: data['standingAllowed'] as bool,
@@ -176,6 +180,14 @@ class ToolRules {
 
   /// The Owner's baseline for every Profile, or null when the built-in Risk level applies.
   final String? baseline;
+
+  /// Whether a remote Connector's Tool still has no Owner baseline, so it stays
+  /// destructive until classified.
+  final bool unclassified;
+
+  /// The Risk level Alfred suggests for an unclassified Tool; applied only when
+  /// the Owner accepts it.
+  final String? suggestedRisk;
   final bool ownerExplicit;
   final String effectiveRisk;
 
@@ -489,6 +501,22 @@ class ProfileClient {
       body: change,
     ) as Map<String, Object?>;
     return ToolRules.fromJson(result['tool']);
+  }
+
+  /// Sets each unclassified Tool of the Connector named [connector] to its
+  /// suggested Risk level as the Owner's baseline. Returns the Tools it changed.
+  Future<List<ToolRules>> acceptSuggestedLevels(
+    String token,
+    String connector,
+  ) async {
+    final Map<String, Object?> result = await _request(
+      '/auth/permissions/accept-suggestions',
+      token: token,
+      body: <String, Object?>{'connector': connector},
+    ) as Map<String, Object?>;
+    return (result['tools']! as List<Object?>)
+        .map(ToolRules.fromJson)
+        .toList(growable: false);
   }
 
   /// The rule-change history the signed-in Profile may read, oldest first:

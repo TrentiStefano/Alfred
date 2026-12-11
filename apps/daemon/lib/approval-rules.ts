@@ -261,13 +261,19 @@ export function createApprovalRules(
 
   function rulesOf(tool: string, viewerId: string): StoredToolRules {
     const entry = catalog.get(tool);
+    const base = baseline(tool);
+    const unclassified = entry !== undefined && catalog.isRemote(tool) && base === null;
     return {
       tool,
       label: entry?.label ?? tool,
       available: catalog.isInstalled(tool),
       governed: entry === undefined || catalog.isGoverned(tool),
       ...(entry === undefined ? {} : { builtInRisk: entry.risk, source: entry.source }),
-      baseline: baseline(tool),
+      unclassified,
+      ...(unclassified && entry.suggestedRisk !== undefined
+        ? { suggestedRisk: entry.suggestedRisk }
+        : {}),
+      baseline: base,
       ownerExplicit: ownerExplicit(tool),
       effectiveRisk: effectiveRisk(viewerId, tool, declaredRisk(tool)),
       ownRisk: ownRisk(tool, viewerId),
@@ -473,6 +479,25 @@ export function createApprovalRules(
     if (row !== undefined) announce(toChange(row), row.target_id);
   }
 
+  /**
+   * Change one rule as `actor`, record it in the history and announce it. A change that leaves the
+   * rule as it was records nothing. Never settles a waiting Approval: the gate reads the rules in
+   * force when each call runs. Returns the Tool's rules as `actor` now sees them.
+   */
+  function change(actor: RuleActor, request: RuleChangeRequest): StoredToolRules {
+    db.exec("BEGIN IMMEDIATE");
+    let recorded: number | undefined;
+    try {
+      recorded = applyChange(actor, request);
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+    announceRecorded(recorded);
+    return rulesOf(request.tool, actor === "alfred" ? OWNER_ID : actor.id);
+  }
+
   return {
     /** Every Tool Alfred knows, then Tools that keep rules but are no longer registered. */
     toolRules(viewerId: string): StoredToolRules[] {
@@ -481,23 +506,24 @@ export function createApprovalRules(
       return [...registered, ...unavailable].map((tool) => rulesOf(tool, viewerId));
     },
 
+    change,
+
     /**
-     * Change one rule as `actor`, record it in the history and announce it. A change that leaves the
-     * rule as it was records nothing. Never settles a waiting Approval: the gate reads the rules in
-     * force when each call runs. Returns the Tool's rules as `actor` now sees them.
+     * Sets, as the Owner's baseline, the suggested Risk level of each Tool of the remote Connector
+     * named `connector` that has no baseline yet and has a suggestion. Each goes through `change`, so
+     * each is recorded in the history. Owner only. Returns the changed Tools' rules.
      */
-    change(actor: RuleActor, request: RuleChangeRequest): StoredToolRules {
-      db.exec("BEGIN IMMEDIATE");
-      let recorded: number | undefined;
-      try {
-        recorded = applyChange(actor, request);
-        db.exec("COMMIT");
-      } catch (error) {
-        db.exec("ROLLBACK");
-        throw error;
+    acceptSuggestedLevels(actor: RuleActor, connector: string): StoredToolRules[] {
+      ownerOnly(actor);
+      const accepted: StoredToolRules[] = [];
+      for (const tool of catalog.all()) {
+        if (!catalog.isRemote(tool.name) || tool.source.name !== connector) continue;
+        if (tool.suggestedRisk === undefined || baseline(tool.name) !== null) continue;
+        accepted.push(
+          change(actor, { kind: "risk_level", tool: tool.name, risk: tool.suggestedRisk }),
+        );
       }
-      announceRecorded(recorded);
-      return rulesOf(request.tool, actor === "alfred" ? OWNER_ID : actor.id);
+      return accepted;
     },
 
     /**
