@@ -722,6 +722,8 @@ class ProfileClient {
     required String agentId,
     required String instructions,
     required String time,
+    String notify = 'always',
+    bool showContent = false,
   }) async => Trigger.fromJson(
     await _request(
       '/auth/triggers',
@@ -732,6 +734,8 @@ class ProfileClient {
         'agentId': agentId,
         'instructions': instructions,
         'schedule': <String, Object?>{'kind': 'daily', 'time': time},
+        'notify': notify,
+        'showContent': showContent,
       },
     ),
   );

@@ -56,6 +56,12 @@ final RegExp _approvalLink = RegExp(r'^/approvals/([A-Za-z0-9_-]{1,128})/?$');
 String? approvalIdFromLink(Uri page) =>
     _approvalLink.firstMatch(page.path)?.group(1);
 
+final RegExp _triggerLink = RegExp(r'^/triggers/([A-Za-z0-9_-]{1,128})/?$');
+
+/// The Trigger a `/triggers/<id>` link points at, such as a notification's.
+String? triggerIdFromLink(Uri page) =>
+    _triggerLink.firstMatch(page.path)?.group(1);
+
 /// Resolves the daemon base URI from runtime overrides or compile-time defaults.
 Uri resolveDaemonBaseUri({Uri? webPageUri, String? envDaemonUrl}) {
   return platform.resolvePlatformDaemonBaseUri(

@@ -77,6 +77,7 @@ export {
 } from "./lib/web-push.ts";
 export { applePushEndpoints, type PushEndpointPolicy } from "./lib/push-http.ts";
 export { startApprovalNotifications } from "./lib/push-notifications.ts";
+export { startTriggerNotifications } from "./lib/trigger-notifications.ts";
 export { startConnectorOutageNotifications } from "./lib/connector-outage-notifications.ts";
 export { createHostReleaseChecker } from "./lib/host-release-checker.ts";
 export { createWorkAdmission, type WorkAdmission } from "./lib/work-admission.ts";

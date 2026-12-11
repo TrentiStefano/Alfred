@@ -25,6 +25,7 @@ class AlfredApp extends StatefulWidget {
     this.saveAgentAppearance,
     this.profileStorage,
     this.initialApprovalId,
+    this.initialTriggerId,
     this.pushBridge,
   });
 
@@ -39,6 +40,9 @@ class AlfredApp extends StatefulWidget {
 
   /// The Approval a `/approvals/<id>` link opened the app on.
   final String? initialApprovalId;
+
+  /// The Trigger a `/triggers/<id>` link opened the app on.
+  final String? initialTriggerId;
 
   /// The device's push API; the platform's when omitted.
   final PushBridge? pushBridge;
@@ -63,6 +67,15 @@ class _AlfredAppState extends State<AlfredApp> {
     }
     return identical(_deepLinkSession, session)
         ? widget.initialApprovalId
+        : null;
+  }
+
+  String? _triggerLinkFor(ProfileSession? session) {
+    if (widget.initialTriggerId == null) return null;
+    // Bound together with the Approval link: the session that opened it.
+    _approvalLinkFor(session);
+    return identical(_deepLinkSession, session)
+        ? widget.initialTriggerId
         : null;
   }
 
@@ -107,6 +120,7 @@ class _AlfredAppState extends State<AlfredApp> {
             onProfile: profile,
             onSessionExpired: expired,
             initialApprovalId: _approvalLinkFor(session),
+            initialTriggerId: _triggerLinkFor(session),
             pushBridge: widget.pushBridge,
             permissionsRequests: permissionsRequests,
             desktopUpdateSettings:

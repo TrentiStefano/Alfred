@@ -7,6 +7,7 @@ import {
 } from "./attachment-tools.ts";
 import { DELEGATE_TOOL_NAME, delegateCallDetails } from "./delegation.ts";
 import { HANDOFF_TOOL_NAME } from "./handoff-tool.ts";
+import { NOTIFY_TOOL_NAME } from "./notify-tool.ts";
 import { createToolCatalog, type ToolCatalog } from "./tool-catalog.ts";
 
 const BUILT_IN_CATALOG = createToolCatalog();
@@ -17,6 +18,7 @@ export const WAITING_FOR_APPROVAL_LABEL = "Waiting for your Approval…";
 
 const NON_CATALOG_LABELS: ReadonlyMap<string, string> = new Map([
   [HANDOFF_TOOL_NAME, "Suggesting a Handoff…"],
+  [NOTIFY_TOOL_NAME, "Notifying you…"],
   [ATTACHMENTS_LIST_TOOL_NAME, "Checking the attachments…"],
   [ATTACHMENT_READ_TOOL_NAME, "Reading an attachment…"],
   [ATTACHMENT_CREATE_TOOL_NAME, "Creating an attachment…"],

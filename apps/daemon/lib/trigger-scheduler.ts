@@ -1,5 +1,5 @@
 import type { TriggerRun, TriggerRunReason } from "@alfred/protocol";
-import type { AgentRuntime } from "./agent-runtime.ts";
+import type { AgentRuntime, TriggerRunOutcome } from "./agent-runtime.ts";
 import type { ConnectorClock } from "./remote-connectors.ts";
 import { latestDue, nextDue } from "./trigger-schedule.ts";
 import type { StoredTrigger, StoredTriggerRun, TriggerStore } from "./triggers.ts";
@@ -10,6 +10,14 @@ import { sanitizeErrorMessage } from "./sanitize-error.ts";
 const MAX_WAIT_MS = 60 * 60 * 1000;
 /** How long to wait before trying again when a run could not start, such as during a host update. */
 const RETRY_MS = 60 * 1000;
+
+/** A run that just ended, as the notifier hears it. */
+export interface TriggerRunEnded {
+  trigger: StoredTrigger;
+  run: StoredTriggerRun;
+  /** The Agent's final reply of a run that finished; empty for one that failed. */
+  reply: string;
+}
 
 export interface TriggerSchedulerOptions {
   store: TriggerStore;
@@ -34,6 +42,27 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
   let stopped = false;
   /** Set while due Triggers are being started; the pass plans the next wait itself when done. */
   let passing = false;
+  const endListeners = new Set<(ended: TriggerRunEnded) => void>();
+
+  /** Record how a run ended and tell the listeners, once: a run that had ended already is left alone. */
+  function finish(
+    trigger: StoredTrigger | undefined,
+    runId: string,
+    status: "done" | "failed",
+    error?: string,
+    reply = "",
+  ): void {
+    if (!store.finishRun(runId, status, clock.now(), error)) return;
+    const run = store.run(runId);
+    if (trigger === undefined || run === undefined) return;
+    for (const listener of [...endListeners]) {
+      try {
+        listener({ trigger, run, reply });
+      } catch (listenerError) {
+        options.onError(listenerError);
+      }
+    }
+  }
 
   /** When `trigger` runs next: the first due time after the last one handled. */
   function nextRunAt(trigger: StoredTrigger): number | undefined {
@@ -52,12 +81,12 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
     const run = store.startRun(trigger, reason, clock.now(), scheduledFor);
     try {
       if (!options.hasAgent(trigger.profileId, trigger.agentId)) {
-        store.finishRun(run.id, "failed", clock.now(), "Its Agent no longer exists.");
+        finish(trigger, run.id, "failed", "Its Agent no longer exists.");
         return run;
       }
       const runtime = await options.runtimeFor(trigger.profileId, trigger.agentId);
       if (runtime.runTrigger === undefined) {
-        store.finishRun(run.id, "failed", clock.now(), "Its Agent can't run Triggers.");
+        finish(trigger, run.id, "failed", "Its Agent can't run Triggers.");
         return run;
       }
       const { settled } = await runtime.runTrigger({
@@ -74,24 +103,24 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
           instructions: trigger.instructions,
         },
       });
-      follow(run.id, settled);
+      follow(trigger, run.id, settled);
     } catch (error) {
-      store.finishRun(run.id, "failed", clock.now(), plainReason(error));
+      finish(trigger, run.id, "failed", plainReason(error));
     } finally {
       leave?.();
     }
     return run;
   }
 
-  function follow(runId: string, settled: Promise<{ ok: true } | { ok: false; reason: string }>) {
+  function follow(trigger: StoredTrigger, runId: string, settled: Promise<TriggerRunOutcome>) {
     void settled
       .then((outcome) => {
-        if (outcome.ok) store.finishRun(runId, "done", clock.now());
-        else store.finishRun(runId, "failed", clock.now(), outcome.reason);
+        if (outcome.ok) finish(trigger, runId, "done", undefined, outcome.reply);
+        else finish(trigger, runId, "failed", outcome.reason);
       })
       .catch((error: unknown) => {
         // A wait cut short by a shutdown records nothing: the run is rejoined at the next start.
-        if (!stopped) store.finishRun(runId, "failed", clock.now(), plainReason(error));
+        if (!stopped) finish(trigger, runId, "failed", plainReason(error));
       });
   }
 
@@ -107,9 +136,9 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
           threadId: trigger.threadId,
           requestId: run.id,
         });
-        follow(run.id, settled);
+        follow(trigger, run.id, settled);
       } catch (error) {
-        store.finishRun(run.id, "failed", clock.now(), plainReason(error));
+        finish(trigger, run.id, "failed", plainReason(error));
       }
     }
   }
@@ -178,6 +207,12 @@ export function createTriggerScheduler(options: TriggerSchedulerOptions) {
 
   return {
     nextRunAt,
+
+    /** Hear each run as it ends, done or failed, once; returns a function that stops listening. */
+    onRunEnded(listener: (ended: TriggerRunEnded) => void): () => void {
+      endListeners.add(listener);
+      return () => endListeners.delete(listener);
+    },
 
     /** Start running Triggers, admitting their runs through `workAdmission` when given. */
     start(workAdmission?: WorkAdmission): void {

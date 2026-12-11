@@ -34,6 +34,7 @@ void main() {
       daemonBaseUri: resolveDaemonBaseUri(),
       profileStorage: const SecureProfileSessionStorage(),
       initialApprovalId: kIsWeb ? approvalIdFromLink(Uri.base) : null,
+      initialTriggerId: kIsWeb ? triggerIdFromLink(Uri.base) : null,
     ),
   );
 }

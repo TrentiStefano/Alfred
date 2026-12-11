@@ -59,7 +59,7 @@ export interface TriggerRunInput {
 }
 
 /** How a Trigger run ended. */
-export type TriggerRunOutcome = { ok: true } | { ok: false; reason: string };
+export type TriggerRunOutcome = { ok: true; reply: string } | { ok: false; reason: string };
 
 /** A Profile's answer to one of its pending Approvals, as it was shown (`digest`). */
 export type ApprovalAnswer = Omit<ApprovalDecisionMessage, "type">;

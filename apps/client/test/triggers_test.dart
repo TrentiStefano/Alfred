@@ -104,6 +104,8 @@ class _FakeDaemon {
         'instructions': 'Summarise my day.',
         'schedule': <String, Object?>{'kind': 'daily', 'time': '07:30'},
         'threadId': 'trigger:trigger-1',
+        'notify': 'always',
+        'showContent': false,
         'nextRunAt': _iso(DateTime.now().add(const Duration(hours: 30))),
         'lastRun': lastRun,
         'createdAt': '2026-12-01T08:00:00.000Z',
@@ -148,7 +150,10 @@ class _FakeDaemon {
       if (createError != null) {
         return json(<String, Object?>{'error': createError}, 400);
       }
-      final Map<String, Object?> made = trigger()..['name'] = body['name'];
+      final Map<String, Object?> made = trigger()
+        ..['name'] = body['name']
+        ..['notify'] = body['notify']
+        ..['showContent'] = body['showContent'];
       triggers.add(made);
       return json(made, 201);
     }
@@ -210,8 +215,9 @@ class _Harness {
 Future<_Harness> _open(
   WidgetTester tester,
   _FakeDaemon daemon,
-  String layout,
-) async {
+  String layout, {
+  String? initialTriggerId,
+}) async {
   tester.view.physicalSize = _viewports[layout]!;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
@@ -220,6 +226,7 @@ Future<_Harness> _open(
     AlfredApp(
       daemonBaseUri: Uri.parse('https://alfred.example'),
       profileStorage: _Storage(),
+      initialTriggerId: initialTriggerId,
       httpClient: MockClient((http.Request r) async => daemon.handle(r)),
       webSocketChannelFactory: (Uri _) {
         final _Socket socket = _Socket();
@@ -361,9 +368,108 @@ void main() {
         'agentId': 'main',
         'instructions': 'Recap the day.\nKeep it short.',
         'schedule': <String, Object?>{'kind': 'daily', 'time': '08:00'},
+        'notify': 'always',
+        'showContent': false,
       });
       expect(find.text('Add Trigger'), findsNothing);
       expect(find.text('Evening recap'), findsOneWidget);
+    });
+
+    testWidgets(
+      'the form has its own Notify me section and sends the choices, on $layout',
+      (WidgetTester tester) async {
+        final _FakeDaemon daemon = _FakeDaemon();
+        await _open(tester, daemon, layout);
+        await _openTriggers(tester, layout);
+
+        await tester.tap(find.byKey(const ValueKey<String>('trigger-add')));
+        await tester.pumpAndSettle();
+        expect(find.text('Every time it runs'), findsOneWidget);
+        expect(
+          find.text('Show the content in the notification'),
+          findsOneWidget,
+        );
+        expect(
+          tester
+              .widget<SwitchListTile>(
+                find.byKey(const ValueKey<String>('trigger-show-content')),
+              )
+              .value,
+          isFalse,
+        );
+
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('trigger-name')),
+          'Inbox watch',
+        );
+        await tester.tap(find.byKey(const ValueKey<String>('trigger-agent')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Alfred').last);
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('trigger-instructions')),
+          'Check my inbox.',
+        );
+        await tester.ensureVisible(
+          find.byKey(const ValueKey<String>('trigger-notify')),
+        );
+        await tester.tap(find.byKey(const ValueKey<String>('trigger-notify')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Only when the Agent decides').last);
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(
+          find.byKey(const ValueKey<String>('trigger-show-content')),
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('trigger-show-content')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey<String>('trigger-save')));
+        await tester.pumpAndSettle();
+
+        expect(daemon.created.single['notify'], 'agent');
+        expect(daemon.created.single['showContent'], true);
+      },
+    );
+
+    testWidgets('a notification'
+        's link opens the Trigger Thread, on $layout', (
+      WidgetTester tester,
+    ) async {
+      final _FakeDaemon daemon = _FakeDaemon();
+      daemon.triggers = <Map<String, Object?>>[daemon.trigger()];
+      final _Harness harness = await _open(
+        tester,
+        daemon,
+        layout,
+        initialTriggerId: 'trigger-1',
+      );
+      harness.socket.send(
+        DaemonSnapshotMessage(
+          protocolVersion: 1,
+          seq: 1,
+          thread: ThreadSnapshot(
+            id: 'trigger:trigger-1',
+            agentName: 'Alfred',
+            agentId: 'main',
+            kind: ThreadKind.trigger,
+            status: ThreadStatus.idle,
+            messages: <ThreadMessage>[
+              _card('run-1', 'scheduled', '2026-12-08T07:30:00.000Z'),
+              const ThreadMessage(
+                id: 'reply-1',
+                role: ThreadMessageRole.agent,
+                text: 'Here is your digest.',
+                status: ThreadMessageStatus.complete,
+                createdAt: '2026-12-08T07:30:05.000Z',
+              ),
+            ],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Here is your digest.'), findsOneWidget);
+      expect(find.byType(TextField), findsNothing);
     });
 
     testWidgets('the form says plainly what is missing, on $layout', (

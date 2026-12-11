@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:phosphor_icons/phosphor_icons.dart';
 
 import 'profile_client.dart';
+import 'trigger_notify_section.dart';
 import 'triggers.dart';
 
 /// Triggers: the Profile's Agents working on instructions at a daily time.
@@ -194,6 +195,8 @@ class _TriggerFormState extends State<TriggerForm> {
   List<AgentSummary> _agents = const <AgentSummary>[];
   String? _agentId;
   TimeOfDay _time = const TimeOfDay(hour: 8, minute: 0);
+  String _notify = 'always';
+  bool _showContent = false;
   bool _submitted = false;
   bool _busy = false;
   String? _error;
@@ -249,6 +252,8 @@ class _TriggerFormState extends State<TriggerForm> {
         agentId: _agentId!,
         instructions: _instructions.text.trim(),
         time: formatClock(_time.hour, _time.minute),
+        notify: _notify,
+        showContent: _showContent,
       );
       if (mounted) Navigator.of(context).pop(created);
     } on ProfileRequestFailure catch (failure) {
@@ -338,6 +343,14 @@ class _TriggerFormState extends State<TriggerForm> {
                   'Every day at ${formatClock(_time.hour, _time.minute)}',
                 ),
                 onPressed: () => unawaited(_pickTime()),
+              ),
+              const SizedBox(height: 16),
+              TriggerNotifySection(
+                notify: _notify,
+                showContent: _showContent,
+                onNotify: (String value) => setState(() => _notify = value),
+                onShowContent: (bool value) =>
+                    setState(() => _showContent = value),
               ),
               if (_error case final String error) ...<Widget>[
                 const SizedBox(height: 12),
