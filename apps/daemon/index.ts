@@ -86,6 +86,9 @@ export { watchHostDrainControl } from "./lib/host-drain-control.ts";
 export { toolActivityLabel } from "./lib/activity.ts";
 export { NAMED_EVENTS, type NamedEvent, type NamedEvents } from "./lib/named-events.ts";
 export type { EventSink, EventSource, TriggerEventBatch } from "./lib/trigger-events.ts";
+export { createWebhookSource, eventOfPayload } from "./lib/trigger-webhooks.ts";
+export type { TriggerWebhooks } from "./lib/trigger-webhooks.ts";
+export { isHostOrTailnetAddress } from "./lib/peer-address.ts";
 export { createToolCatalog, type CatalogTool, type ToolCatalog } from "./lib/tool-catalog.ts";
 export {
   UNTRUSTED_DATA_INSTRUCTIONS,

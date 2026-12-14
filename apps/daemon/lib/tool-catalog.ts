@@ -23,6 +23,7 @@ export interface CatalogTool {
 
 const NOTES_DEMO: ToolSource = { kind: "module", name: "Notes demo" };
 const SHOPPING_LIST: ToolSource = { kind: "module", name: "Shopping List" };
+const TRIGGERS: ToolSource = { kind: "module", name: "Triggers" };
 const SEARXNG: ToolSource = { kind: "connector", name: "SearXNG" };
 
 /** The fake `write` Tool on the Main Agent, which exercises the Approval loop on fake data. */
@@ -60,6 +61,47 @@ export const SEARXNG_SEARCH_TOOL = {
   source: SEARXNG,
 } as const satisfies CatalogTool;
 
+/** The Tools a Main Agent manages its Profile's Triggers with; a Subagent never has them. */
+export const TRIGGER_LIST_TOOL = {
+  name: "trigger_list",
+  label: "List Triggers",
+  activityLabel: "Checking the Triggers…",
+  risk: "read",
+  source: TRIGGERS,
+} as const satisfies CatalogTool;
+
+export const TRIGGER_CREATE_TOOL = {
+  name: "trigger_create",
+  label: "Create a Trigger",
+  activityLabel: "Creating a Trigger…",
+  risk: "write",
+  source: TRIGGERS,
+} as const satisfies CatalogTool;
+
+export const TRIGGER_UPDATE_TOOL = {
+  name: "trigger_update",
+  label: "Change a Trigger",
+  activityLabel: "Changing a Trigger…",
+  risk: "write",
+  source: TRIGGERS,
+} as const satisfies CatalogTool;
+
+export const TRIGGER_PAUSE_TOOL = {
+  name: "trigger_pause",
+  label: "Pause or resume a Trigger",
+  activityLabel: "Pausing or resuming a Trigger…",
+  risk: "write",
+  source: TRIGGERS,
+} as const satisfies CatalogTool;
+
+export const TRIGGER_DELETE_TOOL = {
+  name: "trigger_delete",
+  label: "Delete a Trigger",
+  activityLabel: "Deleting a Trigger…",
+  risk: "write",
+  source: TRIGGERS,
+} as const satisfies CatalogTool;
+
 /** The Tools Alfred builds in: its Modules' and its built-in Connectors'. */
 const BUILT_IN_TOOLS: readonly CatalogTool[] = [
   SAVE_NOTE_TOOL,
@@ -87,6 +129,11 @@ const BUILT_IN_TOOLS: readonly CatalogTool[] = [
     source: SHOPPING_LIST,
   },
   SEARXNG_SEARCH_TOOL,
+  TRIGGER_LIST_TOOL,
+  TRIGGER_CREATE_TOOL,
+  TRIGGER_UPDATE_TOOL,
+  TRIGGER_PAUSE_TOOL,
+  TRIGGER_DELETE_TOOL,
 ];
 
 /**
@@ -95,7 +142,15 @@ const BUILT_IN_TOOLS: readonly CatalogTool[] = [
  * call.
  */
 const GATED_BUILT_IN: ReadonlySet<string> = new Set(
-  [SAVE_NOTE_TOOL, DELETE_NOTE_TOOL, SEARXNG_SEARCH_TOOL].map((tool) => tool.name),
+  [
+    SAVE_NOTE_TOOL,
+    DELETE_NOTE_TOOL,
+    SEARXNG_SEARCH_TOOL,
+    TRIGGER_CREATE_TOOL,
+    TRIGGER_UPDATE_TOOL,
+    TRIGGER_PAUSE_TOOL,
+    TRIGGER_DELETE_TOOL,
+  ].map((tool) => tool.name),
 );
 
 /**

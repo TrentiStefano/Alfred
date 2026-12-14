@@ -15,8 +15,10 @@ import {
   AttachmentRefSchema,
   InterruptionSchema,
   TriggerResultCardSchema,
+  TriggerNoteCardSchema,
   TriggerRunCardSchema,
   type TriggerResultCard,
+  type TriggerNoteCard,
   type TriggerRunCard,
   type AttachmentRef,
   type HandoffSuggestion,
@@ -38,6 +40,9 @@ export const ALFRED_TRIGGER_RUN_ENTRY_KIND = "alfred.trigger-run";
 
 /** A finished Trigger run's card posted in the Main Agent's Thread. */
 export const ALFRED_TRIGGER_CARD_ENTRY_KIND = "alfred.trigger-card";
+
+/** A missed or skipped due time's card in a Trigger's Thread. */
+export const ALFRED_TRIGGER_NOTE_ENTRY_KIND = "alfred.trigger-note";
 
 /**
  * Entry kind of where the Profile stopped listening to a spoken reply. It carries data only, so it
@@ -111,6 +116,14 @@ export type ProjectedEntry =
       entryId: number;
       messageId: string;
       triggerCard: TriggerResultCard;
+      createdAt: string;
+    }
+  | {
+      /** A missed or skipped due time's card in a Trigger's Thread. */
+      kind: "trigger_note";
+      entryId: number;
+      messageId: string;
+      triggerNote: TriggerNoteCard;
       createdAt: string;
     }
   | {
@@ -196,6 +209,13 @@ export function triggerCardOf(data: EntryRecord["data"]): TriggerResultCard | un
   return parsed.success ? parsed.data : undefined;
 }
 
+/** The missed or skipped card an `alfred.trigger-note` entry carries. */
+export function triggerNoteOf(data: EntryRecord["data"]): TriggerNoteCard | undefined {
+  if (typeof data !== "object" || data === null || Array.isArray(data)) return undefined;
+  const parsed = TriggerNoteCardSchema.safeParse(data.triggerNote);
+  return parsed.success ? parsed.data : undefined;
+}
+
 /** What the Main Agent is told with the Profile's next turn for new Trigger cards. */
 export function triggerCardsNote(cards: readonly TriggerResultCard[]): string {
   return cards
@@ -246,6 +266,18 @@ export function projectEntry(entry: EntryRecord): ProjectedEntry | undefined {
           messageId: entryMessageId(entry),
           triggerCard,
           createdAt: triggerCard.finishedAt,
+        };
+  }
+  if (entry.kind === ALFRED_TRIGGER_NOTE_ENTRY_KIND) {
+    const triggerNote = triggerNoteOf(entry.data);
+    return triggerNote === undefined
+      ? undefined
+      : {
+          kind: "trigger_note",
+          entryId: entry.id,
+          messageId: entryMessageId(entry),
+          triggerNote,
+          createdAt: triggerNote.scheduledFor,
         };
   }
   if (

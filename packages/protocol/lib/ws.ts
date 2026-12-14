@@ -1,7 +1,12 @@
 import { z } from "zod";
 import { PROTOCOL_VERSION } from "./version.ts";
 import { AgentIdSchema, ProfileSessionTokenSchema } from "./profile.ts";
-import { FollowUpSchema, TriggerResultCardSchema, TriggerRunCardSchema } from "./trigger.ts";
+import {
+  FollowUpSchema,
+  TriggerNoteCardSchema,
+  TriggerResultCardSchema,
+  TriggerRunCardSchema,
+} from "./trigger.ts";
 import {
   ApprovalDecisionMessageSchema,
   ApprovalSchema,
@@ -127,6 +132,8 @@ export const ThreadMessageSchema = z.strictObject({
   triggerRun: TriggerRunCardSchema.exactOptional(),
   /** Set on a finished Trigger run's card posted in the Profile's Main Agent Thread. */
   triggerCard: TriggerResultCardSchema.exactOptional(),
+  /** Set on a missed or skipped due time's card in a Trigger's Thread. */
+  triggerNote: TriggerNoteCardSchema.exactOptional(),
   createdAt: z.iso.datetime(),
 });
 export type ThreadMessage = z.infer<typeof ThreadMessageSchema>;
@@ -271,6 +278,15 @@ export const DeltaTriggerCardEventSchema = z.strictObject({
 });
 export type DeltaTriggerCardEvent = z.infer<typeof DeltaTriggerCardEventSchema>;
 
+/** A due time that did not run: its card joins the Trigger's Thread. */
+export const DeltaTriggerNoteEventSchema = z.strictObject({
+  kind: z.literal("trigger_note"),
+  messageId: z.string().min(1),
+  triggerNote: TriggerNoteCardSchema,
+  createdAt: z.iso.datetime(),
+});
+export type DeltaTriggerNoteEvent = z.infer<typeof DeltaTriggerNoteEventSchema>;
+
 /** The Agent's activity changed; without `activity` the Agent stopped working. */
 export const DeltaActivityEventSchema = z.strictObject({
   kind: z.literal("activity"),
@@ -301,6 +317,7 @@ export const DeltaEventSchema = z.discriminatedUnion("kind", [
   DeltaQueuedEventSchema,
   DeltaHandoffEventSchema,
   DeltaTriggerCardEventSchema,
+  DeltaTriggerNoteEventSchema,
   DeltaActivityEventSchema,
   DeltaInterruptedEventSchema,
   DeltaFollowUpsEventSchema,

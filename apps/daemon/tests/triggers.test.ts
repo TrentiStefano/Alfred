@@ -475,6 +475,150 @@ describe("Triggers", () => {
   });
 
   /**
+   * A daily 07:30 Trigger, the daemon stopped from Mon 06:00, and started again `off` later.
+   * 2 days 3 hours is Wednesday 09:00 (3 missed due times, the latest 1.5 hours late); 2 days 8
+   * hours is Wednesday 14:00 (the latest 6.5 hours late).
+   */
+  async function restartedAfter(off: number, replies: FauxResponseStep[] = []) {
+    const clock = manualClock();
+    const first = await startDaemon({ clock });
+    const trigger = await first.create();
+    await first.close();
+    clock.advance(off);
+    const second = await startDaemon({ dir: first.dir, clock, replies });
+    return { clock, trigger, daemon: second };
+  }
+
+  it("runs once after a restart that missed 3 daily runs, the latest under 6 hours late", async () => {
+    const { trigger, daemon } = await restartedAfter(51 * HOUR, [
+      fauxAssistantMessage("Caught up."),
+    ]);
+    const [run] = await daemon.finished(trigger.id);
+    expect(run).toMatchObject({
+      reason: "scheduled",
+      scheduledFor: "2026-03-04T07:30:00.000Z",
+      status: "done",
+    });
+    expect(await daemon.runs(trigger.id)).toHaveLength(1);
+  });
+
+  it("records a due time over 6 hours late as missed, with a card in the Thread and no run", async () => {
+    const { trigger, daemon } = await restartedAfter(56 * HOUR);
+    const [missed] = await until(async () => {
+      const runs = await daemon.runs(trigger.id);
+      return runs.length > 0 ? runs : undefined;
+    });
+    expect(missed).toMatchObject({ status: "missed", scheduledFor: "2026-03-04T07:30:00.000Z" });
+    const runs = await daemon.runs(trigger.id);
+    expect(runs).toHaveLength(1);
+    expect(daemon.asked).toEqual([]);
+    const thread = await daemon.openThread(trigger.threadId);
+    expect(thread.messages).toHaveLength(1);
+    expect(thread.messages[0]?.triggerNote).toMatchObject({
+      kind: "missed",
+      runId: missed?.id,
+      triggerName: "Morning Briefing",
+      text: "Morning Briefing didn't run at 07:30 (Alfred was off).",
+    });
+    const [listed] = await daemon.list();
+    expect(listed?.lastRun?.status).toBe("missed");
+  });
+
+  it("runs a missed due time with Run now, as a manual run", async () => {
+    const { trigger, daemon } = await restartedAfter(56 * HOUR, [fauxAssistantMessage("Late.")]);
+    const [missed] = await until(async () => {
+      const runs = await daemon.runs(trigger.id);
+      return runs.length > 0 ? runs : undefined;
+    });
+    const path = `/auth/triggers/${trigger.id}/runs/${missed?.id ?? ""}`;
+    const { status, json } = await daemon.call("POST", `${path}/run`);
+    expect(status).toBe(202);
+    expect(TriggerRunSchema.parse(json)).toMatchObject({ id: missed?.id, reason: "manual" });
+    const [run] = await daemon.finished(trigger.id);
+    expect(run).toMatchObject({
+      id: missed?.id,
+      reason: "manual",
+      status: "done",
+      scheduledFor: "2026-03-04T07:30:00.000Z",
+    });
+    expect(await daemon.runs(trigger.id)).toHaveLength(1);
+    expect(daemon.asked.join("\n")).toContain("Summarise today's calendar.");
+    expect((await daemon.call("POST", `${path}/run`)).status).toBe(409);
+    expect((await daemon.call("POST", `${path}/skip`)).status).toBe(409);
+  });
+
+  it("records a missed due time as skipped with Skip, and runs nothing", async () => {
+    const { trigger, daemon } = await restartedAfter(56 * HOUR);
+    const [missed] = await until(async () => {
+      const runs = await daemon.runs(trigger.id);
+      return runs.length > 0 ? runs : undefined;
+    });
+    const path = `/auth/triggers/${trigger.id}/runs/${missed?.id ?? ""}`;
+    const { status, json } = await daemon.call("POST", `${path}/skip`);
+    expect(status).toBe(200);
+    expect(TriggerRunSchema.parse(json)).toMatchObject({ id: missed?.id, status: "skipped" });
+    expect((await daemon.call("POST", `${path}/run`)).status).toBe(409);
+    expect(daemon.asked).toEqual([]);
+    expect((await daemon.runs(trigger.id)).map((run) => run.status)).toEqual(["skipped"]);
+  });
+
+  it("keeps a run of another Trigger out of the missed card's answers", async () => {
+    const { trigger, daemon } = await restartedAfter(56 * HOUR);
+    const [missed] = await until(async () => {
+      const runs = await daemon.runs(trigger.id);
+      return runs.length > 0 ? runs : undefined;
+    });
+    const other = await daemon.create({ name: "Evening check" });
+    const path = `/auth/triggers/${other.id}/runs/${missed?.id ?? ""}`;
+    expect((await daemon.call("POST", `${path}/skip`)).status).toBe(404);
+    expect((await daemon.call("POST", `${path}/run`)).status).toBe(404);
+  });
+
+  it("skips an unanswered missed due time at the Trigger's next due time", async () => {
+    const { trigger, daemon } = await restartedAfter(56 * HOUR, [fauxAssistantMessage("On time.")]);
+    await until(async () => ((await daemon.runs(trigger.id)).length > 0 ? true : undefined));
+    // Thursday 08:00: the 07:30 run came due again.
+    await pass(daemon, 18 * HOUR);
+    const runs = await daemon.runs(trigger.id);
+    expect(runs.map((run) => [run.status, run.scheduledFor])).toEqual([
+      ["done", "2026-03-05T07:30:00.000Z"],
+      ["skipped", "2026-03-04T07:30:00.000Z"],
+    ]);
+  });
+
+  it("skips a due time while the previous run is unfinished, with a skipped run card", async () => {
+    const daemon = await startDaemon({ replies: [fauxAssistantMessage("Next day.")] });
+    const trigger = await daemon.create();
+    const { store } = daemon.profiles;
+    const stored = store.triggers.active().find((candidate) => candidate.id === trigger.id);
+    if (stored === undefined) throw new Error("no Trigger");
+    // A run still going, such as one waiting for an Approval.
+    const going = store.triggers.startRun(stored, "manual", daemon.clock.now());
+    store.triggers.setRunStatus(trigger.id, "waiting_approval");
+    await pass(daemon, 2 * HOUR);
+    const skipped = await until(async () =>
+      (await daemon.runs(trigger.id)).find((run) => run.status === "skipped"),
+    );
+    expect(skipped).toMatchObject({
+      reason: "scheduled",
+      scheduledFor: "2026-03-02T07:30:00.000Z",
+      error: "The previous run was still going.",
+    });
+    expect(daemon.asked).toEqual([]);
+    const thread = await daemon.openThread(trigger.threadId);
+    expect(thread.messages.at(-1)?.triggerNote).toMatchObject({
+      kind: "skipped",
+      runId: skipped.id,
+      text: "Morning Briefing skipped its 07:30 run: the previous run was still going.",
+    });
+    // The skip does not stop the next due time once the old run is over.
+    store.triggers.finishRun(going.id, "done", daemon.clock.now());
+    await pass(daemon, 24 * HOUR);
+    const runs = await daemon.runs(trigger.id);
+    expect(runs.map((run) => run.status)).toEqual(["done", "skipped", "done"]);
+  });
+
+  /**
    * Move the clock in steps of at most an hour. After each step, wait until the runs it started
    * are over, which leaves the scheduler free to plan the next wait.
    */

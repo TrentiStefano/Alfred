@@ -79,6 +79,49 @@ announces itself as `paperless-mcp`; their names start with the Connector id):
 
 Their Risk levels are Alfred's own: they never show as unclassified.
 
+### Triggers: Paperless events and the workflow webhook
+
+Two ways to have a Trigger run when Paperless gets something new:
+
+- **Connector event (polled).** On the Triggers page choose Add, source "Connector event",
+  Connector Paperless, and either "New document" or "Document tagged X" (type the tag name). Alfred
+  asks the server's `search_documents` Tool every few minutes (5 at the least) and runs the Trigger
+  once with everything new since the last look. Documents that exist when you add the Trigger never
+  fire it. This needs only the Connector above.
+- **Webhook (at once).** A Paperless workflow calls the Trigger the moment a document is added.
+
+Set up the webhook:
+
+1. On the Triggers page choose Add, source "Webhook", and add the Trigger. Alfred shows its address
+   and token once; copy both now. The token is stored in the daemon's `secrets` folder and is never
+   shown again. In the Trigger's Thread, "New token" replaces it (the old one stops working at once).
+2. In Paperless open Workflows and add one with the trigger "Document Added" and the action
+   "Webhook". Use the address from step 1 (placeholder here):
+
+   ```
+   URL:      https://alfred-host.example.ts.net/hooks/triggers/<trigger id>
+   Use parameters (send as JSON):  on
+   Parameters:
+     doc_url    = {{doc_url}}
+     doc_title  = {{doc_title}}
+     correspondent = {{correspondent}}
+   Headers:
+     Authorization = Bearer <the token from step 1>
+   ```
+
+   A body with `doc_url` and `doc_title` is recognised as a Paperless document and becomes a "New
+   document" item, so the Trigger's Agent sees the title (and correspondent) at once. Any other
+   JSON body works too: an `items` list becomes one item each, and anything else one item holding
+   the body. Whatever arrives reaches the Agent wrapped as untrusted data.
+
+3. Paperless must reach the address. The daemon accepts webhook calls only from the host itself and
+   from your tailnet (loopback and the Tailscale ranges), and refuses a call that came in through
+   Tailscale Funnel. With `tailscale serve` the call arrives from loopback, so run the Paperless
+   containers where they can reach your tailnet address, or call `http://127.0.0.1:4040/hooks/...`
+   if Paperless runs on the same host with host networking.
+4. A call with a missing or wrong token gets 401 and runs nothing; request bodies are never logged.
+   A paused Trigger answers 409 and does not run.
+
 ### Smoke check
 
 1. `docker compose ps` shows the services running, `paperless-mcp` published on `127.0.0.1:8765`

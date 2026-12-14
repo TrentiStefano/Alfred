@@ -33,9 +33,13 @@ import { SEARXNG_SEARCH_TOOL, agentHasTool, type ToolCatalog } from "./tool-cata
 import { REAL_CLOCK, type ConnectorClock } from "./remote-connectors.ts";
 import { createAttachmentEventSource } from "./alfred-events.ts";
 import { createTriggerScheduler } from "./trigger-scheduler.ts";
+import { createTriggerManager, type TriggerManager } from "./trigger-manage.ts";
+import { TRIGGER_TOOL_NAMES } from "./trigger-tools.ts";
 import { hostTimeZone } from "./trigger-schedule.ts";
 import { createEventDirectory, createPollSource, type EventSource } from "./trigger-events.ts";
 import type { NamedEvents } from "./named-events.ts";
+import { createWebhookSource } from "./trigger-webhooks.ts";
+import type { SecretStore } from "@alfred/plugin-sdk";
 
 export interface ProfileRuntimesOptions extends ProfileStoreOptions, AgentDefinitionsOptions {
   /**
@@ -55,6 +59,8 @@ export interface ProfileRuntimesOptions extends ProfileStoreOptions, AgentDefini
     sources?: readonly EventSource[];
     /** The named events of known servers; tests may replace them. */
     namedEvents?: NamedEvents;
+    /** Where webhook Triggers keep their tokens; without it, webhook Triggers are refused. */
+    secrets?: SecretStore;
   };
 }
 
@@ -72,6 +78,8 @@ function agentToolsOf(
       .all()
       .filter((tool) => agentHasTool(agent.definition, tool))
       .map((tool) => tool.name),
+    // Only a Main Agent manages Triggers.
+    ...(agent.kind === "main" ? TRIGGER_TOOL_NAMES : []),
     ...remoteTools,
   ];
 }
@@ -97,6 +105,8 @@ function accessOf(
  */
 export type RuntimeAgent = ProfileAgent & {
   delegation?: Delegation;
+  /** A Main Agent's way to manage its Profile's Triggers with its `trigger_*` Tools. */
+  triggerManager?: TriggerManager;
   connectorTools?: readonly ConnectorExtension[];
   /** What the Agent may have now and when that changes, for runtimes built before a change. */
   currentConnectorTools?: () => readonly ConnectorExtension[];
@@ -261,7 +271,9 @@ export function openProfileRuntimes(
         store,
         {
           ...agent,
-          ...(agent.kind === "main" ? { delegation: delegationOf(profileId, agents) } : {}),
+          ...(agent.kind === "main"
+            ? { delegation: delegationOf(profileId, agents), triggerManager }
+            : {}),
           ...(options.remoteConnectors === undefined
             ? {}
             : {
@@ -392,6 +404,10 @@ export function openProfileRuntimes(
             ? {}
             : { namedEvents: options.triggers.namedEvents }),
         });
+  const webhookSource =
+    options.triggers?.secrets === undefined
+      ? undefined
+      : createWebhookSource({ secrets: options.triggers.secrets });
   const triggers = createTriggerScheduler({
     store: store.triggers,
     approvals: store.approvals,
@@ -407,9 +423,20 @@ export function openProfileRuntimes(
         store: store.triggers,
         onError: reportTriggerError,
       }),
+      ...(webhookSource === undefined ? [] : [webhookSource]),
       ...(options.triggers?.sources ?? []),
     ],
     onError: reportTriggerError,
+  });
+
+  const triggerManager = createTriggerManager({
+    store,
+    agentsOf,
+    triggers,
+    triggerClock: options.triggers?.clock ?? REAL_CLOCK,
+    ...(eventDirectory === undefined || pollSource === undefined
+      ? {}
+      : { triggerEvents: { directory: eventDirectory, baseline: (t) => pollSource.baseline(t) } }),
   });
 
   return {
@@ -419,6 +446,7 @@ export function openProfileRuntimes(
     ...(eventDirectory === undefined || pollSource === undefined
       ? {}
       : { triggerEvents: { directory: eventDirectory, baseline: (t) => pollSource.baseline(t) } }),
+    ...(webhookSource === undefined ? {} : { triggerWebhooks: webhookSource }),
     triggerClock: options.triggers?.clock ?? REAL_CLOCK,
     connectors: connectorsView,
     subagentsNaming: (id) => definitions.subagentsNaming(id),

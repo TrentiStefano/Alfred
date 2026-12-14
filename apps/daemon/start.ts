@@ -163,6 +163,8 @@ async function serve() {
   const profiles = openProfileRuntimes(dataDir, createAgentRuntime, {
     toolCatalog,
     remoteConnectors,
+    // Webhook Triggers keep their tokens beside the Connector secrets.
+    triggers: { secrets },
     connectorAdmin: createConnectorAdmin({
       configPath: connectorsPath,
       secrets,
@@ -191,7 +193,10 @@ async function serve() {
     },
   });
   const stopTriggerNotifications = startTriggerNotifications({
-    scheduler: profiles.triggers ?? { onRunEnded: () => () => undefined },
+    scheduler: profiles.triggers ?? {
+      onRunEnded: () => () => undefined,
+      onRunMissed: () => () => undefined,
+    },
     store: profiles.store.triggers,
     subscriptions: profiles.store.pushSubscriptions,
     keys: vapidKeys,

@@ -3,7 +3,12 @@ import 'package:phosphor_icons/phosphor_icons.dart';
 
 import 'triggers.dart';
 import 'ws_protocol.dart'
-    show FollowUp, TriggerEventItem, TriggerResultCard, TriggerRunCard;
+    show
+        FollowUp,
+        TriggerEventItem,
+        TriggerNoteCard,
+        TriggerResultCard,
+        TriggerRunCard;
 
 /// The card that starts a run in a Trigger's Thread: when it ran, why, and
 /// how the run is going. [run] is the run's entry in the Trigger's runs list,
@@ -54,6 +59,11 @@ class TriggerRunCardView extends StatelessWidget {
               'Failed',
               PhosphorIconsLight.warningCircle,
               colors.error,
+            ),
+            'skipped' => (
+              'Skipped',
+              PhosphorIconsLight.skipForward,
+              colors.onSurfaceVariant,
             ),
             _ => ('Done', PhosphorIconsLight.checkCircle, colors.primary),
           };
@@ -128,6 +138,102 @@ class TriggerRunCardView extends StatelessWidget {
   }
 }
 
+/// The card for a due time that did not run, in a Trigger's Thread. A missed
+/// one asks "Run now / Skip" while its [run] is still `missed`; afterwards it
+/// says how it was answered. A skipped one (the previous run was still going)
+/// only says so. [run] is null while the runs list has not been read yet.
+class TriggerNoteCardView extends StatelessWidget {
+  const TriggerNoteCardView({
+    super.key,
+    required this.card,
+    required this.run,
+    this.onRunNow,
+    this.onSkip,
+  });
+
+  final TriggerNoteCard card;
+  final TriggerRun? run;
+  final VoidCallback? onRunNow;
+  final VoidCallback? onSkip;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme colors = theme.colorScheme;
+    final TriggerRun? known = run;
+    final bool open = card.missed && known != null && known.missed;
+    final String? answer = !card.missed
+        ? 'Skipped'
+        : known == null || known.missed
+        ? null
+        : known.skipped
+        ? 'Skipped'
+        : 'Run now';
+    return Semantics(
+      container: true,
+      label: '${card.text}${answer == null ? '' : ' $answer'}',
+      excludeSemantics: !open,
+      child: Card(
+        key: ValueKey<String>('note-card-${card.runId}'),
+        margin: EdgeInsets.zero,
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Icon(
+                    card.missed
+                        ? PhosphorIconsLight.warningCircle
+                        : PhosphorIconsLight.hourglass,
+                    size: 18,
+                    color: card.missed
+                        ? colors.tertiary
+                        : colors.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(child: Text(card.text)),
+                ],
+              ),
+              if (answer != null) ...<Widget>[
+                const SizedBox(height: 6),
+                Text(
+                  answer,
+                  key: ValueKey<String>('note-answer-${card.runId}'),
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ],
+              if (open) ...<Widget>[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: <Widget>[
+                    FilledButton(
+                      key: ValueKey<String>('note-run-${card.runId}'),
+                      onPressed: onRunNow,
+                      child: const Text('Run now'),
+                    ),
+                    OutlinedButton(
+                      key: ValueKey<String>('note-skip-${card.runId}'),
+                      onPressed: onSkip,
+                      child: const Text('Skip'),
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// Heads a Trigger's Thread: what it is, with Run now, Edit, Pause or Resume,
 /// and Delete.
 class TriggerHeader extends StatelessWidget {
@@ -138,9 +244,13 @@ class TriggerHeader extends StatelessWidget {
     required this.onDelete,
     required this.onEdit,
     required this.onTogglePause,
+    this.onRegenerateToken,
   });
 
   final Trigger trigger;
+
+  /// Replaces a webhook Trigger's token; the button shows only for one.
+  final VoidCallback? onRegenerateToken;
   final VoidCallback onRunNow;
   final VoidCallback onDelete;
   final VoidCallback onEdit;
@@ -188,6 +298,12 @@ class TriggerHeader extends StatelessWidget {
                 onPressed: onTogglePause,
                 child: Text(trigger.paused ? 'Resume' : 'Pause'),
               ),
+              if (trigger.isWebhook && onRegenerateToken != null)
+                OutlinedButton(
+                  key: const ValueKey<String>('trigger-regenerate-token'),
+                  onPressed: onRegenerateToken,
+                  child: const Text('New token'),
+                ),
               TextButton(
                 key: const ValueKey<String>('trigger-delete'),
                 onPressed: onDelete,

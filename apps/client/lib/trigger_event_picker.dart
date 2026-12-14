@@ -29,6 +29,7 @@ class TriggerEventPicker extends StatefulWidget {
 class _TriggerEventPickerState extends State<TriggerEventPicker> {
   final TextEditingController _minutes = TextEditingController();
   final TextEditingController _interval = TextEditingController(text: '15');
+  final TextEditingController _parameter = TextEditingController();
   List<ConnectorEvents>? _connectors;
   String? _error;
   String? _connectorId;
@@ -44,6 +45,7 @@ class _TriggerEventPickerState extends State<TriggerEventPicker> {
   void dispose() {
     _minutes.dispose();
     _interval.dispose();
+    _parameter.dispose();
     super.dispose();
   }
 
@@ -95,6 +97,14 @@ class _TriggerEventPickerState extends State<TriggerEventPicker> {
     return null;
   }
 
+  String? get _parameterError {
+    final NamedEvent? event = _event;
+    if (event == null || !event.takesParameter) return null;
+    return _parameter.text.trim().isEmpty
+        ? 'Enter the ${event.parameterLabel!.toLowerCase()}.'
+        : null;
+  }
+
   void _report() {
     final NamedEvent? event = _event;
     final ConnectorEvents? connector = _connector;
@@ -102,7 +112,8 @@ class _TriggerEventPickerState extends State<TriggerEventPicker> {
         event != null &&
         connector != null &&
         _intervalError == null &&
-        _minutesError == null;
+        _minutesError == null &&
+        _parameterError == null;
     widget.onChanged(
       complete
           ? TriggerEventChoice(
@@ -112,6 +123,7 @@ class _TriggerEventPickerState extends State<TriggerEventPicker> {
               minutes: event.takesMinutes
                   ? int.parse(_minutes.text.trim())
                   : null,
+              parameter: event.takesParameter ? _parameter.text.trim() : null,
             )
           : null,
     );
@@ -156,6 +168,7 @@ class _TriggerEventPickerState extends State<TriggerEventPicker> {
               _connectorId = id;
               _eventKey = null;
               _minutes.clear();
+              _parameter.clear();
             });
             _report();
           },
@@ -181,6 +194,7 @@ class _TriggerEventPickerState extends State<TriggerEventPicker> {
                     _eventKey = key;
                     final NamedEvent? chosen = _event;
                     _minutes.text = chosen?.defaultMinutes?.toString() ?? '';
+                    _parameter.clear();
                   });
                   _report();
                 },
@@ -198,6 +212,18 @@ class _TriggerEventPickerState extends State<TriggerEventPicker> {
               labelText: 'Minutes',
               errorText: _minutesError,
             ),
+            onChanged: (_) {
+              setState(() {});
+              _report();
+            },
+          ),
+        ],
+        if (event != null && event.takesParameter) ...<Widget>[
+          const SizedBox(height: 12),
+          TextField(
+            key: const ValueKey<String>('trigger-event-parameter'),
+            controller: _parameter,
+            decoration: InputDecoration(labelText: event.parameterLabel),
             onChanged: (_) {
               setState(() {});
               _report();

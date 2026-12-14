@@ -8,6 +8,7 @@ import {
   type ThreadMessage,
   type ThreadSnapshot,
   type TriggerResultCard,
+  type TriggerNoteCard,
   type TriggerRunCard,
 } from "@alfred/protocol";
 import type { DelegatedAnswer, DelegationOutcome } from "./delegation.ts";
@@ -120,6 +121,12 @@ export interface AgentRuntime {
   runTrigger?(input: TriggerRunInput): Promise<{ settled: Promise<TriggerRunOutcome> }>;
   /** A Main Agent: post a finished Trigger run's card in its Main Thread. */
   postTriggerCard?(input: { requestId: string; card: TriggerResultCard }): Promise<void>;
+  /** Post a missed or skipped due time card in a Trigger Thread, once per `requestId`. */
+  postTriggerNote?(input: {
+    threadId: string;
+    requestId: string;
+    card: TriggerNoteCard;
+  }): Promise<void>;
   /**
    * Admit a Follow-up continuation into an existing Thread, once per `requestId`, as an
    * unattended run.
