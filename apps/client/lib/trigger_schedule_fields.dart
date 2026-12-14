@@ -6,6 +6,7 @@ import 'package:phosphor_icons/phosphor_icons.dart';
 import 'triggers.dart';
 
 const List<String> _kinds = <String>[
+  'hourly',
   'daily',
   'weekdays',
   'monthly',
@@ -14,6 +15,7 @@ const List<String> _kinds = <String>[
 ];
 
 const Map<String, String> _kindLabels = <String, String>{
+  'hourly': 'Every few hours',
   'daily': 'Every day',
   'weekdays': 'On chosen weekdays',
   'monthly': 'On a day of chosen months',
@@ -85,6 +87,7 @@ class _TriggerScheduleFieldsState extends State<TriggerScheduleFields> {
   late int _yearMonth;
   late int _yearDay;
   late DateTime _date;
+  late int _every;
 
   @override
   void initState() {
@@ -92,7 +95,10 @@ class _TriggerScheduleFieldsState extends State<TriggerScheduleFields> {
     final TriggerSchedule? initial = widget.initial;
     final DateTime now = widget.clock();
     _kind = initial?.kind ?? 'daily';
-    final List<String> clock = (initial?.time ?? '08:00').split(':');
+    final String initialTime = initial?.time ?? '';
+    final List<String> clock = (initialTime.isEmpty ? '08:00' : initialTime)
+        .split(':');
+    _every = initial?.every ?? 4;
     _time = TimeOfDay(hour: int.parse(clock[0]), minute: int.parse(clock[1]));
     _days = <int>{...?initial?.days};
     _months = <int>{...?initial?.months};
@@ -114,6 +120,7 @@ class _TriggerScheduleFieldsState extends State<TriggerScheduleFields> {
   String get _timeText => formatClock(_time.hour, _time.minute);
 
   TriggerSchedule? get _schedule => switch (_kind) {
+    'hourly' => TriggerSchedule(kind: _kind, every: _every),
     'weekdays' =>
       _days.isEmpty
           ? null
@@ -223,6 +230,27 @@ class _TriggerScheduleFieldsState extends State<TriggerScheduleFields> {
           },
         ),
         const SizedBox(height: 12),
+        if (_kind == 'hourly') ...<Widget>[
+          DropdownButtonFormField<int>(
+            key: const ValueKey<String>('trigger-every'),
+            initialValue: _every,
+            isExpanded: true,
+            decoration: const InputDecoration(
+              labelText: 'Every',
+              helperText: 'On the hour, counted from midnight.',
+            ),
+            items: <DropdownMenuItem<int>>[
+              for (int n = 1; n <= 12; n++)
+                DropdownMenuItem<int>(
+                  value: n,
+                  child: Text(n == 1 ? '1 hour' : '$n hours'),
+                ),
+            ],
+            onChanged: (int? n) {
+              if (n != null) _changed(() => _every = n);
+            },
+          ),
+        ],
         if (_kind == 'weekdays') ...<Widget>[
           _chips(
             keyPrefix: 'trigger-weekday',
@@ -312,12 +340,13 @@ class _TriggerScheduleFieldsState extends State<TriggerScheduleFields> {
           ),
           const SizedBox(height: 12),
         ],
-        OutlinedButton.icon(
-          key: const ValueKey<String>('trigger-time'),
-          icon: const Icon(PhosphorIconsLight.clock),
-          label: Text(_timeLabel),
-          onPressed: () => unawaited(_pickTime()),
-        ),
+        if (_kind != 'hourly')
+          OutlinedButton.icon(
+            key: const ValueKey<String>('trigger-time'),
+            icon: const Icon(PhosphorIconsLight.clock),
+            label: Text(_timeLabel),
+            onPressed: () => unawaited(_pickTime()),
+          ),
       ],
     );
   }

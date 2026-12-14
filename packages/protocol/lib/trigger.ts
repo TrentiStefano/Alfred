@@ -35,6 +35,11 @@ export const TriggerScheduleSchema = z.discriminatedUnion("kind", [
     day: z.number().int().min(1).max(31),
     time: TriggerTimeSchema,
   }),
+  /**
+   * Every N hours (1 to 12), on the hour in the host's zone: the hours of the day that N divides,
+   * counted from midnight (for 4: 00:00, 04:00, 08:00 ...).
+   */
+  z.strictObject({ kind: z.literal("hourly"), every: z.number().int().min(1).max(12) }),
   /** Once, on a calendar date `YYYY-MM-DD`. */
   z.strictObject({
     kind: z.literal("once"),

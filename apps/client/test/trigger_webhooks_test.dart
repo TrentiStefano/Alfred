@@ -331,6 +331,9 @@ void main() {
       await _fillBasics(tester);
       await tester.tap(find.text('Connector event'));
       await tester.pumpAndSettle();
+      await tester.ensureVisible(
+        find.byKey(const ValueKey<String>('trigger-connector')),
+      );
       await tester.tap(find.byKey(const ValueKey<String>('trigger-connector')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Paperless').last);

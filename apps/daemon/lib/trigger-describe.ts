@@ -23,6 +23,9 @@ function list(words: readonly string[]): string {
 
 /** A schedule in plain words, such as "Every Monday at 08:00 (host time zone)". */
 export function describeSchedule(schedule: TriggerSchedule): string {
+  if (schedule.kind === "hourly") {
+    return schedule.every === 1 ? "Every hour" : `Every ${String(schedule.every)} hours`;
+  }
   const at = `${schedule.time} (host time zone)`;
   switch (schedule.kind) {
     case "daily":

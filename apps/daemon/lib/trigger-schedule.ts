@@ -89,8 +89,21 @@ function runsOn(schedule: TriggerSchedule, year: number, month: number, day: num
     case "yearly":
       return month === schedule.month && day === Math.min(schedule.day, daysInMonth(year, month));
     case "once":
+    case "hourly":
       return false;
   }
+}
+
+/** The first top of the local hour after `afterMs` whose hour of the day `every` divides. */
+function nextHourly(every: number, afterMs: number, timeZone: string): number | undefined {
+  const quarter = 15 * 60_000;
+  // Quarter-hour steps find the hour even in zones offset by 30 or 45 minutes.
+  let candidate = (Math.floor(afterMs / quarter) + 1) * quarter;
+  for (let step = 0; step < 4 * 48; step += 1, candidate += quarter) {
+    const shown = localTimeAt(candidate, timeZone);
+    if (shown.minute === 0 && shown.hour % every === 0) return candidate;
+  }
+  return undefined;
 }
 
 /** The first due time of `schedule` strictly after `afterMs`, or `undefined` when none is left. */
@@ -99,6 +112,7 @@ export function nextDue(
   afterMs: number,
   timeZone: string,
 ): number | undefined {
+  if (schedule.kind === "hourly") return nextHourly(schedule.every, afterMs, timeZone);
   const [hour, minute] = schedule.time.split(":").map(Number) as [number, number];
   if (schedule.kind === "once") {
     const [year, month, day] = schedule.date.split("-").map(Number) as [number, number, number];

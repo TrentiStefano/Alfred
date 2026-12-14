@@ -236,11 +236,19 @@ void main() {
           find.byKey(const ValueKey<String>('trigger-time')),
           findsNothing,
         );
+        await tester.ensureVisible(
+          find.byKey(const ValueKey<String>('trigger-attachment-type')),
+        );
+        await tester.pumpAndSettle();
         await tester.tap(
           find.byKey(const ValueKey<String>('trigger-attachment-type')),
         );
         await tester.pumpAndSettle();
         await tester.tap(find.text('Photos').last);
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(
+          find.byKey(const ValueKey<String>('trigger-save')),
+        );
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey<String>('trigger-save')));
         await tester.pumpAndSettle();
