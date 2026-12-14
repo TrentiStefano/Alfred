@@ -23,9 +23,13 @@ import {
   type AgentKind,
   type ApprovalRisk,
   type ConnectorsList,
+  type CustomThemeEntry,
   type Profile,
+  type ProfileThemeState,
+  type SaveCustomThemeRequest,
   type ShoppingListAccess,
   type ShoppingListItem,
+  type ThemeSettings,
 } from "@alfred/protocol";
 import type { AgentRuntime } from "./agent-runtime.ts";
 import type { AttachmentStore } from "./attachments.ts";
@@ -145,6 +149,22 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
     );
     CREATE TABLE IF NOT EXISTS shopping_list_migrations (name TEXT PRIMARY KEY);
     INSERT OR IGNORE INTO shopping_lists VALUES ('shared', NULL, 'Shared list', 'shared');
+    CREATE TABLE IF NOT EXISTS profile_theme_settings (
+      profile_id TEXT PRIMARY KEY REFERENCES profiles(id),
+      active_theme_id TEXT NOT NULL,
+      default_dark_theme_id TEXT NOT NULL,
+      default_light_theme_id TEXT NOT NULL,
+      use_system_theme INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS profile_custom_themes (
+      profile_id TEXT NOT NULL REFERENCES profiles(id),
+      theme_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      variant TEXT NOT NULL CHECK (variant IN ('light', 'dark')),
+      json TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (profile_id, theme_id)
+    );
   `);
   const pageColumns = db.prepare("PRAGMA table_info(shopping_list_pages)").all() as {
     name: string;
@@ -196,6 +216,11 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
     `,
       )
       .get(digest(token), Date.now()) as unknown as Account | undefined;
+  }
+
+  const themeListeners = new Set<(profileId: string) => void>();
+  function notifyThemeChanged(profileId: string): void {
+    for (const listener of themeListeners) listener(profileId);
   }
 
   function issueSession(account: Account) {
@@ -455,6 +480,136 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
       db.prepare(
         "INSERT INTO shopping_list_pages (profile_id, pinned) VALUES (?, ?) ON CONFLICT(profile_id) DO UPDATE SET pinned = excluded.pinned",
       ).run(profileId, Number(pinned));
+    },
+    subscribeTheme(listener: (profileId: string) => void): () => void {
+      themeListeners.add(listener);
+      return () => {
+        themeListeners.delete(listener);
+      };
+    },
+    themeState(profileId: string): ProfileThemeState {
+      const row = db
+        .prepare(
+          `SELECT active_theme_id AS activeThemeId, default_dark_theme_id AS defaultDarkThemeId,
+                  default_light_theme_id AS defaultLightThemeId, use_system_theme AS useSystemTheme
+           FROM profile_theme_settings WHERE profile_id = ?`,
+        )
+        .get(profileId) as
+        | {
+            activeThemeId: string;
+            defaultDarkThemeId: string;
+            defaultLightThemeId: string;
+            useSystemTheme: number;
+          }
+        | undefined;
+      const settings: ThemeSettings =
+        row === undefined
+          ? {
+              activeThemeId: "alfred-light",
+              defaultDarkThemeId: "alfred-dark",
+              defaultLightThemeId: "alfred-light",
+              useSystemTheme: false,
+            }
+          : {
+              activeThemeId: row.activeThemeId,
+              defaultDarkThemeId: row.defaultDarkThemeId,
+              defaultLightThemeId: row.defaultLightThemeId,
+              useSystemTheme: row.useSystemTheme === 1,
+            };
+      const rows = db
+        .prepare(
+          `SELECT theme_id AS id, name, variant, json FROM profile_custom_themes
+           WHERE profile_id = ? ORDER BY name COLLATE NOCASE, theme_id`,
+        )
+        .all(profileId) as unknown as {
+        id: string;
+        name: string;
+        variant: "light" | "dark";
+        json: string;
+      }[];
+      const customThemes: CustomThemeEntry[] = rows.map((entry) => ({
+        id: entry.id,
+        name: entry.name,
+        variant: entry.variant,
+        json: JSON.parse(entry.json) as Record<string, unknown>,
+      }));
+      return { settings, customThemes };
+    },
+    saveThemeSettings(profileId: string, settings: ThemeSettings): ProfileThemeState {
+      db.prepare(
+        `INSERT INTO profile_theme_settings
+           (profile_id, active_theme_id, default_dark_theme_id, default_light_theme_id, use_system_theme)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(profile_id) DO UPDATE SET
+           active_theme_id = excluded.active_theme_id,
+           default_dark_theme_id = excluded.default_dark_theme_id,
+           default_light_theme_id = excluded.default_light_theme_id,
+           use_system_theme = excluded.use_system_theme`,
+      ).run(
+        profileId,
+        settings.activeThemeId,
+        settings.defaultDarkThemeId,
+        settings.defaultLightThemeId,
+        Number(settings.useSystemTheme),
+      );
+      notifyThemeChanged(profileId);
+      return this.themeState(profileId);
+    },
+    upsertCustomTheme(profileId: string, request: SaveCustomThemeRequest): ProfileThemeState {
+      db.prepare(
+        `INSERT INTO profile_custom_themes (profile_id, theme_id, name, variant, json, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(profile_id, theme_id) DO UPDATE SET
+           name = excluded.name,
+           variant = excluded.variant,
+           json = excluded.json,
+           updated_at = excluded.updated_at`,
+      ).run(
+        profileId,
+        request.id,
+        request.name,
+        request.variant,
+        JSON.stringify(request.json),
+        new Date().toISOString(),
+      );
+      if (request.activate === true) {
+        const current = this.themeState(profileId).settings;
+        this.saveThemeSettings(profileId, {
+          ...current,
+          activeThemeId: request.id,
+          useSystemTheme: false,
+        });
+        return this.themeState(profileId);
+      }
+      notifyThemeChanged(profileId);
+      return this.themeState(profileId);
+    },
+    deleteCustomTheme(profileId: string, themeId: string): ProfileThemeState {
+      db.prepare("DELETE FROM profile_custom_themes WHERE profile_id = ? AND theme_id = ?").run(
+        profileId,
+        themeId,
+      );
+      const current = this.themeState(profileId).settings;
+      const fallbackActive =
+        current.activeThemeId === themeId ? "alfred-light" : current.activeThemeId;
+      const fallbackDark =
+        current.defaultDarkThemeId === themeId ? "alfred-dark" : current.defaultDarkThemeId;
+      const fallbackLight =
+        current.defaultLightThemeId === themeId ? "alfred-light" : current.defaultLightThemeId;
+      if (
+        fallbackActive !== current.activeThemeId ||
+        fallbackDark !== current.defaultDarkThemeId ||
+        fallbackLight !== current.defaultLightThemeId
+      ) {
+        return this.saveThemeSettings(profileId, {
+          ...current,
+          activeThemeId: fallbackActive,
+          defaultDarkThemeId: fallbackDark,
+          defaultLightThemeId: fallbackLight,
+        });
+      }
+      notifyThemeChanged(profileId);
+      return this.themeState(profileId);
     },
     /**
      * Whether `profileId` has yet to see the one-time notice that its per-list Standing Approval for

@@ -23,6 +23,7 @@ import { permissionsHttp } from "./permissions-http.ts";
 import { createWorkAdmission } from "./work-admission.ts";
 import { hostUpdateHttp } from "./host-update-http.ts";
 import { createHostReleaseChecker } from "./host-release-checker.ts";
+import { isThemePath, themeHttp } from "./theme-http.ts";
 
 export interface DaemonServerOptions {
   host?: string;
@@ -108,6 +109,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     options.profiles === undefined || hostReleaseChecker === undefined
       ? undefined
       : hostUpdateHttp(options.profiles.store, hostReleaseChecker);
+  const themes = options.profiles === undefined ? undefined : themeHttp(options.profiles.store);
   const webApp = options.webRoot === undefined ? undefined : webAppHandler(options.webRoot);
   const followUps = options.profiles === undefined ? undefined : followUpsHttp(options.profiles);
   const push =
@@ -175,6 +177,14 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       (path === "/auth/permissions" || path.startsWith("/auth/permissions/"))
     ) {
       void permissions(req, path, (status, payload) => {
+        sendJson(res, status, payload);
+      }).catch(() => {
+        sendFailure(res);
+      });
+      return;
+    }
+    if (themes !== undefined && isThemePath(path)) {
+      void themes(req, path, (status, payload) => {
         sendJson(res, status, payload);
       }).catch(() => {
         sendFailure(res);

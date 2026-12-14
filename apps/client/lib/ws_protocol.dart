@@ -2142,6 +2142,7 @@ sealed class DaemonMessage {
       'ack' => DaemonAckMessage.fromJsonObject(map),
       'error' => DaemonErrorMessage.fromJsonObject(map),
       'rules_changed' => DaemonRulesChangedMessage.fromJsonObject(map),
+      'theme_changed' => DaemonThemeChangedMessage.fromJsonObject(map),
       _ => throw FormatException('Unknown daemon message type: $type'),
     };
   }
@@ -2486,6 +2487,36 @@ final class DaemonRulesChangedMessage extends DaemonMessage {
       'type': 'rules_changed',
       'protocolVersion': protocolVersion,
       'change': change.toJson(),
+    };
+  }
+}
+
+/// A Profile's theme settings or custom themes changed on another device.
+final class DaemonThemeChangedMessage extends DaemonMessage {
+  const DaemonThemeChangedMessage({required this.protocolVersion});
+
+  final int protocolVersion;
+
+  static DaemonThemeChangedMessage fromJsonObject(Object? decoded) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{'type', 'protocolVersion'},
+      context: 'theme_changed',
+    );
+    _expectLiteral(map['type'], 'theme_changed', 'theme_changed.type');
+    return DaemonThemeChangedMessage(
+      protocolVersion: _expectPositiveInt(
+        map['protocolVersion'],
+        'theme_changed.protocolVersion',
+      ),
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() {
+    return <String, Object?>{
+      'type': 'theme_changed',
+      'protocolVersion': protocolVersion,
     };
   }
 }

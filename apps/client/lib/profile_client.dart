@@ -390,6 +390,96 @@ class AgentSummary {
   );
 }
 
+/// Per-Profile theme preferences synced across all devices of that Profile.
+class ThemeSettingsData {
+  const ThemeSettingsData({
+    required this.activeThemeId,
+    required this.defaultDarkThemeId,
+    required this.defaultLightThemeId,
+    required this.useSystemTheme,
+  });
+
+  factory ThemeSettingsData.fromJson(Object? value) {
+    final Map<String, Object?> data = value! as Map<String, Object?>;
+    return ThemeSettingsData(
+      activeThemeId: data['activeThemeId']! as String,
+      defaultDarkThemeId: data['defaultDarkThemeId']! as String,
+      defaultLightThemeId: data['defaultLightThemeId']! as String,
+      useSystemTheme: data['useSystemTheme']! as bool,
+    );
+  }
+
+  final String activeThemeId;
+  final String defaultDarkThemeId;
+  final String defaultLightThemeId;
+  final bool useSystemTheme;
+
+  ThemeSettingsData copyWith({
+    String? activeThemeId,
+    String? defaultDarkThemeId,
+    String? defaultLightThemeId,
+    bool? useSystemTheme,
+  }) => ThemeSettingsData(
+    activeThemeId: activeThemeId ?? this.activeThemeId,
+    defaultDarkThemeId: defaultDarkThemeId ?? this.defaultDarkThemeId,
+    defaultLightThemeId: defaultLightThemeId ?? this.defaultLightThemeId,
+    useSystemTheme: useSystemTheme ?? this.useSystemTheme,
+  );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'activeThemeId': activeThemeId,
+    'defaultDarkThemeId': defaultDarkThemeId,
+    'defaultLightThemeId': defaultLightThemeId,
+    'useSystemTheme': useSystemTheme,
+  };
+}
+
+/// A custom or imported theme stored on the daemon for a Profile.
+class CustomThemeEntryData {
+  const CustomThemeEntryData({
+    required this.id,
+    required this.name,
+    required this.variant,
+    required this.json,
+  });
+
+  factory CustomThemeEntryData.fromJson(Object? value) {
+    final Map<String, Object?> data = value! as Map<String, Object?>;
+    return CustomThemeEntryData(
+      id: data['id']! as String,
+      name: data['name']! as String,
+      variant: data['variant']! as String,
+      json: Map<String, dynamic>.from(data['json']! as Map),
+    );
+  }
+
+  final String id;
+  final String name;
+  final String variant;
+  final Map<String, dynamic> json;
+}
+
+/// Full per-Profile theme state returned by `/auth/theme`.
+class ProfileThemeStateData {
+  const ProfileThemeStateData({
+    required this.settings,
+    required this.customThemes,
+  });
+
+  factory ProfileThemeStateData.fromJson(Object? value) {
+    final Map<String, Object?> data = value! as Map<String, Object?>;
+    return ProfileThemeStateData(
+      settings: ThemeSettingsData.fromJson(data['settings']),
+      customThemes: (data['customThemes']! as List<Object?>)
+          .map(CustomThemeEntryData.fromJson)
+          .toList(growable: false),
+    );
+  }
+
+  final ThemeSettingsData settings;
+  final List<CustomThemeEntryData> customThemes;
+}
+
 class ProfileClient {
   ProfileClient(this.baseUri, this.httpClient);
 
@@ -914,6 +1004,54 @@ class ProfileClient {
       body: <String, String>{'username': username, 'password': password},
     );
   }
+
+  Future<ProfileThemeStateData> loadThemeState(String token) async =>
+      ProfileThemeStateData.fromJson(
+        await _request('/auth/theme', token: token),
+      );
+
+  Future<ProfileThemeStateData> saveThemeSettings(
+    String token,
+    ThemeSettingsData settings,
+  ) async => ProfileThemeStateData.fromJson(
+    await _request(
+      '/auth/theme/settings',
+      token: token,
+      body: settings.toJson(),
+    ),
+  );
+
+  Future<ProfileThemeStateData> saveCustomTheme(
+    String token, {
+    required String id,
+    required String name,
+    required String variant,
+    required Map<String, dynamic> json,
+    bool activate = true,
+  }) async => ProfileThemeStateData.fromJson(
+    await _request(
+      '/auth/theme/custom',
+      token: token,
+      body: <String, Object?>{
+        'id': id,
+        'name': name,
+        'variant': variant,
+        'json': json,
+        'activate': activate,
+      },
+    ),
+  );
+
+  Future<ProfileThemeStateData> deleteCustomTheme(
+    String token,
+    String themeId,
+  ) async => ProfileThemeStateData.fromJson(
+    await _request(
+      '/auth/theme/custom/${Uri.encodeComponent(themeId)}',
+      token: token,
+      method: 'DELETE',
+    ),
+  );
 
   Future<Object?> _request(
     String path, {

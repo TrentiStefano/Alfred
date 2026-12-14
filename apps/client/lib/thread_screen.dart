@@ -34,6 +34,8 @@ import 'phone_route.dart';
 import 'push_bridge.dart';
 import 'profile_client.dart';
 import 'shopping_list_screen.dart';
+import 'theme/appearance_section.dart';
+import 'theme/theme_controller.dart';
 import 'trigger_thread.dart';
 import 'trigger_webhook_section.dart';
 import 'triggers.dart';
@@ -56,6 +58,7 @@ class ThreadScreen extends StatefulWidget {
     this.reconnectDelay,
     this.maxReconnectAttempts = 5,
     this.saveAgentAppearance,
+    this.themeController,
     this.toggleTheme,
     this.sessionToken,
     this.owner = false,
@@ -81,6 +84,7 @@ class ThreadScreen extends StatefulWidget {
   final ReconnectDelayBuilder? reconnectDelay;
   final int maxReconnectAttempts;
   final SaveAgentAppearance? saveAgentAppearance;
+  final ThemeController? themeController;
   final VoidCallback? toggleTheme;
   final String? sessionToken;
 
@@ -198,6 +202,7 @@ class _ThreadScreenState extends State<ThreadScreen>
   /// from now on, as of the rules last read. Read again on every rule change.
   Set<String> _standingOffers = const <String>{};
   int? _rulesRevision;
+  int? _themeRevision;
   int _rulesRequest = 0;
 
   @override
@@ -267,6 +272,12 @@ class _ThreadScreenState extends State<ThreadScreen>
     _client.addListener(_syncBadge);
     _client.addListener(_checkVoiceConnection);
     _client.addListener(_onRulesChanged);
+    _themeRevision = _client.themeRevision;
+    if (widget.themeController != null) {
+      unawaited(
+        widget.themeController!.bindSession(_profiles, widget.sessionToken),
+      );
+    }
     _client.addListener(_onRefusedSubmission);
     _client.addListener(_onTriggerThreadChanged);
     _composerController.addListener(_onDraftChanged);
@@ -349,6 +360,10 @@ class _ThreadScreenState extends State<ThreadScreen>
   }
 
   void _onRulesChanged() {
+    if (_profiles != null && _client.themeRevision != _themeRevision) {
+      _themeRevision = _client.themeRevision;
+      unawaited(widget.themeController?.syncFromDaemon());
+    }
     if (_profiles == null || _client.rulesRevision == _rulesRevision) return;
     unawaited(_loadStandingOffers());
   }
@@ -772,6 +787,9 @@ class _ThreadScreenState extends State<ThreadScreen>
           daemonBaseUri: widget.daemonBaseUri,
           httpClient: widget.httpClient,
           toggleTheme: widget.toggleTheme,
+          appearanceSettings: widget.themeController == null
+              ? null
+              : AppearanceSection(controller: widget.themeController!),
           notifications: _notifications,
           desktopUpdates: widget.desktopUpdateSettings,
           hostSettings: _hostSettings(),
@@ -1769,6 +1787,9 @@ class _ThreadScreenState extends State<ThreadScreen>
                 httpClient: widget.httpClient,
                 title: 'Settings',
                 desktopUpdates: widget.desktopUpdateSettings,
+                appearanceSettings: widget.themeController == null
+                    ? null
+                    : AppearanceSection(controller: widget.themeController!),
                 toggleTheme: widget.toggleTheme,
                 onPermissions: _profiles == null
                     ? null

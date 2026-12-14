@@ -22,6 +22,7 @@ class HealthCheckScreen extends StatefulWidget {
     this.httpClient,
     this.title = 'Alfred',
     this.toggleTheme,
+    this.appearanceSettings,
     this.installState,
     this.notifications,
     this.dictationSettings,
@@ -36,6 +37,7 @@ class HealthCheckScreen extends StatefulWidget {
   final http.Client? httpClient;
   final String title;
   final VoidCallback? toggleTheme;
+  final Widget? appearanceSettings;
   final Widget? dictationSettings;
 
   /// Desktop release discovery and explicit installer handoff, when enabled.
@@ -241,6 +243,11 @@ class _HealthCheckScreenState extends State<HealthCheckScreen> {
                       onTap: widget.onConnectors,
                     ),
                   ),
+                ],
+                if (widget.appearanceSettings
+                    case final Widget appearance) ...<Widget>[
+                  const SizedBox(height: 12),
+                  appearance,
                 ],
                 if (widget.hostSettings case final Widget settings) ...<Widget>[
                   const SizedBox(height: 12),

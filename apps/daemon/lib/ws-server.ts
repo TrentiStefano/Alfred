@@ -9,6 +9,7 @@ import {
   createErrorMessage,
   createRulesChangedMessage,
   createSnapshotMessage,
+  createThemeChangedMessage,
   isSupportedProtocolVersion,
   parseClientMessage,
   type ApprovalDecisionMessage,
@@ -129,6 +130,16 @@ export function attachWebSocketServer(
     }
   }
   const stopRuleChanges = profiles?.store.approvals.subscribeRules(sendRuleChange);
+
+  /** A Profile's theme changed: notify every open client of that Profile so it re-fetches `/auth/theme`. */
+  function sendThemeChange(profileId: string): void {
+    for (const conn of connections) {
+      if (!conn.live || conn.profileId !== profileId) continue;
+      if (!authorized(conn)) continue;
+      sendMessage(conn.socket, createThemeChangedMessage());
+    }
+  }
+  const stopThemeChanges = profiles?.store.subscribeTheme(sendThemeChange);
 
   function sendDelta(conn: ConnectionState, delta: ThreadDeltaEvent): void {
     if (!authorized(conn)) return;
@@ -496,6 +507,7 @@ export function attachWebSocketServer(
     close: async () => {
       clearInterval(checkSessions);
       stopRuleChanges?.();
+      stopThemeChanges?.();
       for (const client of wss.clients) {
         if (client.readyState === WebSocket.OPEN || client.readyState === WebSocket.CONNECTING) {
           client.close(1001, "server_shutdown");

@@ -1,13 +1,15 @@
+import 'dart:async';
+
 import 'package:http/http.dart' as http;
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'agent_appearance.dart';
-import 'alfred_theme.dart';
 import 'profile_client.dart';
 import 'profile_screen.dart';
 import 'desktop_updates_platform.dart';
 import 'push_bridge.dart';
+import 'theme/theme_controller.dart';
 import 'thread_screen.dart';
 import 'ws_client.dart';
 
@@ -51,8 +53,32 @@ class AlfredApp extends StatefulWidget {
   State<AlfredApp> createState() => _AlfredAppState();
 }
 
-class _AlfredAppState extends State<AlfredApp> {
-  ThemeMode _themeMode = ThemeMode.light;
+class _AlfredAppState extends State<AlfredApp> with WidgetsBindingObserver {
+  final ThemeController _themeController = ThemeController();
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _themeController.onPlatformBrightnessChanged(
+      WidgetsBinding.instance.platformDispatcher.platformBrightness,
+    );
+    unawaited(_themeController.initialize());
+  }
+
+  @override
+  void didChangePlatformBrightness() {
+    _themeController.onPlatformBrightnessChanged(
+      WidgetsBinding.instance.platformDispatcher.platformBrightness,
+    );
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _themeController.dispose();
+    super.dispose();
+  }
 
   /// The session a `/approvals/<id>` link opened on; a Profile that signs in
   /// after a switch must not land on another Profile's Approval.
@@ -98,11 +124,8 @@ class _AlfredAppState extends State<AlfredApp> {
             reconnectDelay: widget.reconnectDelay,
             maxReconnectAttempts: widget.maxReconnectAttempts,
             saveAgentAppearance: widget.saveAgentAppearance,
-            toggleTheme: () => setState(() {
-              _themeMode = _themeMode == ThemeMode.light
-                  ? ThemeMode.dark
-                  : ThemeMode.light;
-            }),
+            themeController: _themeController,
+            toggleTheme: () => unawaited(_themeController.toggleLightDark()),
             sessionToken: session?.token,
             dictationStorage: switch ((widget.profileStorage, session)) {
               (
@@ -141,14 +164,19 @@ class _AlfredAppState extends State<AlfredApp> {
           ),
       ],
     );
-    return MaterialApp(
-      title: 'Alfred',
-      debugShowCheckedModeBanner: false,
-      localizationsDelegates: GlobalMaterialLocalizations.delegates,
-      theme: alfredTheme(Brightness.light),
-      darkTheme: alfredTheme(Brightness.dark),
-      themeMode: _themeMode,
-      home: widget.profileStorage == null
+    return ListenableBuilder(
+      listenable: _themeController,
+      builder: (BuildContext context, Widget? child) {
+        return MaterialApp(
+          title: 'Alfred',
+          debugShowCheckedModeBanner: false,
+          localizationsDelegates: GlobalMaterialLocalizations.delegates,
+          theme: _themeController.themeData,
+          themeAnimationDuration: const Duration(milliseconds: 240),
+          home: child,
+        );
+      },
+      child: widget.profileStorage == null
           ? thread(null, null, null)
           : ProfileScreen(
               daemonBaseUri: widget.daemonBaseUri,

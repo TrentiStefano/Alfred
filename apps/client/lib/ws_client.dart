@@ -128,6 +128,11 @@ class AlfredWsClient extends ChangeNotifier {
   /// after a reconnect that could have missed one. Views of the rules read them again when it does.
   int get rulesRevision => _rulesRevision;
 
+  int _themeRevision = 0;
+
+  /// Grows whenever the signed-in Profile's theme may have changed on another device.
+  int get themeRevision => _themeRevision;
+
   ThreadConnectionStatus get status => _status;
   ThreadSnapshot? get thread => _thread;
   int? get lastSeq => _lastSeq;
@@ -265,6 +270,9 @@ class AlfredWsClient extends ChangeNotifier {
       case DaemonRulesChangedMessage():
         _rulesRevision += 1;
         notifyListeners();
+      case DaemonThemeChangedMessage():
+        _themeRevision += 1;
+        notifyListeners();
     }
   }
 
@@ -295,6 +303,7 @@ class AlfredWsClient extends ChangeNotifier {
     // A fresh snapshot is the truth: answers sent before it either landed or can be sent again.
     _answering.clear();
     _rulesRevision += 1;
+    _themeRevision += 1;
     _errorMessage = null;
     // A Thread whose last turn failed is still reachable: the connection is fine.
     _status = message.thread.status == ThreadStatus.streaming
