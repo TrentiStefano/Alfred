@@ -44,6 +44,17 @@
         attributes: true,
         attributeFilter: ["content"],
       });
+      window.alfredSetThemeColor = function (hex, isDark) {
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta !== null) meta.setAttribute("content", hex);
+        if (document.documentElement) {
+          document.documentElement.style.backgroundColor = hex;
+          document.documentElement.style.colorScheme = isDark ? "dark" : "light";
+        }
+        if (document.body) {
+          document.body.style.backgroundColor = hex;
+        }
+      };
     })();
   </script>
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">

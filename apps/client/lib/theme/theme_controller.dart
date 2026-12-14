@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../profile_client.dart';
+import 'theme_chrome.dart';
 import 'theme_repository.dart';
 import 'theme_spec.dart';
 import 'vscode_theme_converter.dart';
@@ -244,5 +245,9 @@ class ThemeController extends ChangeNotifier {
     _activeSpec =
         _repository.getTheme(targetId) ?? _repository.getTheme('alfred-light')!;
     _activeThemeData = _activeSpec.toThemeData();
+    updateSystemThemeChrome(
+      _activeThemeData.scaffoldBackgroundColor,
+      brightness,
+    );
   }
 }
