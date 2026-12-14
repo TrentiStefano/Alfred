@@ -84,6 +84,34 @@ export const TriggerEventSourceViewSchema = TriggerEventSourceSchema.extend({
 });
 export type TriggerEventSourceView = z.infer<typeof TriggerEventSourceViewSchema>;
 
+/** The most Triggers a Profile can have. */
+export const TRIGGER_LIMIT_PER_PROFILE = 50;
+
+/** A Trigger that would run more often than this in one hour pauses itself. */
+export const TRIGGER_MAX_RUNS_PER_HOUR = 12;
+
+/** Which new Attachments fire a "New Attachment" Trigger: any, only photos, or only PDFs. */
+export const TriggerAttachmentFilterSchema = z.enum(["any", "photos", "pdfs"]);
+export type TriggerAttachmentFilter = z.infer<typeof TriggerAttachmentFilterSchema>;
+
+/**
+ * One of Alfred's own events, which needs no Connector. "New Attachment" fires when the Profile
+ * adds an Attachment (one made inside a Trigger run never counts), optionally only photos or only
+ * PDFs.
+ */
+export const TriggerAlfredEventSchema = z.strictObject({
+  key: z.literal("new_attachment"),
+  filter: TriggerAttachmentFilterSchema,
+});
+export type TriggerAlfredEvent = z.infer<typeof TriggerAlfredEventSchema>;
+
+/** An Alfred event source as a Profile sees it, with the words to show for it. */
+export const TriggerAlfredEventViewSchema = TriggerAlfredEventSchema.extend({
+  /** Such as "New Attachment (photos)". */
+  label: z.string().min(1),
+});
+export type TriggerAlfredEventView = z.infer<typeof TriggerAlfredEventViewSchema>;
+
 /**
  * What a webhook Trigger waits for: a call to its own URL with its token. It has no settings; the
  * URL and token are the daemon's to make.
@@ -97,7 +125,7 @@ export const TriggerWebhookViewSchema = z.strictObject({
 });
 export type TriggerWebhookView = z.infer<typeof TriggerWebhookViewSchema>;
 
-/** A Profile adds a Trigger for one of its own Agents, on a schedule, a Connector event or a webhook. */
+/** A Profile adds a Trigger for one of its own Agents, on a schedule, a Connector event, an Alfred event or a webhook. */
 export const TriggerCreateRequestSchema = z
   .strictObject({
     name: TriggerNameSchema,
@@ -105,6 +133,8 @@ export const TriggerCreateRequestSchema = z
     instructions: TriggerInstructionsSchema,
     schedule: TriggerScheduleSchema.exactOptional(),
     event: TriggerEventSourceSchema.exactOptional(),
+    /** One of Alfred's own events, such as "New Attachment". */
+    alfredEvent: TriggerAlfredEventSchema.exactOptional(),
     webhook: TriggerWebhookSourceSchema.exactOptional(),
     /** Default `always`. */
     notify: TriggerNotifySchema.exactOptional(),
@@ -115,9 +145,13 @@ export const TriggerCreateRequestSchema = z
   })
   .refine(
     (request) =>
-      [request.schedule, request.event, request.webhook].filter((source) => source !== undefined)
-        .length === 1,
-    { error: "A Trigger has exactly one source: a schedule, a Connector event or a webhook." },
+      [request.schedule, request.event, request.alfredEvent, request.webhook].filter(
+        (source) => source !== undefined,
+      ).length === 1,
+    {
+      error:
+        "A Trigger has exactly one source: a schedule, a Connector event, an Alfred event or a webhook.",
+    },
   );
 export type TriggerCreateRequest = z.infer<typeof TriggerCreateRequestSchema>;
 
@@ -187,7 +221,19 @@ export type TriggerEventCatalog = z.infer<typeof TriggerEventCatalogSchema>;
 export const TriggerRunReasonSchema = z.enum(["scheduled", "manual", "event"]);
 export type TriggerRunReason = z.infer<typeof TriggerRunReasonSchema>;
 
-export const TriggerRunStatusSchema = z.enum(["running", "waiting_approval", "done", "failed"]);
+/**
+ * `missed`: its due time passed while Alfred was off and it waits for "Run now" or "Skip".
+ * `skipped`: it never ran: skipped by the Profile, unanswered until the next due time, or due while
+ * the previous run was still going.
+ */
+export const TriggerRunStatusSchema = z.enum([
+  "running",
+  "waiting_approval",
+  "done",
+  "failed",
+  "missed",
+  "skipped",
+]);
 export type TriggerRunStatus = z.infer<typeof TriggerRunStatusSchema>;
 
 /** One run of a Trigger, as its run card and the Triggers list show it. */
@@ -219,6 +265,8 @@ export const TriggerSchema = z.strictObject({
   schedule: TriggerScheduleSchema.exactOptional(),
   /** Set for a Connector event Trigger. */
   event: TriggerEventSourceViewSchema.exactOptional(),
+  /** Set for an Alfred event Trigger, such as "New Attachment". */
+  alfredEvent: TriggerAlfredEventViewSchema.exactOptional(),
   /** Set for a webhook Trigger; its token is never part of a Trigger. */
   webhook: TriggerWebhookViewSchema.exactOptional(),
   notify: TriggerNotifySchema,
@@ -229,6 +277,8 @@ export const TriggerSchema = z.strictObject({
   threadId: z.string().min(1),
   /** A paused Trigger never runs until it is resumed. */
   paused: z.boolean(),
+  /** Why a Trigger paused itself, in plain words; absent when the Profile paused it. */
+  pausedReason: z.string().min(1).exactOptional(),
   /** A "once" Trigger that has run (or whose time has passed) has nothing left to do. */
   finished: z.boolean(),
   /** When it runs next, or `null` when nothing is due. */
@@ -266,6 +316,23 @@ export const TriggerRunCardSchema = z.strictObject({
   event: TriggerRunEventSchema.exactOptional(),
 });
 export type TriggerRunCard = z.infer<typeof TriggerRunCardSchema>;
+
+/**
+ * A card in a Trigger's Thread for a due time that did not run: `missed` (Alfred was off; the
+ * Profile may run it now or skip it) or `skipped` (the previous run was still going). Whether a
+ * missed card is still open is the run's status, as the Trigger's runs list shows it.
+ */
+export const TriggerNoteCardSchema = z.strictObject({
+  kind: z.enum(["missed", "skipped"]),
+  triggerId: z.string().min(1),
+  runId: z.string().min(1),
+  triggerName: TriggerNameSchema,
+  /** The due time that did not run. */
+  scheduledFor: z.iso.datetime(),
+  /** What the card says, such as "Morning Briefing didn't run at 07:30 (Alfred was off)." */
+  text: z.string().min(1),
+});
+export type TriggerNoteCard = z.infer<typeof TriggerNoteCardSchema>;
 
 /** A finished Trigger run's card posted in the Profile's Main Agent Thread. */
 export const TriggerResultCardSchema = z.strictObject({

@@ -26,6 +26,8 @@ class TriggerRun {
       'waiting_approval',
       'done',
       'failed',
+      'missed',
+      'skipped',
     }.contains(status)) {
       throw FormatException('Unknown run status: $status');
     }
@@ -58,7 +60,8 @@ class TriggerRun {
   final DateTime startedAt;
   final DateTime? finishedAt;
 
-  /// `running`, `waiting_approval`, `done` or `failed`.
+  /// `running`, `waiting_approval`, `done`, `failed`, `missed` (waiting for
+  /// Run now or Skip) or `skipped`.
   final String status;
 
   /// Why a failed run failed, in plain words.
@@ -67,6 +70,8 @@ class TriggerRun {
   bool get running => status == 'running' || status == 'waiting_approval';
   bool get waitingApproval => status == 'waiting_approval';
   bool get failed => status == 'failed';
+  bool get missed => status == 'missed';
+  bool get skipped => status == 'skipped';
 }
 
 /// When a Trigger runs, in the host's time zone: one of `daily`, `weekdays`,
@@ -305,6 +310,39 @@ class TriggerEventChoice {
   };
 }
 
+/// The Alfred event a Trigger waits for, such as "New Attachment (photos)".
+class TriggerAlfredEvent {
+  const TriggerAlfredEvent({required this.filter, required this.label});
+
+  factory TriggerAlfredEvent.fromJson(Object? value) {
+    final Map<String, Object?> data = value! as Map<String, Object?>;
+    return TriggerAlfredEvent(
+      filter: data['filter']! as String,
+      label: data['label']! as String,
+    );
+  }
+
+  /// `any`, `photos` or `pdfs`.
+  final String filter;
+
+  /// Such as "New Attachment (photos)".
+  final String label;
+}
+
+/// The Alfred event a Profile picked in the Add form: "New Attachment" with
+/// its type filter.
+class TriggerAlfredEventChoice {
+  const TriggerAlfredEventChoice({this.filter = 'any'});
+
+  /// `any`, `photos` or `pdfs`.
+  final String filter;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'key': 'new_attachment',
+    'filter': filter,
+  };
+}
+
 /// The fewest minutes between two checks of a polled event.
 const int kMinPollMinutes = 5;
 
@@ -326,6 +364,8 @@ class Trigger {
     this.showContent = false,
     this.schedule,
     this.event,
+    this.alfredEvent,
+    this.pausedReason,
     this.webhookPath,
     this.webhookToken,
     this.nextRunAt,
@@ -336,6 +376,7 @@ class Trigger {
     final Map<String, Object?> data = value! as Map<String, Object?>;
     if (data['schedule'] == null &&
         data['event'] == null &&
+        data['alfredEvent'] == null &&
         data['webhook'] == null) {
       throw const FormatException(
         'A Trigger has a schedule, an event or a webhook.',
@@ -358,6 +399,10 @@ class Trigger {
       event: data['event'] == null
           ? null
           : TriggerEventSource.fromJson(data['event']),
+      alfredEvent: data['alfredEvent'] == null
+          ? null
+          : TriggerAlfredEvent.fromJson(data['alfredEvent']),
+      pausedReason: data['pausedReason'] as String?,
       postInMainChat: data['postInMainChat'] as bool? ?? false,
       threadId: data['threadId']! as String,
       notify: data['notify'] as String? ?? 'always',
@@ -391,6 +436,13 @@ class Trigger {
 
   /// The Connector event it waits for; null for a scheduled Trigger.
   final TriggerEventSource? event;
+
+  /// The Alfred event it waits for, such as "New Attachment"; null otherwise.
+  final TriggerAlfredEvent? alfredEvent;
+
+  /// Why the Trigger paused itself, such as running too often; null when it
+  /// was not paused or the Profile paused it.
+  final String? pausedReason;
 
   /// Where a webhook Trigger is called, relative to the daemon's address;
   /// null for any other Trigger.
@@ -471,6 +523,8 @@ String describeMoment(DateTime moment, {required DateTime now}) {
 /// What the list and the Thread say [trigger] waits for: its schedule, or
 /// its Connector event and how often it is checked.
 String describeSource(Trigger trigger) {
+  final TriggerAlfredEvent? alfred = trigger.alfredEvent;
+  if (alfred != null) return alfred.label;
   final TriggerEventSource? event = trigger.event;
   if (trigger.isWebhook) return 'when its webhook is called';
   if (event == null) return trigger.schedule?.describe() ?? '';
@@ -482,7 +536,9 @@ String describeSource(Trigger trigger) {
 String describeNextRun(Trigger trigger, {required DateTime now}) {
   if (trigger.paused) return 'Next: paused';
   if (trigger.finished) return 'Finished, no next run';
-  if (trigger.event != null) return 'Next: when the event happens';
+  if (trigger.event != null || trigger.alfredEvent != null) {
+    return 'Next: when the event happens';
+  }
   if (trigger.isWebhook) return 'Next: when the webhook is called';
   final DateTime? next = trigger.nextRunAt;
   return next == null
@@ -498,6 +554,8 @@ String describeLastResult(Trigger trigger) {
     'running' => 'Running',
     'waiting_approval' => 'Waiting for Approval',
     'failed' => 'Last run failed',
+    'missed' => 'Missed, waiting for you',
+    'skipped' => 'Last run skipped',
     _ => 'Last run done',
   };
 }

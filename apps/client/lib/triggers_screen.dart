@@ -7,6 +7,7 @@ import 'profile_client.dart';
 import 'trigger_schedule_fields.dart';
 import 'trigger_templates.dart';
 import 'trigger_notify_section.dart';
+import 'trigger_alfred_event_fields.dart';
 import 'trigger_event_picker.dart';
 import 'trigger_webhook_section.dart';
 import 'triggers.dart';
@@ -164,7 +165,8 @@ class _TriggersScreenState extends State<TriggersScreen> {
               title: Text(trigger.name),
               subtitle: Text(
                 '${trigger.agentName}, ${describeSource(trigger)}\n'
-                '${describeNextRun(trigger, now: now)}',
+                '${describeNextRun(trigger, now: now)}'
+                '${trigger.pausedReason == null ? '' : '\n${trigger.pausedReason}'}',
               ),
               isThreeLine: true,
               trailing: Column(
@@ -236,11 +238,26 @@ class _TriggerFormState extends State<TriggerForm> {
 
   /// Whether the Trigger waits for a Connector event rather than a schedule,
   /// and the event picked so far.
-  late bool _onEvent = widget.trigger?.event != null;
+  late bool _onEvent =
+      widget.trigger?.event != null || widget.trigger?.alfredEvent != null;
 
   /// Whether the Trigger waits for a call to its webhook address.
   late bool _onWebhook = widget.trigger?.isWebhook ?? false;
+
+  /// Which source the form is set to, as the source chips name it.
+  String get _source => _onWebhook
+      ? 'webhook'
+      : _onAlfred
+      ? 'alfred'
+      : _onEvent
+      ? 'event'
+      : 'schedule';
   TriggerEventChoice? _event;
+
+  /// Whether the Trigger waits for one of Alfred's own events (New
+  /// Attachment), and the choice made.
+  late bool _onAlfred = widget.trigger?.alfredEvent != null;
+  TriggerAlfredEventChoice _alfredEvent = const TriggerAlfredEventChoice();
   late bool _postInMainChat = widget.trigger?.postInMainChat ?? false;
 
   /// Bumped when a template replaces the schedule, so its fields start over.
@@ -292,7 +309,7 @@ class _TriggerFormState extends State<TriggerForm> {
       _agentId != null &&
       (_onWebhook ||
           (_onEvent
-              ? (widget.trigger != null || _event != null)
+              ? (widget.trigger != null || _onAlfred || _event != null)
               : _schedule != null));
 
   Future<void> _save() async {
@@ -311,7 +328,8 @@ class _TriggerFormState extends State<TriggerForm> {
               agentId: _agentId!,
               instructions: _instructions.text.trim(),
               schedule: _onEvent || _onWebhook ? null : _schedule,
-              event: _onEvent && !_onWebhook ? _event : null,
+              event: _onEvent && !_onAlfred && !_onWebhook ? _event : null,
+              alfredEvent: _onAlfred && !_onWebhook ? _alfredEvent : null,
               webhook: _onWebhook,
               notify: _notify,
               showContent: _showContent,
@@ -351,6 +369,9 @@ class _TriggerFormState extends State<TriggerForm> {
           'unknown_event' ||
           'invalid_parameter' ||
           'invalid_minutes' => 'That event is not available. Pick it again.',
+          'trigger_limit' =>
+            'You have reached the limit of 50 Triggers. Delete one '
+                'before adding another.',
           'invalid_request' =>
             'The Trigger was not accepted. Check the name (up to 80 '
                 'characters) and the instructions (up to 4000).',
@@ -432,29 +453,30 @@ class _TriggerFormState extends State<TriggerForm> {
               ),
               const SizedBox(height: 12),
               if (widget.trigger == null) ...<Widget>[
-                SegmentedButton<String>(
+                // Chips wrap onto a second line on a phone, where four segments don't fit.
+                Wrap(
                   key: const ValueKey<String>('trigger-source'),
-                  segments: const <ButtonSegment<String>>[
-                    ButtonSegment<String>(
-                      value: 'schedule',
-                      label: Text('Schedule'),
-                    ),
-                    ButtonSegment<String>(
-                      value: 'event',
-                      label: Text('Connector event'),
-                    ),
-                    ButtonSegment<String>(
-                      value: 'webhook',
-                      label: Text('Webhook'),
-                    ),
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: <Widget>[
+                    for (final (String value, String label)
+                        in const <(String, String)>[
+                          ('schedule', 'Schedule'),
+                          ('event', 'Connector event'),
+                          ('alfred', 'New Attachment'),
+                          ('webhook', 'Webhook'),
+                        ])
+                      ChoiceChip(
+                        key: ValueKey<String>('trigger-source-$value'),
+                        label: Text(label),
+                        selected: _source == value,
+                        onSelected: (_) => setState(() {
+                          _onAlfred = value == 'alfred';
+                          _onEvent = value == 'event' || _onAlfred;
+                          _onWebhook = value == 'webhook';
+                        }),
+                      ),
                   ],
-                  selected: <String>{
-                    _onWebhook ? 'webhook' : (_onEvent ? 'event' : 'schedule'),
-                  },
-                  onSelectionChanged: (Set<String> chosen) => setState(() {
-                    _onEvent = chosen.single == 'event';
-                    _onWebhook = chosen.single == 'webhook';
-                  }),
                 ),
                 const SizedBox(height: 12),
               ],
@@ -469,6 +491,18 @@ class _TriggerFormState extends State<TriggerForm> {
                   showErrors: _submitted,
                   onChanged: (TriggerSchedule? schedule) =>
                       setState(() => _schedule = schedule),
+                )
+              else if (_onAlfred)
+                TriggerAttachmentFilterField(
+                  key: const ValueKey<String>('trigger-attachment-filter'),
+                  filter:
+                      widget.trigger?.alfredEvent?.filter ??
+                      _alfredEvent.filter,
+                  enabled: widget.trigger == null,
+                  onChanged: (String filter) => setState(
+                    () =>
+                        _alfredEvent = TriggerAlfredEventChoice(filter: filter),
+                  ),
                 )
               else if (widget.trigger == null)
                 TriggerEventPicker(

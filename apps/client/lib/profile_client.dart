@@ -722,7 +722,9 @@ class ProfileClient {
   /// Adds a Trigger on a [schedule], or on a Connector event ([event]):
   /// exactly one of them. Throws [ProfileRequestFailure] with code
   /// `invalid_request`, `unknown_agent`, `connector_not_available`,
-  /// `unknown_event` or `invalid_minutes` when the daemon refuses it.
+  /// `unknown_event`, `invalid_minutes` or `trigger_limit` (the Profile has
+  /// 50 Triggers) when the daemon refuses it. [alfredEvent] is one of Alfred's
+  /// own events, such as "New Attachment".
   Future<Trigger> createTrigger(
     String token, {
     required String name,
@@ -730,6 +732,7 @@ class ProfileClient {
     required String instructions,
     TriggerSchedule? schedule,
     TriggerEventChoice? event,
+    TriggerAlfredEventChoice? alfredEvent,
     bool webhook = false,
     String notify = 'always',
     bool showContent = false,
@@ -745,6 +748,7 @@ class ProfileClient {
         'instructions': instructions,
         'schedule': ?schedule?.toJson(),
         'event': ?event?.toJson(),
+        'alfredEvent': ?alfredEvent?.toJson(),
         if (webhook) 'webhook': <String, Object?>{},
         'notify': notify,
         'showContent': showContent,
@@ -830,6 +834,33 @@ class ProfileClient {
           success: 202,
         ),
       );
+
+  /// Answers a missed run's card with "Run now": the missed due time runs.
+  Future<TriggerRun> runMissedTrigger(
+    String token,
+    String triggerId,
+    String runId,
+  ) async => TriggerRun.fromJson(
+    await _request(
+      '/auth/triggers/$triggerId/runs/$runId/run',
+      token: token,
+      body: <String, Object?>{},
+      success: 202,
+    ),
+  );
+
+  /// Answers a missed run's card with "Skip": the due time is recorded skipped.
+  Future<TriggerRun> skipMissedTrigger(
+    String token,
+    String triggerId,
+    String runId,
+  ) async => TriggerRun.fromJson(
+    await _request(
+      '/auth/triggers/$triggerId/runs/$runId/skip',
+      token: token,
+      body: <String, Object?>{},
+    ),
+  );
 
   /// A Trigger's runs, newest first.
   Future<List<TriggerRun>> loadTriggerRuns(String token, String id) async {

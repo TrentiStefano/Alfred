@@ -966,6 +966,81 @@ class TriggerResultCard {
   };
 }
 
+/// A due time that did not run, as a card in the Trigger's Thread: `missed`
+/// (Alfred was off; Run now or Skip) or `skipped` (the previous run was still
+/// going). Whether a missed card is still open is its run's status, from the
+/// Trigger's runs list.
+class TriggerNoteCard {
+  const TriggerNoteCard({
+    required this.kind,
+    required this.triggerId,
+    required this.runId,
+    required this.triggerName,
+    required this.scheduledFor,
+    required this.text,
+  });
+
+  /// `missed` or `skipped`.
+  final String kind;
+  final String triggerId;
+  final String runId;
+  final String triggerName;
+
+  /// The due time that did not run, as an ISO-8601 timestamp.
+  final String scheduledFor;
+  final String text;
+
+  bool get missed => kind == 'missed';
+
+  static TriggerNoteCard fromJsonObject(Object? decoded, String context) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{
+        'kind',
+        'triggerId',
+        'runId',
+        'triggerName',
+        'scheduledFor',
+        'text',
+      },
+      context: context,
+    );
+    final String kind = _expectNonEmptyString(map['kind'], '$context.kind');
+    if (kind != 'missed' && kind != 'skipped') {
+      throw FormatException('Unknown $context.kind: $kind');
+    }
+    final String scheduledFor = _expectNonEmptyString(
+      map['scheduledFor'],
+      '$context.scheduledFor',
+    );
+    if (DateTime.tryParse(scheduledFor) == null) {
+      throw FormatException(
+        '$context.scheduledFor must be an ISO-8601 timestamp: $scheduledFor',
+      );
+    }
+    return TriggerNoteCard(
+      kind: kind,
+      triggerId: _expectNonEmptyString(map['triggerId'], '$context.triggerId'),
+      runId: _expectNonEmptyString(map['runId'], '$context.runId'),
+      triggerName: _expectNonEmptyString(
+        map['triggerName'],
+        '$context.triggerName',
+      ),
+      scheduledFor: scheduledFor,
+      text: _expectNonEmptyString(map['text'], '$context.text'),
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'kind': kind,
+    'triggerId': triggerId,
+    'runId': runId,
+    'triggerName': triggerName,
+    'scheduledFor': scheduledFor,
+    'text': text,
+  };
+}
+
 class ThreadMessage {
   const ThreadMessage({
     required this.id,
@@ -977,6 +1052,7 @@ class ThreadMessage {
     this.handoff,
     this.triggerRun,
     this.triggerCard,
+    this.triggerNote,
     this.attachments = const <AttachmentRef>[],
   });
 
@@ -995,6 +1071,9 @@ class ThreadMessage {
   /// Set on a finished Trigger run's card posted in the Main Agent Thread.
   final TriggerResultCard? triggerCard;
 
+  /// Set on a missed or skipped due time's card in a Trigger's Thread.
+  final TriggerNoteCard? triggerNote;
+
   /// Photos and files sent with the message.
   final List<AttachmentRef> attachments;
   final String createdAt;
@@ -1011,6 +1090,7 @@ class ThreadMessage {
         'handoff',
         'triggerRun',
         'triggerCard',
+        'triggerNote',
         'attachments',
         'createdAt',
       },
@@ -1056,6 +1136,12 @@ class ThreadMessage {
               map['triggerCard'],
               'ThreadMessage.triggerCard',
             ),
+      triggerNote: map['triggerNote'] == null
+          ? null
+          : TriggerNoteCard.fromJsonObject(
+              map['triggerNote'],
+              'ThreadMessage.triggerNote',
+            ),
       attachments: map['attachments'] == null
           ? const <AttachmentRef>[]
           : _expectAttachmentRefs(
@@ -1075,6 +1161,7 @@ class ThreadMessage {
       if (requestId != null) 'requestId': requestId,
       if (handoff != null) 'handoff': handoff!.toJson(),
       if (triggerRun != null) 'triggerRun': triggerRun!.toJson(),
+      if (triggerNote != null) 'triggerNote': triggerNote!.toJson(),
       if (attachments.isNotEmpty)
         'attachments': <Object?>[
           for (final AttachmentRef attachment in attachments)
@@ -1511,6 +1598,7 @@ sealed class DeltaEvent {
       'queued' => DeltaQueuedEvent.fromJsonObject(map),
       'handoff' => DeltaHandoffEvent.fromJsonObject(map),
       'trigger_card' => DeltaTriggerCardEvent.fromJsonObject(map),
+      'trigger_note' => DeltaTriggerNoteEvent.fromJsonObject(map),
       'activity' => DeltaActivityEvent.fromJsonObject(map),
       'interrupted' => DeltaInterruptedEvent.fromJsonObject(map),
       'follow_ups' => DeltaFollowUpsEvent.fromJsonObject(map),
@@ -1884,6 +1972,60 @@ final class DeltaTriggerCardEvent extends DeltaEvent {
     'kind': 'trigger_card',
     'messageId': messageId,
     'triggerCard': triggerCard.toJson(),
+    'createdAt': createdAt,
+  };
+}
+
+/// A due time that did not run: its card joins the Trigger's Thread.
+final class DeltaTriggerNoteEvent extends DeltaEvent {
+  const DeltaTriggerNoteEvent({
+    required this.messageId,
+    required this.triggerNote,
+    required this.createdAt,
+  });
+
+  final String messageId;
+  final TriggerNoteCard triggerNote;
+  final String createdAt;
+
+  static DeltaTriggerNoteEvent fromJsonObject(Object? decoded) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{
+        'kind',
+        'messageId',
+        'triggerNote',
+        'createdAt',
+      },
+      context: 'delta.trigger_note',
+    );
+    final String createdAt = _expectNonEmptyString(
+      map['createdAt'],
+      'delta.trigger_note.createdAt',
+    );
+    if (DateTime.tryParse(createdAt) == null) {
+      throw FormatException(
+        'delta.trigger_note.createdAt must be an ISO-8601 timestamp: $createdAt',
+      );
+    }
+    return DeltaTriggerNoteEvent(
+      messageId: _expectNonEmptyString(
+        map['messageId'],
+        'delta.trigger_note.messageId',
+      ),
+      triggerNote: TriggerNoteCard.fromJsonObject(
+        map['triggerNote'],
+        'delta.trigger_note.triggerNote',
+      ),
+      createdAt: createdAt,
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+    'kind': 'trigger_note',
+    'messageId': messageId,
+    'triggerNote': triggerNote.toJson(),
     'createdAt': createdAt,
   };
 }

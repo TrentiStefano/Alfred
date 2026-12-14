@@ -31,7 +31,10 @@ import type { ConnectorAttachments } from "./paperless-tools.ts";
 import type { ConnectorAccess, ConnectorExtension, RemoteConnectors } from "./remote-connectors.ts";
 import { SEARXNG_SEARCH_TOOL, agentHasTool, type ToolCatalog } from "./tool-catalog.ts";
 import { REAL_CLOCK, type ConnectorClock } from "./remote-connectors.ts";
+import { createAttachmentEventSource } from "./alfred-events.ts";
 import { createTriggerScheduler } from "./trigger-scheduler.ts";
+import { createTriggerManager, type TriggerManager } from "./trigger-manage.ts";
+import { TRIGGER_TOOL_NAMES } from "./trigger-tools.ts";
 import { hostTimeZone } from "./trigger-schedule.ts";
 import { createEventDirectory, createPollSource, type EventSource } from "./trigger-events.ts";
 import type { NamedEvents } from "./named-events.ts";
@@ -75,6 +78,8 @@ function agentToolsOf(
       .all()
       .filter((tool) => agentHasTool(agent.definition, tool))
       .map((tool) => tool.name),
+    // Only a Main Agent manages Triggers.
+    ...(agent.kind === "main" ? TRIGGER_TOOL_NAMES : []),
     ...remoteTools,
   ];
 }
@@ -100,6 +105,8 @@ function accessOf(
  */
 export type RuntimeAgent = ProfileAgent & {
   delegation?: Delegation;
+  /** A Main Agent's way to manage its Profile's Triggers with its `trigger_*` Tools. */
+  triggerManager?: TriggerManager;
   connectorTools?: readonly ConnectorExtension[];
   /** What the Agent may have now and when that changes, for runtimes built before a change. */
   currentConnectorTools?: () => readonly ConnectorExtension[];
@@ -264,7 +271,9 @@ export function openProfileRuntimes(
         store,
         {
           ...agent,
-          ...(agent.kind === "main" ? { delegation: delegationOf(profileId, agents) } : {}),
+          ...(agent.kind === "main"
+            ? { delegation: delegationOf(profileId, agents), triggerManager }
+            : {}),
           ...(options.remoteConnectors === undefined
             ? {}
             : {
@@ -409,10 +418,25 @@ export function openProfileRuntimes(
     timeZone: options.triggers?.timeZone ?? hostTimeZone(),
     sources: [
       ...(pollSource === undefined ? [] : [pollSource]),
+      createAttachmentEventSource({
+        attachments,
+        store: store.triggers,
+        onError: reportTriggerError,
+      }),
       ...(webhookSource === undefined ? [] : [webhookSource]),
       ...(options.triggers?.sources ?? []),
     ],
     onError: reportTriggerError,
+  });
+
+  const triggerManager = createTriggerManager({
+    store,
+    agentsOf,
+    triggers,
+    triggerClock: options.triggers?.clock ?? REAL_CLOCK,
+    ...(eventDirectory === undefined || pollSource === undefined
+      ? {}
+      : { triggerEvents: { directory: eventDirectory, baseline: (t) => pollSource.baseline(t) } }),
   });
 
   return {
