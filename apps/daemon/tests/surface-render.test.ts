@@ -15,6 +15,7 @@ import {
   ProfileSessionSchema,
   createHelloMessage,
   createSubmitMessage,
+  createSurfaceActionMessage,
   parseDaemonMessage,
   type DaemonMessage,
 } from "@alfred/protocol";
@@ -232,6 +233,113 @@ describe("ui_render Tool, Thread persistence, and WS sync", () => {
     expect(delta.type).toBe("delta");
     if (delta.type === "delta" && delta.event.kind === "surface") {
       expect(delta.event.surface.surfaceId).toBe("surf-sub");
+    }
+  });
+
+  it("updates a Surface in-place via ui_update and dispatches read surface_action without Approval", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "alfred-surface-upd-"));
+    dirs.push(dir);
+    const faux = fauxProvider();
+    const models = createModels();
+    models.setProvider(faux.provider);
+    faux.setResponses([
+      fauxAssistantMessage(
+        fauxToolCall("ui_render", {
+          surfaceId: "surf-filter",
+          root: "col",
+          components: [
+            { id: "col", component: "Column", children: ["tf", "badge", "btn"] },
+            { id: "tf", component: "TextField", path: "query", label: "Filter" },
+            { id: "badge", component: "Badge", text: "All", tone: "neutral" },
+            { id: "btn", component: "Button", label: "Apply", action: { name: "apply_filter" } },
+          ],
+          dataModel: { query: "" },
+        }),
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage("Filter ready."),
+      fauxAssistantMessage(
+        fauxToolCall("ui_update", {
+          surfaceId: "surf-filter",
+          components: [
+            { id: "col", component: "Column", children: ["tf", "badge", "btn"] },
+            { id: "tf", component: "TextField", path: "query", label: "Filter" },
+            { id: "badge", component: "Badge", text: "Filtered: milk", tone: "accent" },
+            { id: "btn", component: "Button", label: "Apply", action: { name: "apply_filter" } },
+          ],
+          dataModel: { count: 2 },
+        }),
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage("Updated in-place."),
+    ]);
+
+    const profiles = openProfileRuntimes(dir, (sqlitePath, profileId, store, agent) =>
+      createPiDurableAgentRuntime({
+        sqlitePath,
+        models,
+        agent,
+        model: { provider: faux.provider.id, modelId: faux.getModel().id },
+        retry: { enabled: false },
+        approvals: { store: store.approvals, notes: store.demoNotes, profileId },
+      }),
+    );
+    runtimes.push(profiles);
+    await profiles.store.bootstrap("owner", "owner-pass-1234");
+    const server = await startDaemonServer({ host: "127.0.0.1", port: 0, profiles });
+    servers.push(server);
+
+    const url = `http://127.0.0.1:${String(server.port)}`;
+    const signInRes = await fetch(`${url}/auth/sign-in`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "owner", password: "owner-pass-1234" }),
+    });
+    const token = ProfileSessionSchema.parse(await signInRes.json()).token;
+
+    const ws1 = await connectWs(`ws://127.0.0.1:${String(server.port)}/ws`, token);
+    await ws1.next((m) => m.type === "snapshot");
+
+    ws1.send(
+      createSubmitMessage({
+        threadId: DEFAULT_MAIN_THREAD_ID,
+        requestId: "req-1",
+        text: "Show filter",
+      }),
+    );
+    await ws1.next((m) => m.type === "delta" && m.event.kind === "surface");
+    await ws1.next((m) => m.type === "delta" && m.event.kind === "turn_finish");
+
+    ws1.send(
+      createSurfaceActionMessage({
+        threadId: DEFAULT_MAIN_THREAD_ID,
+        requestId: "req-act-1",
+        surfaceId: "surf-filter",
+        actionName: "apply_filter",
+        dataModel: { query: "milk" },
+      }),
+    );
+    const ack = await ws1.next((m) => m.type === "ack" && m.requestId === "req-act-1");
+    expect(ack.type).toBe("ack");
+
+    const updDelta = await ws1.next(
+      (m) =>
+        m.type === "delta" &&
+        m.event.kind === "surface_update" &&
+        m.event.surface.dataModel.count === 2,
+    );
+    expect(updDelta.type).toBe("delta");
+    await ws1.next((m) => m.type === "delta" && m.event.kind === "turn_finish");
+
+    // Reconnecting snapshot has a single Surface message with merged dataModel and updated badge.
+    const ws2 = await connectWs(`ws://127.0.0.1:${String(server.port)}/ws`, token);
+    const snap2 = await ws2.next((m) => m.type === "snapshot");
+    if (snap2.type === "snapshot") {
+      const surfaceMsgs = snap2.thread.messages.filter((m) => m.surface !== undefined);
+      expect(surfaceMsgs).toHaveLength(1);
+      expect(surfaceMsgs[0]?.surface?.dataModel).toEqual({ query: "milk", count: 2 });
+      const badge = surfaceMsgs[0]?.surface?.components.find((c) => c.id === "badge");
+      expect(badge?.component === "Badge" ? badge.text : undefined).toBe("Filtered: milk");
     }
   });
 });

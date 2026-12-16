@@ -96,11 +96,23 @@ export const StopMessageSchema = z.strictObject({
 });
 export type StopMessage = z.infer<typeof StopMessageSchema>;
 
+/** Dispatches a Surface Button action and current `dataModel` to the Thread's Agent. */
+export const SurfaceActionMessageSchema = z.strictObject({
+  type: z.literal("surface_action"),
+  threadId: z.string().min(1),
+  requestId: z.string().min(1),
+  surfaceId: z.string().min(1),
+  actionName: z.string().min(1),
+  dataModel: z.record(z.string(), z.json()),
+});
+export type SurfaceActionMessage = z.infer<typeof SurfaceActionMessageSchema>;
+
 export const ClientMessageSchema = z.discriminatedUnion("type", [
   HelloMessageSchema,
   SubmitMessageSchema,
   StopMessageSchema,
   ApprovalDecisionMessageSchema,
+  SurfaceActionMessageSchema,
 ]);
 export type ClientMessage = z.infer<typeof ClientMessageSchema>;
 
@@ -281,6 +293,14 @@ export const DeltaSurfaceEventSchema = z.strictObject({
 });
 export type DeltaSurfaceEvent = z.infer<typeof DeltaSurfaceEventSchema>;
 
+/** An existing Surface in the Thread updated in-place by `surface.surfaceId`. */
+export const DeltaSurfaceUpdateEventSchema = z.strictObject({
+  kind: z.literal("surface_update"),
+  surface: A2uiSurfaceSchema,
+  updatedAt: z.iso.datetime(),
+});
+export type DeltaSurfaceUpdateEvent = z.infer<typeof DeltaSurfaceUpdateEventSchema>;
+
 /** A finished Trigger run's card posted in the Profile's Main Agent Thread. */
 export const DeltaTriggerCardEventSchema = z.strictObject({
   kind: z.literal("trigger_card"),
@@ -329,6 +349,7 @@ export const DeltaEventSchema = z.discriminatedUnion("kind", [
   DeltaQueuedEventSchema,
   DeltaHandoffEventSchema,
   DeltaSurfaceEventSchema,
+  DeltaSurfaceUpdateEventSchema,
   DeltaTriggerCardEventSchema,
   DeltaTriggerNoteEventSchema,
   DeltaActivityEventSchema,
@@ -420,6 +441,24 @@ export function createSubmitMessage(input: {
 /** Create and validate a `stop` frame. */
 export function createStopMessage(input: { threadId: string }): StopMessage {
   return StopMessageSchema.parse({ type: "stop", threadId: input.threadId });
+}
+
+/** Create and validate a `surface_action` frame. */
+export function createSurfaceActionMessage(input: {
+  threadId: string;
+  requestId: string;
+  surfaceId: string;
+  actionName: string;
+  dataModel: Record<string, z.infer<ReturnType<typeof z.json>>>;
+}): SurfaceActionMessage {
+  return SurfaceActionMessageSchema.parse({
+    type: "surface_action",
+    threadId: input.threadId,
+    requestId: input.requestId,
+    surfaceId: input.surfaceId,
+    actionName: input.actionName,
+    dataModel: input.dataModel,
+  });
 }
 
 /** Create and validate a `snapshot` frame. */

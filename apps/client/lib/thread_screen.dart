@@ -1886,7 +1886,20 @@ class _ThreadScreenState extends State<ThreadScreen>
         final HandoffSuggestion? handoff = message.handoff;
         if (handoff != null) return _buildHandoff(handoff);
         if (message.surface case final Map<String, Object?> surface) {
-          return A2uiSurfaceView(surface: surface);
+          final String? surfaceId = surface['surfaceId'] as String?;
+          return A2uiSurfaceView(
+            key: surfaceId == null ? null : ValueKey<String>(surfaceId),
+            surface: surface,
+            onAction: surfaceId == null
+                ? null
+                : (String actionName, Map<String, Object?> dataModel) {
+                    _client.sendSurfaceAction(
+                      surfaceId: surfaceId,
+                      actionName: actionName,
+                      dataModel: dataModel,
+                    );
+                  },
+          );
         }
         if (message.triggerRun case final TriggerRunCard card) {
           return TriggerRunCardView(

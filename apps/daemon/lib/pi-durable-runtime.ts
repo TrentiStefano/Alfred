@@ -29,6 +29,7 @@ import {
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import {
   DEFAULT_MAIN_THREAD_ID,
+  type A2uiSurface,
   type AgentActivity,
   type AttachmentRef,
   type DeltaEvent,
@@ -56,6 +57,7 @@ import {
   type RecordInterruptionInput,
   type SubmitInput,
   type SubmitResult,
+  type SurfaceActionInput,
   type ThreadDeltaEvent,
   type ThreadSubscription,
   type TriggerRunInput,
@@ -70,11 +72,14 @@ import {
   ALFRED_DELEGATION_ENTRY_KIND,
   ALFRED_INTERRUPTION_ENTRY_KIND,
   ALFRED_OWNER_ENTRY_KIND,
+  ALFRED_SURFACE_ACTION_ENTRY_KIND,
   ALFRED_TRIGGER_CARD_ENTRY_KIND,
   ALFRED_TRIGGER_NOTE_ENTRY_KIND,
   ALFRED_TRIGGER_RUN_ENTRY_KIND,
+  applySurfaceProjection,
   interruptionNote,
   interruptionOf,
+  latestSurfaceOf,
   triggerCardOf,
   triggerCardsNote,
   type InterruptionRecord,
@@ -298,6 +303,8 @@ function mapEntriesToMessages(
   modelsInitError: string | undefined,
 ): ThreadMessage[] {
   const messages: ThreadMessage[] = [];
+  const surfaces = new Map<string, A2uiSurface>();
+  const surfaceMessageIndices = new Map<string, number>();
   let lastTerminalAssistantEntryId: number | undefined;
   let lastCreatedAt: string | undefined;
   /** Attachments the Agent created since its last reply, which its next reply shows. */
@@ -331,6 +338,8 @@ function mapEntriesToMessages(
         createdAt: projected.createdAt,
       });
     } else if (projected.kind === "surface") {
+      applySurfaceProjection(surfaces, projected);
+      surfaceMessageIndices.set(projected.surface.surfaceId, messages.length);
       messages.push({
         id: projected.messageId,
         role: "agent",
@@ -339,6 +348,19 @@ function mapEntriesToMessages(
         surface: projected.surface,
         createdAt: projected.createdAt,
       });
+    } else if (projected.kind === "surface_update" || projected.kind === "surface_action") {
+      const updated = applySurfaceProjection(surfaces, projected);
+      const targetId =
+        projected.kind === "surface_update"
+          ? projected.surface.surfaceId
+          : projected.surfaceAction.surfaceId;
+      const idx = surfaceMessageIndices.get(targetId);
+      if (updated !== undefined && idx !== undefined) {
+        const existingMsg = messages[idx];
+        if (existingMsg !== undefined) {
+          messages[idx] = { ...existingMsg, surface: updated };
+        }
+      }
     } else if (projected.kind === "trigger_note") {
       messages.push({
         id: projected.messageId,
@@ -540,6 +562,7 @@ export async function createPiDurableAgentRuntime(
   const registry = createRegistry();
   /** The Thread each open conversation serves; calls in an unlisted one belong to the Agent's own. */
   const conversationThreads = new Map<string, string>();
+  const conversationsById = new Map<string, Conversation>();
   const unattendedThreads = new Map<string, number>();
   const enterUnattended = (threadId: string) => {
     unattendedThreads.set(threadId, (unattendedThreads.get(threadId) ?? 0) + 1);
@@ -624,8 +647,20 @@ export async function createPiDurableAgentRuntime(
       ),
     );
   }
-  // Every Agent can render general A2UI Surfaces in its Thread.
-  registry.install(createSurfaceTool());
+  // Every Agent can render and update general A2UI Surfaces in-place in its Thread.
+  registry.install(
+    createSurfaceTool(async (surfaceId, conversationId) => {
+      let target = conversationsById.get(conversationId);
+      if (target === undefined) {
+        const numericId = Number(conversationId);
+        if (Number.isInteger(numericId)) {
+          target = await harness.conversation(numericId as ConversationId, BACKGROUND_CONTEXT);
+        }
+      }
+      if (target === undefined) return undefined;
+      return latestSurfaceOf(await readAllEntries(target), surfaceId);
+    }),
+  );
   // Only a Main Agent suggests a Handoff, to any of its Profile's Subagents.
   const handoffTargets = agentId === MAIN_AGENT_ID ? (options.agent?.subagents ?? []) : [];
   if (handoffTargets.length > 0) {
@@ -802,6 +837,7 @@ export async function createPiDurableAgentRuntime(
     });
 
     conversationThreads.set(String(conversation.id), threadId);
+    conversationsById.set(String(conversation.id), conversation);
     let cachedEntries: EntryRecord[] =
       watch.value.before !== undefined
         ? await readAllEntries(conversation)
@@ -821,6 +857,7 @@ export async function createPiDurableAgentRuntime(
     let cachedActivity = activityOf(cachedLive);
     /** Attachments the Agent created since its last reply, which its next reply shows. */
     let createdAttachments: AttachmentRef[] = [];
+    const surfaces = new Map<string, A2uiSurface>();
 
     // Seed state from persisted transcript before starting the live watcher.
     for (const entry of cachedEntries) {
@@ -830,7 +867,11 @@ export async function createPiDurableAgentRuntime(
       if (projected === undefined || projected.kind === "interruption") {
         continue;
       }
+      applySurfaceProjection(surfaces, projected);
       lastCreatedAt = projected.createdAt;
+      if (projected.kind === "owner") {
+        continue;
+      }
       if (projected.kind === "agent") {
         lastTerminalAssistantEntryId = projected.entryId;
         if (projected.status === "complete") createdAttachments = [];
@@ -927,12 +968,25 @@ export async function createPiDurableAgentRuntime(
         }
 
         if (projected.kind === "surface") {
+          applySurfaceProjection(surfaces, projected);
           emitDelta({
             kind: "surface",
             messageId: projected.messageId,
             surface: projected.surface,
             createdAt: projected.createdAt,
           });
+          continue;
+        }
+
+        if (projected.kind === "surface_update" || projected.kind === "surface_action") {
+          const updated = applySurfaceProjection(surfaces, projected);
+          if (updated !== undefined) {
+            emitDelta({
+              kind: "surface_update",
+              surface: updated,
+              updatedAt: projected.createdAt,
+            });
+          }
           continue;
         }
 
@@ -1409,6 +1463,79 @@ export async function createPiDurableAgentRuntime(
     }
   }
 
+  async function admitMainThreadInput(options: {
+    threadId: string;
+    requestId: string;
+    readOnlyMessage: string;
+    promptText: string;
+    entryKind: string;
+    entryData: (hasContextNote: boolean) => Exclude<EntryRecord["data"], undefined>;
+    attachments?: SubmitInput["attachments"];
+  }): Promise<SubmitResult> {
+    if (options.threadId !== mainThreadId) {
+      await viewFor(options.threadId, options.requestId);
+      throw new AgentRuntimeError("invalid_state", options.readOnlyMessage, {
+        threadId: options.threadId,
+        requestId: options.requestId,
+      });
+    }
+
+    await ensureModelsLoaded();
+    const attachments = options.attachments;
+    if (attachments?.hasImages === true && !modelSeesImages()) {
+      throw new AgentRuntimeError("attachment_refused", MODEL_CANNOT_SEE_IMAGES, {
+        threadId: options.threadId,
+        requestId: options.requestId,
+      });
+    }
+
+    const interrupted = await unheardReply();
+    const triggerCards = agentId === MAIN_AGENT_ID ? await unseenTriggerCards() : [];
+    const contextNotes = [
+      ...(interrupted === undefined ? [] : [interruptionNote(interrupted)]),
+      ...(triggerCards.length === 0 ? [] : [triggerCardsNote(triggerCards)]),
+    ];
+    const note = contextNotes.length === 0 ? undefined : contextNotes.join("\n\n");
+    const said = note === undefined ? options.promptText : `${note}\n\n${options.promptText}`;
+    const admission = await conversation.commit(async (tx) => {
+      const existing = await tx.submissionByRequest(conversation.id, options.requestId);
+      if (existing !== undefined) {
+        if (existing.type !== "input") {
+          throw new AgentRuntimeError(
+            "invalid_state",
+            `Request "${options.requestId}" already identifies a non-input submission.`,
+            { threadId: options.threadId, requestId: options.requestId },
+          );
+        }
+        return { submissionId: existing.id, deduplicated: true };
+      }
+
+      const submissionId = await conversation.admit(tx, {
+        type: "input",
+        content:
+          attachments === undefined
+            ? said
+            : [
+                ...(said.trim().length > 0 ? [{ type: "text" as const, text: said }] : []),
+                ...attachments.content,
+              ],
+        requestId: options.requestId,
+        entry: {
+          kind: options.entryKind,
+          data: options.entryData(note !== undefined),
+        },
+      });
+      return { submissionId, deduplicated: false };
+    }, BACKGROUND_CONTEXT);
+
+    return {
+      threadId: options.threadId,
+      requestId: options.requestId,
+      submissionId: String(admission.submissionId),
+      deduplicated: admission.deduplicated,
+    };
+  }
+
   let closePromise: Promise<void> | undefined;
 
   return {
@@ -1424,75 +1551,46 @@ export async function createPiDurableAgentRuntime(
     },
 
     async submit(input: SubmitInput): Promise<SubmitResult> {
-      if (input.threadId !== mainThreadId) {
-        await viewFor(input.threadId, input.requestId);
-        throw new AgentRuntimeError(
-          "invalid_state",
-          "This Thread is read-only: it shows the questions the Main Agent delegated.",
-          { threadId: input.threadId, requestId: input.requestId },
-        );
-      }
-
-      await ensureModelsLoaded();
-      const attachments = input.attachments;
-      if (attachments?.hasImages === true && !modelSeesImages()) {
-        throw new AgentRuntimeError("attachment_refused", MODEL_CANNOT_SEE_IMAGES, {
-          threadId: input.threadId,
-          requestId: input.requestId,
-        });
-      }
-
-      const interrupted = await unheardReply();
-      const triggerCards = agentId === MAIN_AGENT_ID ? await unseenTriggerCards() : [];
-      const contextNotes = [
-        ...(interrupted === undefined ? [] : [interruptionNote(interrupted)]),
-        ...(triggerCards.length === 0 ? [] : [triggerCardsNote(triggerCards)]),
-      ];
-      const note = contextNotes.length === 0 ? undefined : contextNotes.join("\n\n");
-      const said = note === undefined ? input.text : `${note}\n\n${input.text}`;
-      const admission = await conversation.commit(async (tx) => {
-        const existing = await tx.submissionByRequest(conversation.id, input.requestId);
-        if (existing !== undefined) {
-          if (existing.type !== "input") {
-            throw new AgentRuntimeError(
-              "invalid_state",
-              `Request "${input.requestId}" already identifies a non-input submission.`,
-              { threadId: input.threadId, requestId: input.requestId },
-            );
-          }
-          return { submissionId: existing.id, deduplicated: true };
-        }
-
-        const submissionId = await conversation.admit(tx, {
-          type: "input",
-          content:
-            attachments === undefined
-              ? said
-              : [
-                  ...(said.trim().length > 0 ? [{ type: "text" as const, text: said }] : []),
-                  ...attachments.content,
-                ],
-          requestId: input.requestId,
-          entry: {
-            kind: ALFRED_OWNER_ENTRY_KIND,
-            // The Thread shows what the Owner said and sent; the note is only for the Agent.
-            data:
-              attachments !== undefined
-                ? { requestId: input.requestId, text: input.text, attachments: attachments.refs }
-                : note === undefined
-                  ? { requestId: input.requestId }
-                  : { requestId: input.requestId, text: input.text },
-          },
-        });
-        return { submissionId, deduplicated: false };
-      }, BACKGROUND_CONTEXT);
-
-      return {
+      return admitMainThreadInput({
         threadId: input.threadId,
         requestId: input.requestId,
-        submissionId: String(admission.submissionId),
-        deduplicated: admission.deduplicated,
-      };
+        readOnlyMessage:
+          "This Thread is read-only: it shows the questions the Main Agent delegated.",
+        promptText: input.text,
+        entryKind: ALFRED_OWNER_ENTRY_KIND,
+        // The Thread shows what the Owner said and sent; the note is only for the Agent.
+        entryData: (hasNote) =>
+          input.attachments !== undefined
+            ? {
+                requestId: input.requestId,
+                text: input.text,
+                attachments: input.attachments.refs,
+              }
+            : hasNote
+              ? { requestId: input.requestId, text: input.text }
+              : { requestId: input.requestId },
+        ...(input.attachments !== undefined ? { attachments: input.attachments } : {}),
+      });
+    },
+
+    async submitSurfaceAction(input: SurfaceActionInput): Promise<SubmitResult> {
+      const actionPrompt = `[Surface action "${input.actionName}" on "${input.surfaceId}" with dataModel: ${JSON.stringify(input.dataModel)}]`;
+      return admitMainThreadInput({
+        threadId: input.threadId,
+        requestId: input.requestId,
+        readOnlyMessage:
+          "This Thread is read-only: Surface actions require the Agent's main Thread.",
+        promptText: actionPrompt,
+        entryKind: ALFRED_SURFACE_ACTION_ENTRY_KIND,
+        entryData: () => ({
+          requestId: input.requestId,
+          surfaceAction: {
+            surfaceId: input.surfaceId,
+            actionName: input.actionName,
+            dataModel: input.dataModel,
+          },
+        }),
+      });
     },
 
     async recordInterruption(input: RecordInterruptionInput): Promise<{ deduplicated: boolean }> {

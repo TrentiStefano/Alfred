@@ -19,7 +19,12 @@ import {
   type RuleChange,
   type ThreadSnapshot,
 } from "@alfred/protocol";
-import { AgentRuntimeError, type AgentRuntime, type ThreadDeltaEvent } from "./agent-runtime.ts";
+import {
+  AgentRuntimeError,
+  type AgentRuntime,
+  type SubmitResult,
+  type ThreadDeltaEvent,
+} from "./agent-runtime.ts";
 import { answerApproval as answerProfileApproval } from "./approval-answers.ts";
 import {
   AttachmentRefusalError,
@@ -381,27 +386,45 @@ export function attachWebSocketServer(
 
     conn.submittingCount += 1;
     try {
-      let attachments: MessageAttachments | undefined;
-      if (message.attachments !== undefined) {
-        if (profiles?.attachments === undefined || conn.profileId === undefined) {
-          throw new AttachmentRefusalError("not_found", "Attachments aren't available here.");
+      let result: SubmitResult;
+      if (message.type === "surface_action") {
+        if (conn.runtime.submitSurfaceAction === undefined) {
+          throw new AgentRuntimeError(
+            "invalid_state",
+            "Surface actions are not supported by this runtime.",
+            { threadId: message.threadId, requestId: message.requestId },
+          );
         }
-        attachments = profiles.attachments.forMessage(conn.profileId, message.attachments);
-      }
-      const result = await conn.runtime.submit({
-        threadId: message.threadId,
-        requestId: message.requestId,
-        text: message.text,
-        ...(attachments !== undefined ? { attachments } : {}),
-      });
-      // Sent in a Subagent's Thread, and accepted: from now on that Subagent may read them too.
-      if (
-        message.attachments !== undefined &&
-        profiles?.attachments !== undefined &&
-        conn.profileId !== undefined &&
-        conn.agent?.kind === "sub"
-      ) {
-        profiles.attachments.grant(conn.profileId, conn.agent.id, message.attachments);
+        result = await conn.runtime.submitSurfaceAction({
+          threadId: message.threadId,
+          requestId: message.requestId,
+          surfaceId: message.surfaceId,
+          actionName: message.actionName,
+          dataModel: message.dataModel,
+        });
+      } else {
+        let attachments: MessageAttachments | undefined;
+        if (message.attachments !== undefined) {
+          if (profiles?.attachments === undefined || conn.profileId === undefined) {
+            throw new AttachmentRefusalError("not_found", "Attachments aren't available here.");
+          }
+          attachments = profiles.attachments.forMessage(conn.profileId, message.attachments);
+        }
+        result = await conn.runtime.submit({
+          threadId: message.threadId,
+          requestId: message.requestId,
+          text: message.text,
+          ...(attachments !== undefined ? { attachments } : {}),
+        });
+        // Sent in a Subagent's Thread, and accepted: from now on that Subagent may read them too.
+        if (
+          message.attachments !== undefined &&
+          profiles?.attachments !== undefined &&
+          conn.profileId !== undefined &&
+          conn.agent?.kind === "sub"
+        ) {
+          profiles.attachments.grant(conn.profileId, conn.agent.id, message.attachments);
+        }
       }
       if (!authorized(conn)) return;
       sendMessage(

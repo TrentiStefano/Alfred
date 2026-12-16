@@ -14,6 +14,7 @@ import {
 import {
   AttachmentRefSchema,
   InterruptionSchema,
+  SurfaceActionMessageSchema,
   TriggerResultCardSchema,
   TriggerNoteCardSchema,
   TriggerRunCardSchema,
@@ -25,11 +26,12 @@ import {
   type HandoffSuggestion,
   type Interruption,
   type QueuedMessage,
+  type SurfaceActionMessage,
 } from "@alfred/protocol";
 import { ATTACHMENT_CREATE_TOOL_NAME, createdAttachmentsOf } from "./attachment-tools.ts";
 import { isAttachDocumentTool } from "./paperless-tools.ts";
 import { HANDOFF_TOOL_NAME, handoffOf } from "./handoff-tool.ts";
-import { UI_RENDER_TOOL_NAME, surfaceOf } from "./surface-tool.ts";
+import { UI_RENDER_TOOL_NAME, UI_UPDATE_TOOL_NAME, surfaceOf } from "./surface-tool.ts";
 import { sanitizeErrorMessage } from "./sanitize-error.ts";
 
 /** Entry kind Alfred uses when it admits an Owner message into a Pi Durable conversation. */
@@ -52,6 +54,28 @@ export const ALFRED_TRIGGER_NOTE_ENTRY_KIND = "alfred.trigger-note";
  * Profile's next turn is added to that turn's text.
  */
 export const ALFRED_INTERRUPTION_ENTRY_KIND = "alfred.interruption";
+
+/** Entry kind Alfred uses when the Owner triggers an interactive action from an A2UI Surface. */
+export const ALFRED_SURFACE_ACTION_ENTRY_KIND = "alfred.surface-action";
+
+const SurfaceActionEntrySchema = SurfaceActionMessageSchema.pick({
+  surfaceId: true,
+  actionName: true,
+  dataModel: true,
+});
+
+export interface SurfaceActionRecord {
+  surfaceId: string;
+  actionName: string;
+  dataModel: SurfaceActionMessage["dataModel"];
+}
+
+/** Extracts a Surface action payload stored on an `alfred.surface-action` entry's data. */
+export function surfaceActionOf(data: EntryRecord["data"]): SurfaceActionRecord | undefined {
+  if (typeof data !== "object" || data === null || Array.isArray(data)) return undefined;
+  const parsed = SurfaceActionEntrySchema.safeParse(data.surfaceAction);
+  return parsed.success ? parsed.data : undefined;
+}
 
 /** The data of an interruption entry: the marker's position and the sentence it follows. */
 export interface InterruptionRecord extends Interruption {
@@ -118,6 +142,22 @@ export type ProjectedEntry =
       entryId: number;
       messageId: string;
       surface: A2uiSurface;
+      createdAt: string;
+    }
+  | {
+      /** An in-place A2UI Surface update produced by `ui_update`. */
+      kind: "surface_update";
+      entryId: number;
+      messageId: string;
+      surface: A2uiSurface;
+      createdAt: string;
+    }
+  | {
+      /** An Owner-triggered Surface action carrying updated local `dataModel` values. */
+      kind: "surface_action";
+      entryId: number;
+      messageId: string;
+      surfaceAction: SurfaceActionRecord;
       createdAt: string;
     }
   | {
@@ -290,6 +330,20 @@ export function projectEntry(entry: EntryRecord): ProjectedEntry | undefined {
           createdAt: triggerNote.scheduledFor,
         };
   }
+  if (entry.kind === ALFRED_SURFACE_ACTION_ENTRY_KIND) {
+    const ownerMsg = entry.model?.[0];
+    const surfaceAction = surfaceActionOf(entry.data);
+    if (ownerMsg?.role !== "user" || surfaceAction === undefined) {
+      return undefined;
+    }
+    return {
+      kind: "surface_action",
+      entryId: entry.id,
+      messageId: entryMessageId(entry),
+      surfaceAction,
+      createdAt: new Date(ownerMsg.timestamp).toISOString(),
+    };
+  }
   if (
     entry.kind === ALFRED_OWNER_ENTRY_KIND ||
     entry.kind === ALFRED_DELEGATION_ENTRY_KIND ||
@@ -338,6 +392,18 @@ export function projectEntry(entry: EntryRecord): ProjectedEntry | undefined {
         ? undefined
         : {
             kind: "surface",
+            entryId: entry.id,
+            messageId: entryMessageId(entry),
+            surface,
+            createdAt: new Date(result.timestamp).toISOString(),
+          };
+    }
+    if (result.toolName === UI_UPDATE_TOOL_NAME) {
+      const surface = surfaceOf(result.details);
+      return surface === undefined
+        ? undefined
+        : {
+            kind: "surface_update",
             entryId: entry.id,
             messageId: entryMessageId(entry),
             surface,
@@ -474,4 +540,45 @@ export function projectQueued(inbox: InboxState | undefined): QueuedMessage[] {
     });
   }
   return queued;
+}
+
+/**
+ * Applies a projected `surface`, `surface_update`, or `surface_action` entry to the current
+ * `surfaceId -> A2uiSurface` map, returning the resulting Surface when one was created or updated.
+ */
+export function applySurfaceProjection(
+  surfaces: Map<string, A2uiSurface>,
+  projected: ProjectedEntry,
+): A2uiSurface | undefined {
+  if (projected.kind === "surface" || projected.kind === "surface_update") {
+    surfaces.set(projected.surface.surfaceId, projected.surface);
+    return projected.surface;
+  }
+  if (projected.kind === "surface_action") {
+    const existing = surfaces.get(projected.surfaceAction.surfaceId);
+    if (existing === undefined) return undefined;
+    const updated: A2uiSurface = {
+      ...existing,
+      dataModel: {
+        ...existing.dataModel,
+        ...projected.surfaceAction.dataModel,
+      },
+    };
+    surfaces.set(updated.surfaceId, updated);
+    return updated;
+  }
+  return undefined;
+}
+
+/** Scans projected entries in chronological order for the latest state of `surfaceId`. */
+export function latestSurfaceOf(
+  entries: readonly EntryRecord[],
+  surfaceId: string,
+): A2uiSurface | undefined {
+  const surfaces = new Map<string, A2uiSurface>();
+  for (const entry of entries) {
+    const projected = projectEntry(entry);
+    if (projected !== undefined) applySurfaceProjection(surfaces, projected);
+  }
+  return surfaces.get(surfaceId);
 }
