@@ -577,6 +577,9 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
         this.saveThemeSettings(profileId, {
           ...current,
           activeThemeId: request.id,
+          defaultLightThemeId:
+            request.variant === "light" ? request.id : current.defaultLightThemeId,
+          defaultDarkThemeId: request.variant === "dark" ? request.id : current.defaultDarkThemeId,
           useSystemTheme: false,
         });
         return this.themeState(profileId);

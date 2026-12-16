@@ -10,11 +10,11 @@ const INDEX_HTML_PATH = resolve(
 const INDEX_HTML = readFileSync(INDEX_HTML_PATH, "utf8");
 
 describe("iPhone status-bar configuration in web/index.html", () => {
-  it("uses default status-bar style (dark indicators), theme-color #f1f3f7, and viewport-fit=cover", () => {
+  it("uses black-translucent status-bar style, theme-color #f1f3f7, and viewport-fit=cover", () => {
     expect(INDEX_HTML).toMatch(/<meta\s+name="viewport"\s+content="[^"]*viewport-fit=cover[^"]*"/);
     expect(INDEX_HTML).toMatch(/<meta\s+name="theme-color"\s+content="#f1f3f7"/);
     expect(INDEX_HTML).toMatch(
-      /<meta\s+name="apple-mobile-web-app-status-bar-style"\s+content="default"/,
+      /<meta\s+name="apple-mobile-web-app-status-bar-style"\s+content="black-translucent"/,
     );
   });
 

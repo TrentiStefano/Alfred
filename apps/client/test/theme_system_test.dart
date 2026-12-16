@@ -190,4 +190,23 @@ void main() {
     );
     expect(find.text('Tokyo Test'), findsWidgets);
   });
+
+  test('toggleLightDark preserves chosen light and dark themes', () async {
+    final repo = ThemeRepository()
+      ..setCustomThemes(<ThemeSpec>[
+        ThemeSpec(id: 'custom-light', name: 'Custom Light', variant: 'light'),
+        ThemeSpec(id: 'custom-dark', name: 'Custom Dark', variant: 'dark'),
+      ]);
+    final controller = ThemeController(repository: repo);
+
+    await controller.selectTheme('custom-light');
+    await controller.selectTheme('custom-dark');
+    expect(controller.activeSpec.id, 'custom-dark');
+
+    await controller.toggleLightDark();
+    expect(controller.activeSpec.id, 'custom-light');
+
+    await controller.toggleLightDark();
+    expect(controller.activeSpec.id, 'custom-dark');
+  });
 }

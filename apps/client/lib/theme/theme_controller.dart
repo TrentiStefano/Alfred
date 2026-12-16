@@ -107,8 +107,19 @@ class ThemeController extends ChangeNotifier {
   }
 
   Future<void> selectTheme(String themeId) async {
+    final selected = _repository.getTheme(themeId);
+    final isLight = selected?.variant == 'light';
     await _updateSettings(
-      _settings.copyWith(activeThemeId: themeId, useSystemTheme: false),
+      _settings.copyWith(
+        activeThemeId: themeId,
+        defaultLightThemeId: selected != null && isLight
+            ? themeId
+            : _settings.defaultLightThemeId,
+        defaultDarkThemeId: selected != null && !isLight
+            ? themeId
+            : _settings.defaultDarkThemeId,
+        useSystemTheme: false,
+      ),
     );
   }
 
@@ -160,8 +171,15 @@ class ThemeController extends ChangeNotifier {
           spec,
         ]);
         if (activate) {
+          final isLight = spec.variant == 'light';
           _settings = _settings.copyWith(
             activeThemeId: spec.id,
+            defaultLightThemeId: isLight
+                ? spec.id
+                : _settings.defaultLightThemeId,
+            defaultDarkThemeId: !isLight
+                ? spec.id
+                : _settings.defaultDarkThemeId,
             useSystemTheme: false,
           );
         }
