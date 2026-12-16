@@ -355,12 +355,23 @@ export const RulesChangedMessageSchema = z.strictObject({
 });
 export type RulesChangedMessage = z.infer<typeof RulesChangedMessageSchema>;
 
+/**
+ * A Profile's theme settings or custom themes changed on another device. Sent to every open client
+ * for that Profile; each client re-fetches `GET /auth/theme`.
+ */
+export const ThemeChangedMessageSchema = z.strictObject({
+  type: z.literal("theme_changed"),
+  protocolVersion: z.number().int().positive(),
+});
+export type ThemeChangedMessage = z.infer<typeof ThemeChangedMessageSchema>;
+
 export const DaemonMessageSchema = z.discriminatedUnion("type", [
   SnapshotMessageSchema,
   DeltaMessageSchema,
   AckMessageSchema,
   ErrorMessageSchema,
   RulesChangedMessageSchema,
+  ThemeChangedMessageSchema,
 ]);
 export type DaemonMessage = z.infer<typeof DaemonMessageSchema>;
 
@@ -475,6 +486,16 @@ export function createRulesChangedMessage(input: {
     type: "rules_changed",
     protocolVersion: input.protocolVersion ?? PROTOCOL_VERSION,
     change: input.change,
+  });
+}
+
+/** Create and validate a `theme_changed` frame. */
+export function createThemeChangedMessage(
+  input: { protocolVersion?: number } = {},
+): ThemeChangedMessage {
+  return ThemeChangedMessageSchema.parse({
+    type: "theme_changed",
+    protocolVersion: input.protocolVersion ?? PROTOCOL_VERSION,
   });
 }
 

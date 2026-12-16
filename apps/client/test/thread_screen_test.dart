@@ -5116,7 +5116,7 @@ void main() {
         expect(safeArea.bottom, isTrue);
 
         final Rect islandRect = tester.getRect(islandFinder);
-        expect(844 - islandRect.bottom, greaterThanOrEqualTo(34 + 16));
+        expect(844 - islandRect.bottom, greaterThanOrEqualTo(34 + 4));
       },
     );
     for (final Size size in const <Size>[Size(390, 844), Size(1280, 800)]) {

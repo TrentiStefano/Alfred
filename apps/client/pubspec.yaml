@@ -74,6 +74,7 @@ flutter:
     - assets/avatars/
     - assets/fonts/inter/OFL.txt
     - assets/launcher.png
+    - assets/themes/
   fonts:
     - family: Inter
       fonts:

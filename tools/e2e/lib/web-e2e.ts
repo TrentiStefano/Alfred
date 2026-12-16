@@ -236,7 +236,7 @@ async function runViewportScenario(
       }))()`);
       assert.match(statusMeta.viewport ?? "", /viewport-fit=cover/);
       assert.equal(statusMeta.themeColor, "#f1f3f7");
-      assert.equal(statusMeta.barStyle, "default");
+      assert.equal(statusMeta.barStyle, "black-translucent");
       assert.equal(statusMeta.bodyBg, "rgb(241, 243, 247)");
     }
     process.stdout.write(`  ✔ [${profile.name}] initial hello -> snapshot Connected\n`);
