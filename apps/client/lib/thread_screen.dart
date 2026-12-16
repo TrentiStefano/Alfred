@@ -2373,10 +2373,11 @@ class _ThreadScreenState extends State<ThreadScreen>
     final bool morphToStop = canStop && !_hasPending;
     final bool showStopPill = canStop && _hasPending;
     final Widget? attach = _attachButton(enabled: canSubmit, phone: false);
+    final double bottomInset = MediaQuery.paddingOf(context).bottom;
     return SafeArea(
       top: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+        padding: EdgeInsets.fromLTRB(16, 8, 16, bottomInset > 0 ? 4 : 16),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -3761,10 +3762,11 @@ class _DelegatedNote extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final double bottomInset = MediaQuery.paddingOf(context).bottom;
     return SafeArea(
       top: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+        padding: EdgeInsets.fromLTRB(16, 8, 16, bottomInset > 0 ? 4 : 16),
         child: Text(
           'Read-only: the questions $mainAgentName delegated to $agentName, and its answers.',
           style: Theme.of(context).textTheme.bodySmall,
