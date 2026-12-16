@@ -112,6 +112,7 @@ import {
   type DelegationOutcome,
 } from "./delegation.ts";
 import { createHandoffTool } from "./handoff-tool.ts";
+import { createSurfaceTool } from "./surface-tool.ts";
 import { createAttachmentTools } from "./attachment-tools.ts";
 import { createNotifyExtension } from "./notify-tool.ts";
 import { agentActivity } from "./activity.ts";
@@ -327,6 +328,15 @@ function mapEntriesToMessages(
         text: "",
         status: "complete",
         handoff: projected.handoff,
+        createdAt: projected.createdAt,
+      });
+    } else if (projected.kind === "surface") {
+      messages.push({
+        id: projected.messageId,
+        role: "agent",
+        text: "",
+        status: "complete",
+        surface: projected.surface,
         createdAt: projected.createdAt,
       });
     } else if (projected.kind === "trigger_note") {
@@ -614,6 +624,8 @@ export async function createPiDurableAgentRuntime(
       ),
     );
   }
+  // Every Agent can render general A2UI Surfaces in its Thread.
+  registry.install(createSurfaceTool());
   // Only a Main Agent suggests a Handoff, to any of its Profile's Subagents.
   const handoffTargets = agentId === MAIN_AGENT_ID ? (options.agent?.subagents ?? []) : [];
   if (handoffTargets.length > 0) {
@@ -909,6 +921,16 @@ export async function createPiDurableAgentRuntime(
             kind: "handoff",
             messageId: projected.messageId,
             handoff: projected.handoff,
+            createdAt: projected.createdAt,
+          });
+          continue;
+        }
+
+        if (projected.kind === "surface") {
+          emitDelta({
+            kind: "surface",
+            messageId: projected.messageId,
+            surface: projected.surface,
             createdAt: projected.createdAt,
           });
           continue;

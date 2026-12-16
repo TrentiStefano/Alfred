@@ -1050,6 +1050,7 @@ class ThreadMessage {
     required this.createdAt,
     this.requestId,
     this.handoff,
+    this.surface,
     this.triggerRun,
     this.triggerCard,
     this.triggerNote,
@@ -1064,6 +1065,9 @@ class ThreadMessage {
 
   /// Set on an Agent item that is a Handoff suggestion rather than a reply.
   final HandoffSuggestion? handoff;
+
+  /// Set on an Agent item carrying an interactive A2UI Surface.
+  final Map<String, Object?>? surface;
 
   /// Set on the item that starts a Trigger run: the run card.
   final TriggerRunCard? triggerRun;
@@ -1088,6 +1092,7 @@ class ThreadMessage {
         'status',
         'requestId',
         'handoff',
+        'surface',
         'triggerRun',
         'triggerCard',
         'triggerNote',
@@ -1124,6 +1129,9 @@ class ThreadMessage {
               map['handoff'],
               'ThreadMessage.handoff',
             ),
+      surface: map['surface'] == null
+          ? null
+          : _expectObject(map['surface'], 'ThreadMessage.surface'),
       triggerRun: map['triggerRun'] == null
           ? null
           : TriggerRunCard.fromJsonObject(
@@ -1160,6 +1168,7 @@ class ThreadMessage {
       'status': status.wireValue,
       if (requestId != null) 'requestId': requestId,
       if (handoff != null) 'handoff': handoff!.toJson(),
+      if (surface != null) 'surface': surface,
       if (triggerRun != null) 'triggerRun': triggerRun!.toJson(),
       if (triggerNote != null) 'triggerNote': triggerNote!.toJson(),
       if (attachments.isNotEmpty)
@@ -1597,6 +1606,7 @@ sealed class DeltaEvent {
       'approval' => DeltaApprovalEvent.fromJsonObject(map),
       'queued' => DeltaQueuedEvent.fromJsonObject(map),
       'handoff' => DeltaHandoffEvent.fromJsonObject(map),
+      'surface' => DeltaSurfaceEvent.fromJsonObject(map),
       'trigger_card' => DeltaTriggerCardEvent.fromJsonObject(map),
       'trigger_note' => DeltaTriggerNoteEvent.fromJsonObject(map),
       'activity' => DeltaActivityEvent.fromJsonObject(map),
@@ -1917,6 +1927,55 @@ final class DeltaHandoffEvent extends DeltaEvent {
       'kind': 'handoff',
       'messageId': messageId,
       'handoff': handoff.toJson(),
+      'createdAt': createdAt,
+    };
+  }
+}
+
+/// The Agent rendered a general A2UI Surface: a complete Agent item joins the Thread.
+final class DeltaSurfaceEvent extends DeltaEvent {
+  const DeltaSurfaceEvent({
+    required this.messageId,
+    required this.surface,
+    required this.createdAt,
+  });
+
+  final String messageId;
+  final Map<String, Object?> surface;
+  final String createdAt;
+
+  static DeltaSurfaceEvent fromJsonObject(Object? decoded) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{'kind', 'messageId', 'surface', 'createdAt'},
+      context: 'delta.surface',
+    );
+    _expectLiteral(map['kind'], 'surface', 'delta.surface.kind');
+    final String createdAt = _expectNonEmptyString(
+      map['createdAt'],
+      'delta.surface.createdAt',
+    );
+    if (DateTime.tryParse(createdAt) == null) {
+      throw FormatException(
+        'delta.surface.createdAt must be an ISO-8601 timestamp: $createdAt',
+      );
+    }
+    return DeltaSurfaceEvent(
+      messageId: _expectNonEmptyString(
+        map['messageId'],
+        'delta.surface.messageId',
+      ),
+      surface: _expectObject(map['surface'], 'delta.surface.surface'),
+      createdAt: createdAt,
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() {
+    return <String, Object?>{
+      'kind': 'surface',
+      'messageId': messageId,
+      'surface': surface,
       'createdAt': createdAt,
     };
   }

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { PROTOCOL_VERSION } from "./version.ts";
+import { A2uiSurfaceSchema } from "./surface.ts";
 import { AgentIdSchema, ProfileSessionTokenSchema } from "./profile.ts";
 import {
   FollowUpSchema,
@@ -126,6 +127,8 @@ export const ThreadMessageSchema = z.strictObject({
   requestId: z.string().min(1).exactOptional(),
   /** Set on an Agent item that is a Handoff suggestion rather than a reply. */
   handoff: HandoffSuggestionSchema.exactOptional(),
+  /** Set on an Agent item carrying an interactive A2UI Surface. */
+  surface: A2uiSurfaceSchema.exactOptional(),
   /** Photos and files sent with the message. */
   attachments: z.array(AttachmentRefSchema).exactOptional(),
   /** Set on the item that starts a Trigger run: the run card in the Trigger's Thread. */
@@ -269,6 +272,15 @@ export const DeltaHandoffEventSchema = z.strictObject({
 });
 export type DeltaHandoffEvent = z.infer<typeof DeltaHandoffEventSchema>;
 
+/** The Agent rendered a general A2UI Surface: a complete Agent item carrying it joins the Thread. */
+export const DeltaSurfaceEventSchema = z.strictObject({
+  kind: z.literal("surface"),
+  messageId: z.string().min(1),
+  surface: A2uiSurfaceSchema,
+  createdAt: z.iso.datetime(),
+});
+export type DeltaSurfaceEvent = z.infer<typeof DeltaSurfaceEventSchema>;
+
 /** A finished Trigger run's card posted in the Profile's Main Agent Thread. */
 export const DeltaTriggerCardEventSchema = z.strictObject({
   kind: z.literal("trigger_card"),
@@ -316,6 +328,7 @@ export const DeltaEventSchema = z.discriminatedUnion("kind", [
   DeltaApprovalEventSchema,
   DeltaQueuedEventSchema,
   DeltaHandoffEventSchema,
+  DeltaSurfaceEventSchema,
   DeltaTriggerCardEventSchema,
   DeltaTriggerNoteEventSchema,
   DeltaActivityEventSchema,
