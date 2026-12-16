@@ -9,6 +9,8 @@ export const SurfaceTextBindingSchema = z.union([
 ]);
 export type SurfaceTextBinding = z.infer<typeof SurfaceTextBindingSchema>;
 
+export const SurfaceToneSchema = z.enum(["neutral", "accent", "success", "warning", "danger"]);
+
 export const SurfaceActionSchema = z.strictObject({
   name: z.string().min(1),
   kind: z.enum(["read", "write"]).exactOptional(),
@@ -53,7 +55,7 @@ export const SurfaceBadgeSchema = z.strictObject({
   id: z.string().min(1),
   component: z.literal("Badge"),
   text: SurfaceTextBindingSchema,
-  tone: z.enum(["neutral", "accent", "success", "warning", "danger"]).exactOptional(),
+  tone: SurfaceToneSchema.exactOptional(),
 });
 
 export const SurfaceButtonSchema = z.strictObject({
@@ -124,6 +126,95 @@ export const SurfaceTimePickerSchema = z.strictObject({
   label: z.string().exactOptional(),
 });
 
+export const SurfaceTabItemSchema = z.strictObject({
+  label: z.string().min(1),
+  child: z.string().min(1),
+});
+
+export const SurfaceTabsSchema = z.strictObject({
+  id: z.string().min(1),
+  component: z.literal("Tabs"),
+  tabs: z.array(SurfaceTabItemSchema).min(1),
+  initialIndex: z.number().int().nonnegative().exactOptional(),
+});
+
+export const SurfaceAccordionItemSchema = z.strictObject({
+  title: z.string().min(1),
+  child: z.string().min(1),
+  initiallyExpanded: z.boolean().exactOptional(),
+});
+
+export const SurfaceAccordionSchema = z.strictObject({
+  id: z.string().min(1),
+  component: z.literal("Accordion"),
+  items: z.array(SurfaceAccordionItemSchema).min(1),
+});
+
+export const SurfaceGridSchema = z.strictObject({
+  id: z.string().min(1),
+  component: z.literal("Grid"),
+  children: z.array(z.string().min(1)),
+  columns: z.number().int().min(1).max(4).exactOptional(),
+  minChildWidth: z.number().positive().exactOptional(),
+  gap: z.number().nonnegative().exactOptional(),
+});
+
+export const SurfaceTableColumnSchema = z.strictObject({
+  key: z.string().min(1),
+  label: z.string().min(1),
+  sortable: z.boolean().exactOptional(),
+});
+
+export const SurfaceTableSchema = z.strictObject({
+  id: z.string().min(1),
+  component: z.literal("Table"),
+  columns: z.array(SurfaceTableColumnSchema).min(1),
+  rows: z.array(z.record(z.string(), z.json())).default([]),
+  rowsPath: z.string().min(1).exactOptional(),
+  filterable: z.boolean().exactOptional(),
+  filterPlaceholder: z.string().exactOptional(),
+  emptyText: z.string().exactOptional(),
+});
+
+export const SurfaceChartPointSchema = z.strictObject({
+  label: z.string().min(1),
+  value: z.number(),
+});
+
+export const SurfaceChartSchema = z.strictObject({
+  id: z.string().min(1),
+  component: z.literal("Chart"),
+  chartType: z.enum(["bar", "line", "pie", "donut"]),
+  title: z.string().exactOptional(),
+  valueSuffix: z.string().exactOptional(),
+  series: z.array(SurfaceChartPointSchema).min(1),
+});
+
+export const SurfaceStatSchema = z.strictObject({
+  id: z.string().min(1),
+  component: z.literal("Stat"),
+  label: SurfaceTextBindingSchema,
+  value: z.union([z.string(), z.number(), z.strictObject({ path: z.string().min(1) })]),
+  delta: SurfaceTextBindingSchema.exactOptional(),
+  tone: SurfaceToneSchema.exactOptional(),
+});
+
+export const SurfaceProgressBarSchema = z.strictObject({
+  id: z.string().min(1),
+  component: z.literal("ProgressBar"),
+  label: SurfaceTextBindingSchema.exactOptional(),
+  value: z.union([z.number(), z.strictObject({ path: z.string().min(1) })]),
+  max: z.number().positive().exactOptional(),
+  showPercentage: z.boolean().exactOptional(),
+});
+
+export const SurfaceCodeBlockSchema = z.strictObject({
+  id: z.string().min(1),
+  component: z.literal("CodeBlock"),
+  code: SurfaceTextBindingSchema,
+  language: z.string().exactOptional(),
+});
+
 export const SurfaceComponentSchema = z.discriminatedUnion("component", [
   SurfaceColumnSchema,
   SurfaceRowSchema,
@@ -139,8 +230,33 @@ export const SurfaceComponentSchema = z.discriminatedUnion("component", [
   SurfaceSliderSchema,
   SurfaceDatePickerSchema,
   SurfaceTimePickerSchema,
+  SurfaceTabsSchema,
+  SurfaceAccordionSchema,
+  SurfaceGridSchema,
+  SurfaceTableSchema,
+  SurfaceChartSchema,
+  SurfaceStatSchema,
+  SurfaceProgressBarSchema,
+  SurfaceCodeBlockSchema,
 ]);
 export type SurfaceComponent = z.infer<typeof SurfaceComponentSchema>;
+
+function childIdsOf(comp: SurfaceComponent): string[] {
+  switch (comp.component) {
+    case "Card":
+      return [comp.child];
+    case "Column":
+    case "Row":
+    case "Grid":
+      return comp.children;
+    case "Tabs":
+      return comp.tabs.map((tab) => tab.child);
+    case "Accordion":
+      return comp.items.map((item) => item.child);
+    default:
+      return [];
+  }
+}
 
 /** Declarative A2UI v1.0 Surface rendered inline (or expanded) inside a Thread. */
 export const A2uiSurfaceSchema = z
@@ -171,22 +287,13 @@ export const A2uiSurfaceSchema = z
       });
     }
     for (const comp of surface.components) {
-      if (comp.component === "Card" && !ids.has(comp.child)) {
-        ctx.addIssue({
-          code: "custom",
-          message: `Card "${comp.id}" references missing child "${comp.child}"`,
-          path: ["components"],
-        });
-      }
-      if (comp.component === "Column" || comp.component === "Row") {
-        for (const childId of comp.children) {
-          if (!ids.has(childId)) {
-            ctx.addIssue({
-              code: "custom",
-              message: `${comp.component} "${comp.id}" references missing child "${childId}"`,
-              path: ["components"],
-            });
-          }
+      for (const childId of childIdsOf(comp)) {
+        if (!ids.has(childId)) {
+          ctx.addIssue({
+            code: "custom",
+            message: `${comp.component} "${comp.id}" references missing child "${childId}"`,
+            path: ["components"],
+          });
         }
       }
     }

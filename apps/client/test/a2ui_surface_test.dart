@@ -608,4 +608,230 @@ void main() {
       },
     );
   }
+
+  const Map<String, Object?> richCatalogSurface = <String, Object?>{
+    'surfaceId': 'surf-rich',
+    'root': 'tabs',
+    'dataModel': <String, Object?>{'revenue': '\$42k', 'pct': 65},
+    'components': <Object?>[
+      <String, Object?>{
+        'id': 'tabs',
+        'component': 'Tabs',
+        'initialIndex': 0,
+        'tabs': <Object?>[
+          <String, Object?>{'label': 'Overview', 'child': 'overview-grid'},
+          <String, Object?>{'label': 'Explorer', 'child': 'explorer-col'},
+        ],
+      },
+      <String, Object?>{
+        'id': 'overview-grid',
+        'component': 'Grid',
+        'columns': 2,
+        'gap': 10,
+        'children': <String>[
+          'stat-rev',
+          'prog-goal',
+          'chart-bar',
+          'chart-line',
+          'chart-pie',
+          'chart-donut',
+        ],
+      },
+      <String, Object?>{
+        'id': 'stat-rev',
+        'component': 'Stat',
+        'label': 'Revenue',
+        'value': <String, Object?>{'path': 'revenue'},
+        'delta': '+14%',
+        'tone': 'success',
+      },
+      <String, Object?>{
+        'id': 'prog-goal',
+        'component': 'ProgressBar',
+        'label': 'Target',
+        'value': <String, Object?>{'path': 'pct'},
+        'max': 100,
+        'showPercentage': true,
+      },
+      <String, Object?>{
+        'id': 'chart-bar',
+        'component': 'Chart',
+        'chartType': 'bar',
+        'title': 'Weekly',
+        'series': <Object?>[
+          <String, Object?>{'label': 'Mon', 'value': 12},
+          <String, Object?>{'label': 'Tue', 'value': 24},
+        ],
+      },
+      <String, Object?>{
+        'id': 'chart-line',
+        'component': 'Chart',
+        'chartType': 'line',
+        'title': 'Trend',
+        'series': <Object?>[
+          <String, Object?>{'label': 'W1', 'value': 10},
+          <String, Object?>{'label': 'W2', 'value': 30},
+        ],
+      },
+      <String, Object?>{
+        'id': 'chart-pie',
+        'component': 'Chart',
+        'chartType': 'pie',
+        'title': 'Split',
+        'series': <Object?>[
+          <String, Object?>{'label': 'A', 'value': 60},
+          <String, Object?>{'label': 'B', 'value': 40},
+        ],
+      },
+      <String, Object?>{
+        'id': 'chart-donut',
+        'component': 'Chart',
+        'chartType': 'donut',
+        'title': 'Mix',
+        'series': <Object?>[
+          <String, Object?>{'label': 'Ops', 'value': 70},
+          <String, Object?>{'label': 'Eng', 'value': 30},
+        ],
+      },
+      <String, Object?>{
+        'id': 'explorer-col',
+        'component': 'Column',
+        'children': <String>['tbl', 'acc', 'code'],
+      },
+      <String, Object?>{
+        'id': 'tbl',
+        'component': 'Table',
+        'filterable': true,
+        'filterPlaceholder': 'Filter expenses...',
+        'columns': <Object?>[
+          <String, Object?>{'key': 'item', 'label': 'Item', 'sortable': true},
+          <String, Object?>{'key': 'cost', 'label': 'Cost', 'sortable': true},
+        ],
+        'rows': <Object?>[
+          <String, Object?>{'item': 'Zebra Hosting', 'cost': 40},
+          <String, Object?>{'item': 'Alpha Storage', 'cost': 15},
+          <String, Object?>{'item': 'Beta CDN', 'cost': 25},
+        ],
+      },
+      <String, Object?>{
+        'id': 'acc',
+        'component': 'Accordion',
+        'items': <Object?>[
+          <String, Object?>{
+            'title': 'Methodology Notes',
+            'child': 'acc-body',
+            'initiallyExpanded': false,
+          },
+        ],
+      },
+      <String, Object?>{
+        'id': 'acc-body',
+        'component': 'Text',
+        'text': 'Aggregated nightly at 02:00 UTC.',
+      },
+      <String, Object?>{
+        'id': 'code',
+        'component': 'CodeBlock',
+        'language': 'sql',
+        'code': 'SELECT item, cost FROM expenses;',
+      },
+    ],
+  };
+
+  for (final Size size in const <Size>[Size(390, 844), Size(1280, 800)]) {
+    testWidgets(
+      'renders rich catalog (Tabs, Accordion, Grid, Table, Chart, Stat, ProgressBar, CodeBlock) and interactive states at ${size.width.toInt()}x${size.height.toInt()}',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeSpec(
+              id: 'custom-rich',
+              name: 'Custom Rich',
+              variant: 'dark',
+              rawColors: const <String, dynamic>{
+                'accent': '#22c55e',
+                'info': '#38bdf8',
+              },
+            ).toThemeData(),
+            home: const Scaffold(
+              body: SingleChildScrollView(
+                child: A2uiSurfaceView(surface: richCatalogSurface),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Tab 0 (Overview): Stat, ProgressBar, Grid, and all 4 Chart variants
+        expect(find.text('Revenue'), findsOneWidget);
+        expect(find.text('\$42k'), findsOneWidget);
+        expect(find.text('+14%'), findsOneWidget);
+        expect(find.text('65%'), findsOneWidget);
+        expect(find.byType(LinearProgressIndicator), findsOneWidget);
+        expect(find.text('Weekly'), findsOneWidget);
+        expect(find.text('Trend'), findsOneWidget);
+        expect(find.text('Split'), findsOneWidget);
+        expect(find.text('Mix'), findsOneWidget);
+
+        // Switch to Tab 1 (Explorer): Table, Accordion, CodeBlock
+        await tester.tap(find.text('Explorer'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Zebra Hosting'), findsOneWidget);
+        expect(find.text('Alpha Storage'), findsOneWidget);
+        expect(find.text('Beta CDN'), findsOneWidget);
+        expect(find.text('sql'), findsOneWidget);
+        expect(
+          find.textContaining('SELECT item, cost FROM expenses;'),
+          findsOneWidget,
+        );
+
+        // Table sort by Cost ascending -> Alpha (15) above Zebra (40)
+        await tester.ensureVisible(find.text('Cost'));
+        await tester.tap(find.text('Cost'));
+        await tester.pumpAndSettle();
+        final double alphaY = tester.getTopLeft(find.text('Alpha Storage')).dy;
+        final double zebraY = tester.getTopLeft(find.text('Zebra Hosting')).dy;
+        expect(alphaY, lessThan(zebraY));
+
+        // Toggle sort descending -> Zebra (40) above Alpha (15)
+        await tester.tap(find.text('Cost'));
+        await tester.pumpAndSettle();
+        expect(
+          tester.getTopLeft(find.text('Zebra Hosting')).dy,
+          lessThan(tester.getTopLeft(find.text('Alpha Storage')).dy),
+        );
+
+        // Table filter narrows rows cleanly
+        await tester.enterText(
+          find.widgetWithText(TextField, 'Filter expenses...'),
+          'beta',
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Beta CDN'), findsOneWidget);
+        expect(find.text('Zebra Hosting'), findsNothing);
+        expect(find.text('Alpha Storage'), findsNothing);
+
+        // Accordion toggles expanded content cleanly
+        expect(find.text('Aggregated nightly at 02:00 UTC.'), findsNothing);
+        await tester.ensureVisible(find.text('Methodology Notes'));
+        await tester.tap(find.text('Methodology Notes'));
+        await tester.pumpAndSettle();
+        expect(find.text('Aggregated nightly at 02:00 UTC.'), findsOneWidget);
+
+        // Copy button inside CodeBlock updates copied indicator and resets after 2s
+        await tester.ensureVisible(find.text('Copy'));
+        await tester.tap(find.text('Copy'));
+        await tester.pump();
+        expect(find.text('Copied'), findsOneWidget);
+        await tester.pump(const Duration(seconds: 2));
+        expect(find.text('Copy'), findsOneWidget);
+      },
+    );
+  }
 }

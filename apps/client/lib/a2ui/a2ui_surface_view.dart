@@ -1,9 +1,11 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
 import '../alfred_theme.dart';
 import '../theme/theme_tokens.dart';
+import 'a2ui_rich_widgets.dart';
 
 /// Declarative A2UI v1.0 inline Surface renderer styled with [AlfredTokens].
 ///
@@ -36,6 +38,8 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
   late String _lastServerDataModelJson;
   final Map<String, TextEditingController> _textControllers =
       <String, TextEditingController>{};
+  final Map<String, int> _tabIndices = <String, int>{};
+  final Map<String, Set<int>> _expandedAccordionItems = <String, Set<int>>{};
 
   @override
   void initState() {
@@ -56,6 +60,8 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
 
     if (oldId != nextId) {
       _disposeControllers();
+      _tabIndices.clear();
+      _expandedAccordionItems.clear();
       _localDataModel = _deepCopyMap(incoming);
       _lastServerDataModel = _deepCopyMap(incoming);
       _lastServerDataModelJson = incomingJson;
@@ -185,11 +191,24 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
   }
 
   String _resolveText(Object? raw, Map<String, Object?> dataModel) {
+    if (raw is num) return a2uiFormatNumber(raw);
     if (raw is String) return raw;
     if (raw is Map && raw['path'] is String) {
-      return _readPath(dataModel, raw['path']! as String)?.toString() ?? '';
+      final Object? val = _readPath(dataModel, raw['path']! as String);
+      if (val is num) return a2uiFormatNumber(val);
+      return val?.toString() ?? '';
     }
     return '';
+  }
+
+  double? _resolveNum(Object? raw, Map<String, Object?> dataModel) {
+    if (raw is num) return raw.toDouble();
+    if (raw is Map && raw['path'] is String) {
+      final Object? val = _readPath(dataModel, raw['path']! as String);
+      if (val is num) return val.toDouble();
+      if (val is String) return double.tryParse(val);
+    }
+    return null;
   }
 
   TextEditingController _controllerFor(String id, String path) {
@@ -364,14 +383,7 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
 
       case 'Badge':
         final String text = _resolveText(comp['text'], dataModel);
-        final String tone = comp['tone'] as String? ?? 'neutral';
-        final Color fg = switch (tone) {
-          'accent' => tokens.accent,
-          'success' => tokens.success,
-          'warning' => tokens.warning,
-          'danger' => tokens.danger,
-          _ => tokens.textSecondary,
-        };
+        final Color fg = a2uiToneColor(comp['tone'] as String?, tokens);
         final Color bg = fg.withValues(alpha: 0.14);
         return Container(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -387,6 +399,280 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
               fontWeight: FontWeight.w600,
             ),
           ),
+        );
+
+      case 'Tabs':
+        final List<Object?> rawTabs =
+            (comp['tabs'] as List<Object?>?) ?? const <Object?>[];
+        final List<({String label, String child})> tabs =
+            <({String label, String child})>[
+              for (final Object? item in rawTabs)
+                if (item is Map &&
+                    item['label'] is String &&
+                    item['child'] is String)
+                  (
+                    label: item['label']! as String,
+                    child: item['child']! as String,
+                  ),
+            ];
+        if (tabs.isEmpty) return const SizedBox.shrink();
+        final int defaultIdx = (comp['initialIndex'] as num?)?.toInt() ?? 0;
+        final int activeIdx = (_tabIndices[id] ?? defaultIdx).clamp(
+          0,
+          tabs.length - 1,
+        );
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: <Widget>[
+                  for (int i = 0; i < tabs.length; i++) ...<Widget>[
+                    if (i > 0) const SizedBox(width: 6),
+                    ChoiceChip(
+                      label: Text(tabs[i].label),
+                      selected: i == activeIdx,
+                      selectedColor: tokens.accent.withValues(alpha: 0.18),
+                      backgroundColor: tokens.surface,
+                      side: BorderSide(
+                        color: i == activeIdx ? tokens.accent : tokens.border,
+                      ),
+                      labelStyle: textTheme.labelMedium?.copyWith(
+                        color: i == activeIdx
+                            ? tokens.accent
+                            : tokens.textSecondary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      showCheckmark: false,
+                      onSelected: (_) {
+                        setState(() => _tabIndices[id] = i);
+                      },
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
+            _buildNode(
+              context,
+              tabs[activeIdx].child,
+              byId,
+              dataModel,
+              nextVisited,
+            ),
+          ],
+        );
+
+      case 'Accordion':
+        final List<Object?> rawItems =
+            (comp['items'] as List<Object?>?) ?? const <Object?>[];
+        final List<({String title, String child, bool initiallyExpanded})>
+        items = <({String title, String child, bool initiallyExpanded})>[
+          for (final Object? item in rawItems)
+            if (item is Map &&
+                item['title'] is String &&
+                item['child'] is String)
+              (
+                title: item['title']! as String,
+                child: item['child']! as String,
+                initiallyExpanded: item['initiallyExpanded'] == true,
+              ),
+        ];
+        if (items.isEmpty) return const SizedBox.shrink();
+        final Set<int> expanded = _expandedAccordionItems.putIfAbsent(
+          id,
+          () => <int>{
+            for (int i = 0; i < items.length; i++)
+              if (items[i].initiallyExpanded) i,
+          },
+        );
+        return Container(
+          decoration: BoxDecoration(
+            color: tokens.surface,
+            borderRadius: BorderRadius.circular(AlfredRadii.innerBlock),
+            border: Border.all(color: tokens.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              for (int i = 0; i < items.length; i++) ...<Widget>[
+                if (i > 0) Divider(height: 1, color: tokens.border),
+                InkWell(
+                  onTap: () {
+                    setState(() {
+                      if (!expanded.remove(i)) {
+                        expanded.add(i);
+                      }
+                    });
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    child: Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: Text(
+                            items[i].title,
+                            style: textTheme.titleSmall?.copyWith(
+                              color: tokens.textPrimary,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        Icon(
+                          expanded.contains(i)
+                              ? Icons.expand_less
+                              : Icons.expand_more,
+                          color: tokens.textSecondary,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                if (expanded.contains(i))
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                    child: _buildNode(
+                      context,
+                      items[i].child,
+                      byId,
+                      dataModel,
+                      nextVisited,
+                    ),
+                  ),
+              ],
+            ],
+          ),
+        );
+
+      case 'Grid':
+        final double gap = (comp['gap'] as num?)?.toDouble() ?? 8;
+        final int? explicitColumns = (comp['columns'] as num?)?.toInt();
+        final double minChildWidth =
+            (comp['minChildWidth'] as num?)?.toDouble() ?? 160;
+        final List<Widget> children = _childWidgets(
+          context,
+          comp,
+          byId,
+          dataModel,
+          nextVisited,
+        );
+        if (children.isEmpty) return const SizedBox.shrink();
+        return LayoutBuilder(
+          builder: (BuildContext context, BoxConstraints constraints) {
+            final int cols = explicitColumns != null
+                ? math.max(
+                    1,
+                    constraints.maxWidth < 460
+                        ? math.min(explicitColumns, 2)
+                        : explicitColumns,
+                  )
+                : math.max(1, (constraints.maxWidth / minChildWidth).floor());
+            final int rowCount = (children.length / cols).ceil();
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                for (int r = 0; r < rowCount; r++) ...<Widget>[
+                  if (r > 0) SizedBox(height: gap),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      for (int c = 0; c < cols; c++) ...<Widget>[
+                        if (c > 0) SizedBox(width: gap),
+                        Expanded(
+                          child: (r * cols + c) < children.length
+                              ? children[r * cols + c]
+                              : const SizedBox.shrink(),
+                        ),
+                      ],
+                    ],
+                  ),
+                ],
+              ],
+            );
+          },
+        );
+
+      case 'Stat':
+        return A2uiStatCard(
+          label: _resolveText(comp['label'], dataModel),
+          value: _resolveText(comp['value'], dataModel),
+          delta: comp['delta'] == null
+              ? null
+              : _resolveText(comp['delta'], dataModel),
+          tone: comp['tone'] as String?,
+        );
+
+      case 'ProgressBar':
+        return A2uiProgressBar(
+          label: comp['label'] == null
+              ? null
+              : _resolveText(comp['label'], dataModel),
+          value: _resolveNum(comp['value'], dataModel) ?? 0,
+          max: (comp['max'] as num?)?.toDouble() ?? 100,
+          showPercentage: comp['showPercentage'] as bool? ?? true,
+        );
+
+      case 'CodeBlock':
+        return A2uiCodeBlock(
+          code: _resolveText(comp['code'], dataModel),
+          language: comp['language'] as String?,
+        );
+
+      case 'Table':
+        final List<Object?> rawCols =
+            (comp['columns'] as List<Object?>?) ?? const <Object?>[];
+        final List<A2uiTableColumn> columns = <A2uiTableColumn>[
+          for (final Object? col in rawCols)
+            if (col is Map && col['key'] is String && col['label'] is String)
+              A2uiTableColumn(
+                key: col['key']! as String,
+                label: col['label']! as String,
+                sortable: col['sortable'] as bool? ?? true,
+              ),
+        ];
+        if (columns.isEmpty) return const SizedBox.shrink();
+        final String? rowsPath = comp['rowsPath'] as String?;
+        final Object? rawRowsObj = rowsPath != null
+            ? (_readPath(dataModel, rowsPath) ?? comp['rows'])
+            : comp['rows'];
+        final List<Map<String, Object?>> rows = <Map<String, Object?>>[
+          if (rawRowsObj is List)
+            for (final Object? row in rawRowsObj)
+              if (row is Map) _deepCopyMap(row),
+        ];
+        return A2uiTable(
+          key: ValueKey<String>('${widget.surface['surfaceId']}::$id'),
+          columns: columns,
+          rows: rows,
+          filterable: comp['filterable'] as bool? ?? false,
+          filterPlaceholder: comp['filterPlaceholder'] as String?,
+          emptyText: comp['emptyText'] as String?,
+        );
+
+      case 'Chart':
+        final String chartType = comp['chartType'] as String? ?? 'bar';
+        final List<Object?> rawSeries =
+            (comp['series'] as List<Object?>?) ?? const <Object?>[];
+        final List<A2uiChartPoint> series = <A2uiChartPoint>[
+          for (final Object? item in rawSeries)
+            if (item is Map && item['label'] is String && item['value'] is num)
+              A2uiChartPoint(
+                label: item['label']! as String,
+                value: (item['value']! as num).toDouble(),
+              ),
+        ];
+        return A2uiChart(
+          chartType: chartType,
+          series: series,
+          title: comp['title'] as String?,
+          valueSuffix: comp['valueSuffix'] as String? ?? '',
         );
 
       case 'Button':
@@ -569,9 +855,7 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
                   const SizedBox(width: 8),
                 ],
                 Text(
-                  currentVal == currentVal.roundToDouble()
-                      ? currentVal.toInt().toString()
-                      : currentVal.toStringAsFixed(1),
+                  a2uiFormatNumber(currentVal),
                   style: textTheme.labelMedium?.copyWith(
                     color: tokens.textPrimary,
                   ),

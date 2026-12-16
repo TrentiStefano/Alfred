@@ -144,4 +144,148 @@ describe("A2UI Surface protocol schemas", () => {
     });
     expect(deltaUpdate.event.kind).toBe("surface_update");
   });
+
+  it("validates rich catalog components (Tabs, Accordion, Grid, Table, Chart, Stat, ProgressBar, CodeBlock) and child references", () => {
+    const richSurface = A2uiSurfaceSchema.parse({
+      surfaceId: "surf-rich",
+      root: "tabs",
+      dataModel: {
+        revenue: "$42k",
+        progress: 72,
+      },
+      components: [
+        {
+          id: "tabs",
+          component: "Tabs",
+          initialIndex: 0,
+          tabs: [
+            { label: "Overview", child: "overview-grid" },
+            { label: "Data", child: "data-col" },
+          ],
+        },
+        {
+          id: "overview-grid",
+          component: "Grid",
+          columns: 2,
+          gap: 12,
+          children: ["stat-rev", "prog-goal", "chart-bar", "chart-donut"],
+        },
+        {
+          id: "stat-rev",
+          component: "Stat",
+          label: "Monthly Revenue",
+          value: { path: "revenue" },
+          delta: "+14%",
+          tone: "success",
+        },
+        {
+          id: "prog-goal",
+          component: "ProgressBar",
+          label: "Quarterly Target",
+          value: { path: "progress" },
+          max: 100,
+          showPercentage: true,
+        },
+        {
+          id: "chart-bar",
+          component: "Chart",
+          chartType: "bar",
+          title: "Weekly Spend",
+          series: [
+            { label: "Mon", value: 120 },
+            { label: "Tue", value: 90 },
+          ],
+        },
+        {
+          id: "chart-donut",
+          component: "Chart",
+          chartType: "donut",
+          title: "Categories",
+          series: [
+            { label: "Ops", value: 60 },
+            { label: "R&D", value: 40 },
+          ],
+        },
+        {
+          id: "data-col",
+          component: "Column",
+          children: ["tbl", "acc", "code"],
+        },
+        {
+          id: "tbl",
+          component: "Table",
+          filterable: true,
+          columns: [
+            { key: "name", label: "Item", sortable: true },
+            { key: "cost", label: "Cost", sortable: true },
+          ],
+          rows: [
+            { name: "Hosting", cost: 40 },
+            { name: "Storage", cost: 15 },
+          ],
+        },
+        {
+          id: "acc",
+          component: "Accordion",
+          items: [
+            {
+              title: "Methodology",
+              child: "acc-txt",
+              initiallyExpanded: true,
+            },
+          ],
+        },
+        { id: "acc-txt", component: "Text", text: "Computed daily." },
+        {
+          id: "code",
+          component: "CodeBlock",
+          language: "sql",
+          code: "SELECT sum(cost) FROM expenses;",
+        },
+      ],
+    });
+    expect(richSurface.components).toHaveLength(11);
+
+    expect(() =>
+      A2uiSurfaceSchema.parse({
+        surfaceId: "surf-bad-tabs",
+        root: "tabs",
+        components: [
+          {
+            id: "tabs",
+            component: "Tabs",
+            tabs: [{ label: "One", child: "missing-child" }],
+          },
+        ],
+      }),
+    ).toThrow(/missing child/i);
+
+    expect(() =>
+      A2uiSurfaceSchema.parse({
+        surfaceId: "surf-bad-acc",
+        root: "acc",
+        components: [
+          {
+            id: "acc",
+            component: "Accordion",
+            items: [{ title: "One", child: "missing-child" }],
+          },
+        ],
+      }),
+    ).toThrow(/missing child/i);
+
+    expect(() =>
+      A2uiSurfaceSchema.parse({
+        surfaceId: "surf-bad-grid",
+        root: "grid",
+        components: [
+          {
+            id: "grid",
+            component: "Grid",
+            children: ["missing-child"],
+          },
+        ],
+      }),
+    ).toThrow(/missing child/i);
+  });
 });

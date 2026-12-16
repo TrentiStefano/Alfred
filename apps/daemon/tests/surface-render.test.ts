@@ -342,4 +342,111 @@ describe("ui_render Tool, Thread persistence, and WS sync", () => {
       expect(badge?.component === "Badge" ? badge.text : undefined).toBe("Filtered: milk");
     }
   });
+
+  it("renders rich layout and data components (Tabs, Accordion, Grid, Table, Chart, Stat, ProgressBar, CodeBlock)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "alfred-surface-rich-"));
+    dirs.push(dir);
+    const faux = fauxProvider();
+    const models = createModels();
+    models.setProvider(faux.provider);
+    faux.setResponses([
+      fauxAssistantMessage(
+        fauxToolCall("ui_render", {
+          surfaceId: "surf-rich-1",
+          root: "tabs",
+          dataModel: { total: "$128", pct: 64 },
+          components: [
+            {
+              id: "tabs",
+              component: "Tabs",
+              tabs: [
+                { label: "Metrics", child: "grid" },
+                { label: "Details", child: "acc" },
+              ],
+            },
+            {
+              id: "grid",
+              component: "Grid",
+              columns: 2,
+              children: ["stat-1", "prog-1", "chart-1", "tbl-1"],
+            },
+            { id: "stat-1", component: "Stat", label: "Spend", value: { path: "total" } },
+            {
+              id: "prog-1",
+              component: "ProgressBar",
+              label: "Budget",
+              value: { path: "pct" },
+              max: 100,
+              showPercentage: true,
+            },
+            {
+              id: "chart-1",
+              component: "Chart",
+              chartType: "line",
+              series: [
+                { label: "W1", value: 40 },
+                { label: "W2", value: 88 },
+              ],
+            },
+            {
+              id: "tbl-1",
+              component: "Table",
+              filterable: true,
+              columns: [{ key: "item", label: "Item" }],
+              rows: [{ item: "Coffee" }],
+            },
+            {
+              id: "acc",
+              component: "Accordion",
+              items: [{ title: "Query", child: "code-1" }],
+            },
+            { id: "code-1", component: "CodeBlock", language: "sql", code: "SELECT 1;" },
+          ],
+        }),
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage("Here is your analytics dashboard."),
+    ]);
+
+    const profiles = openProfileRuntimes(dir, (sqlitePath, profileId, store, agent) =>
+      createPiDurableAgentRuntime({
+        sqlitePath,
+        models,
+        agent,
+        model: { provider: faux.provider.id, modelId: faux.getModel().id },
+        retry: { enabled: false },
+        approvals: { store: store.approvals, notes: store.demoNotes, profileId },
+      }),
+    );
+    runtimes.push(profiles);
+    await profiles.store.bootstrap("owner", "owner-pass-1234");
+    const server = await startDaemonServer({ host: "127.0.0.1", port: 0, profiles });
+    servers.push(server);
+
+    const url = `http://127.0.0.1:${String(server.port)}`;
+    const signInRes = await fetch(`${url}/auth/sign-in`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "owner", password: "owner-pass-1234" }),
+    });
+    const token = ProfileSessionSchema.parse(await signInRes.json()).token;
+
+    const ws1 = await connectWs(`ws://127.0.0.1:${String(server.port)}/ws`, token);
+    await ws1.next((m) => m.type === "snapshot");
+
+    ws1.send(
+      createSubmitMessage({
+        threadId: DEFAULT_MAIN_THREAD_ID,
+        requestId: "req-rich-1",
+        text: "Show analytics",
+      }),
+    );
+
+    const delta = await ws1.next((m) => m.type === "delta" && m.event.kind === "surface");
+    expect(delta.type).toBe("delta");
+    if (delta.type === "delta" && delta.event.kind === "surface") {
+      expect(delta.event.surface.surfaceId).toBe("surf-rich-1");
+      expect(delta.event.surface.components).toHaveLength(8);
+    }
+  });
 });
