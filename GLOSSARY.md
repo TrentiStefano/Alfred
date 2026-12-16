@@ -71,6 +71,10 @@ Speech transcribed as an editable draft for a **Thread**.
 **Voice mode**:
 A foreground interaction in a **Thread** where spoken turns are sent as text and the **Agent**'s replies are read aloud.
 
+**Surface**:
+An interactive A2UI interface that an **Agent** renders inside a **Thread** (inline or expanded) and keeps updated across the **Profile**'s devices.
+_Avoid_: canvas, widget, artifact
+
 ### Data and integrations
 
 **Shopping List**:

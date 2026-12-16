@@ -1,0 +1,237 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { WebSocket } from "ws";
+import {
+  createModels,
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxToolCall,
+  type FauxResponseStep,
+} from "@earendil-works/pi-ai";
+import {
+  DEFAULT_MAIN_THREAD_ID,
+  ProfileSessionSchema,
+  createHelloMessage,
+  createSubmitMessage,
+  parseDaemonMessage,
+  type DaemonMessage,
+} from "@alfred/protocol";
+import {
+  createPiDurableAgentRuntime,
+  openProfileRuntimes,
+  startDaemonServer,
+  type DaemonServer,
+  type ProfileAccess,
+} from "../index.ts";
+
+describe("ui_render Tool, Thread persistence, and WS sync", () => {
+  const dirs: string[] = [];
+  const servers: DaemonServer[] = [];
+  const sockets: WebSocket[] = [];
+  const runtimes: ProfileAccess[] = [];
+
+  afterEach(async () => {
+    for (const s of sockets.splice(0)) s.close();
+    for (const srv of servers.splice(0)) await srv.close();
+    runtimes.splice(0);
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  async function connectWs(wsUrl: string, token: string, threadId?: string) {
+    const ws = new WebSocket(wsUrl);
+    sockets.push(ws);
+    const inbox: DaemonMessage[] = [];
+    const waiters: { match: (m: DaemonMessage) => boolean; resolve: (m: DaemonMessage) => void }[] =
+      [];
+    ws.on("message", (raw) => {
+      const text = typeof raw === "string" ? raw : Buffer.from(raw as Buffer).toString("utf8");
+      const msg = parseDaemonMessage(JSON.parse(text));
+      const idx = waiters.findIndex((w) => w.match(msg));
+      if (idx >= 0) {
+        waiters.splice(idx, 1)[0]?.resolve(msg);
+      } else {
+        inbox.push(msg);
+      }
+    });
+    await new Promise<void>((resolve, reject) => {
+      ws.once("open", () => {
+        resolve();
+      });
+      ws.once("error", reject);
+    });
+    ws.send(
+      JSON.stringify({
+        ...createHelloMessage(),
+        sessionToken: token,
+        ...(threadId === undefined ? {} : { threadId }),
+      }),
+    );
+    return {
+      next(match: (m: DaemonMessage) => boolean): Promise<DaemonMessage> {
+        const idx = inbox.findIndex(match);
+        if (idx >= 0) {
+          const [hit] = inbox.splice(idx, 1);
+          if (hit !== undefined) return Promise.resolve(hit);
+        }
+        return new Promise((resolve) => waiters.push({ match, resolve }));
+      },
+      send(payload: unknown) {
+        ws.send(JSON.stringify(payload));
+      },
+    };
+  }
+
+  it("renders a Surface via ui_render without Approval, streams delta, and persists in snapshot", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "alfred-surface-"));
+    dirs.push(dir);
+    const faux = fauxProvider();
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const steps: FauxResponseStep[] = [
+      fauxAssistantMessage(
+        fauxToolCall("ui_render", {
+          surfaceId: "surf-brief",
+          root: "root-card",
+          components: [
+            { id: "root-card", component: "Card", title: "Status", child: "col" },
+            { id: "col", component: "Column", children: ["badge", "txt"] },
+            { id: "badge", component: "Badge", text: "Live", tone: "success" },
+            { id: "txt", component: "Text", text: "All good.", variant: "body" },
+          ],
+          dataModel: { ok: true },
+        }),
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage("Here is your live status card."),
+    ];
+    faux.setResponses(steps);
+
+    const profiles = openProfileRuntimes(dir, (sqlitePath, profileId, store, agent) =>
+      createPiDurableAgentRuntime({
+        sqlitePath,
+        models,
+        agent,
+        model: { provider: faux.provider.id, modelId: faux.getModel().id },
+        retry: { enabled: false },
+        approvals: { store: store.approvals, notes: store.demoNotes, profileId },
+      }),
+    );
+    runtimes.push(profiles);
+    await profiles.store.bootstrap("owner", "owner-pass-1234");
+    const server = await startDaemonServer({ host: "127.0.0.1", port: 0, profiles });
+    servers.push(server);
+
+    const url = `http://127.0.0.1:${String(server.port)}`;
+    const signInRes = await fetch(`${url}/auth/sign-in`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "owner", password: "owner-pass-1234" }),
+    });
+    const token = ProfileSessionSchema.parse(await signInRes.json()).token;
+
+    const ws1 = await connectWs(`ws://127.0.0.1:${String(server.port)}/ws`, token);
+    await ws1.next((m) => m.type === "snapshot");
+
+    ws1.send(
+      createSubmitMessage({
+        threadId: DEFAULT_MAIN_THREAD_ID,
+        requestId: "req-1",
+        text: "Show status",
+      }),
+    );
+
+    const surfaceDelta = await ws1.next((m) => m.type === "delta" && m.event.kind === "surface");
+    expect(surfaceDelta.type).toBe("delta");
+    if (surfaceDelta.type === "delta" && surfaceDelta.event.kind === "surface") {
+      expect(surfaceDelta.event.surface.surfaceId).toBe("surf-brief");
+      expect(surfaceDelta.event.surface.components).toHaveLength(4);
+    }
+
+    await ws1.next((m) => m.type === "delta" && m.event.kind === "turn_finish");
+
+    // Second device connects and receives the persisted Surface in snapshot.
+    const ws2 = await connectWs(`ws://127.0.0.1:${String(server.port)}/ws`, token);
+    const snap2 = await ws2.next((m) => m.type === "snapshot");
+    if (snap2.type === "snapshot") {
+      const surfaceMsg = snap2.thread.messages.find((m) => m.surface !== undefined);
+      expect(surfaceMsg?.surface?.surfaceId).toBe("surf-brief");
+      expect(surfaceMsg?.surface?.dataModel).toEqual({ ok: true });
+    }
+  });
+
+  it("allows a Subagent to render a Surface in its direct Thread via ui_render", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "alfred-surface-sub-"));
+    dirs.push(dir);
+    const subDir = join(dir, "agents");
+    mkdirSync(subDir, { recursive: true });
+    writeFileSync(
+      join(subDir, "helper.md"),
+      "---\nname: Helper\ndescription: Helps with checklists.\n---\n\nYou are Helper.\n",
+    );
+
+    const faux = fauxProvider();
+    const models = createModels();
+    models.setProvider(faux.provider);
+    faux.setResponses([
+      fauxAssistantMessage(
+        fauxToolCall("ui_render", {
+          surfaceId: "surf-sub",
+          root: "card",
+          components: [
+            { id: "card", component: "Card", title: "Subagent View", child: "txt" },
+            { id: "txt", component: "Text", text: "From Helper", variant: "body" },
+          ],
+          dataModel: {},
+        }),
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage("Rendered by Helper."),
+    ]);
+
+    const profiles = openProfileRuntimes(dir, (sqlitePath, profileId, store, agent) =>
+      createPiDurableAgentRuntime({
+        sqlitePath,
+        models,
+        agent,
+        model: { provider: faux.provider.id, modelId: faux.getModel().id },
+        retry: { enabled: false },
+        approvals: { store: store.approvals, notes: store.demoNotes, profileId },
+      }),
+    );
+    runtimes.push(profiles);
+    await profiles.store.bootstrap("owner", "owner-pass-1234");
+    const server = await startDaemonServer({ host: "127.0.0.1", port: 0, profiles });
+    servers.push(server);
+
+    const url = `http://127.0.0.1:${String(server.port)}`;
+    const signInRes = await fetch(`${url}/auth/sign-in`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "owner", password: "owner-pass-1234" }),
+    });
+    const token = ProfileSessionSchema.parse(await signInRes.json()).token;
+
+    const agentsRes = (await fetch(`${url}/auth/agents`, {
+      headers: { authorization: `Bearer ${token}` },
+    }).then((r) => r.json())) as { agents: { id: string; threadId: string }[] };
+    const helper = agentsRes.agents.find((a) => a.id === "helper");
+    if (helper === undefined) throw new Error("expected helper subagent");
+
+    const ws = await connectWs(`ws://127.0.0.1:${String(server.port)}/ws`, token, helper.threadId);
+    await ws.next((m) => m.type === "snapshot");
+    ws.send(
+      createSubmitMessage({
+        threadId: helper.threadId,
+        requestId: "req-sub-1",
+        text: "Render checklist",
+      }),
+    );
+    const delta = await ws.next((m) => m.type === "delta" && m.event.kind === "surface");
+    expect(delta.type).toBe("delta");
+    if (delta.type === "delta" && delta.event.kind === "surface") {
+      expect(delta.event.surface.surfaceId).toBe("surf-sub");
+    }
+  });
+});

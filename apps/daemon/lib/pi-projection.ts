@@ -20,6 +20,7 @@ import {
   type TriggerResultCard,
   type TriggerNoteCard,
   type TriggerRunCard,
+  type A2uiSurface,
   type AttachmentRef,
   type HandoffSuggestion,
   type Interruption,
@@ -28,6 +29,7 @@ import {
 import { ATTACHMENT_CREATE_TOOL_NAME, createdAttachmentsOf } from "./attachment-tools.ts";
 import { isAttachDocumentTool } from "./paperless-tools.ts";
 import { HANDOFF_TOOL_NAME, handoffOf } from "./handoff-tool.ts";
+import { UI_RENDER_TOOL_NAME, surfaceOf } from "./surface-tool.ts";
 import { sanitizeErrorMessage } from "./sanitize-error.ts";
 
 /** Entry kind Alfred uses when it admits an Owner message into a Pi Durable conversation. */
@@ -108,6 +110,14 @@ export type ProjectedEntry =
       entryId: number;
       messageId: string;
       handoff: HandoffSuggestion;
+      createdAt: string;
+    }
+  | {
+      /** A general A2UI Surface rendered by an Agent: a card in the Thread. */
+      kind: "surface";
+      entryId: number;
+      messageId: string;
+      surface: A2uiSurface;
       createdAt: string;
     }
   | {
@@ -307,19 +317,34 @@ export function projectEntry(entry: EntryRecord): ProjectedEntry | undefined {
 
   if (ToolResultEntry.is(entry)) {
     const result = entry.model?.[0];
-    if (result?.role !== "toolResult" || result.toolName !== HANDOFF_TOOL_NAME || result.isError) {
+    if (result?.role !== "toolResult" || result.isError) {
       return undefined;
     }
-    const handoff = handoffOf(result.details);
-    return handoff === undefined
-      ? undefined
-      : {
-          kind: "handoff",
-          entryId: entry.id,
-          messageId: entryMessageId(entry),
-          handoff,
-          createdAt: new Date(result.timestamp).toISOString(),
-        };
+    if (result.toolName === HANDOFF_TOOL_NAME) {
+      const handoff = handoffOf(result.details);
+      return handoff === undefined
+        ? undefined
+        : {
+            kind: "handoff",
+            entryId: entry.id,
+            messageId: entryMessageId(entry),
+            handoff,
+            createdAt: new Date(result.timestamp).toISOString(),
+          };
+    }
+    if (result.toolName === UI_RENDER_TOOL_NAME) {
+      const surface = surfaceOf(result.details);
+      return surface === undefined
+        ? undefined
+        : {
+            kind: "surface",
+            entryId: entry.id,
+            messageId: entryMessageId(entry),
+            surface,
+            createdAt: new Date(result.timestamp).toISOString(),
+          };
+    }
+    return undefined;
   }
 
   if (!AssistantEntry.is(entry)) {

@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 import 'package:phosphor_icons/phosphor_icons.dart';
 
+import 'a2ui/a2ui_surface_view.dart';
 import 'agent_appearance.dart';
 import 'agent_editor.dart';
 import 'alfred_theme.dart';
@@ -366,6 +367,7 @@ class _ThreadScreenState extends State<ThreadScreen>
     }
     if (_profiles == null || _client.rulesRevision == _rulesRevision) return;
     unawaited(_loadStandingOffers());
+    unawaited(_loadModules());
   }
 
   /// Reads which Tools offer "Approve and allow from now on": those where the
@@ -805,7 +807,9 @@ class _ThreadScreenState extends State<ThreadScreen>
           onAttachments: _attachments == null ? null : _openAttachmentsPage,
           onConnectors: _connectorsEntry() ? _openConnectorsPage : null,
         ),
-      ),
+      ).then((_) {
+        if (mounted) unawaited(_loadModules());
+      }),
     );
   }
 
@@ -1881,6 +1885,9 @@ class _ThreadScreenState extends State<ThreadScreen>
         final ThreadMessage message = messages[index];
         final HandoffSuggestion? handoff = message.handoff;
         if (handoff != null) return _buildHandoff(handoff);
+        if (message.surface case final Map<String, Object?> surface) {
+          return A2uiSurfaceView(surface: surface);
+        }
         if (message.triggerRun case final TriggerRunCard card) {
           return TriggerRunCardView(
             card: card,

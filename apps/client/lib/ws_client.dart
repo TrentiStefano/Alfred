@@ -406,6 +406,23 @@ class AlfredWsClient extends ChangeNotifier {
             ),
           );
         }
+      case DeltaSurfaceEvent(
+        :final String messageId,
+        :final Map<String, Object?> surface,
+        :final String createdAt,
+      ):
+        if (!messages.any((ThreadMessage m) => m.id == messageId)) {
+          messages.add(
+            ThreadMessage(
+              id: messageId,
+              role: ThreadMessageRole.agent,
+              text: '',
+              status: ThreadMessageStatus.complete,
+              surface: surface,
+              createdAt: createdAt,
+            ),
+          );
+        }
       case DeltaTriggerCardEvent(
         :final String messageId,
         :final TriggerResultCard triggerCard,
