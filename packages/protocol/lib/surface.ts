@@ -64,6 +64,66 @@ export const SurfaceButtonSchema = z.strictObject({
   primary: z.boolean().exactOptional(),
 });
 
+export const SurfaceTextFieldSchema = z.strictObject({
+  id: z.string().min(1),
+  component: z.literal("TextField"),
+  path: z.string().min(1),
+  label: z.string().exactOptional(),
+  placeholder: z.string().exactOptional(),
+  multiline: z.boolean().exactOptional(),
+});
+
+export const SurfaceCheckboxSchema = z.strictObject({
+  id: z.string().min(1),
+  component: z.literal("Checkbox"),
+  path: z.string().min(1),
+  label: z.string(),
+});
+
+export const SurfaceSwitchSchema = z.strictObject({
+  id: z.string().min(1),
+  component: z.literal("Switch"),
+  path: z.string().min(1),
+  label: z.string(),
+});
+
+export const SurfaceSelectOptionSchema = z.strictObject({
+  value: z.string(),
+  label: z.string(),
+});
+
+export const SurfaceSelectSchema = z.strictObject({
+  id: z.string().min(1),
+  component: z.literal("Select"),
+  path: z.string().min(1),
+  label: z.string().exactOptional(),
+  options: z.array(SurfaceSelectOptionSchema).min(1),
+});
+
+export const SurfaceSliderSchema = z.strictObject({
+  id: z.string().min(1),
+  component: z.literal("Slider"),
+  path: z.string().min(1),
+  label: z.string().exactOptional(),
+  min: z.number(),
+  max: z.number(),
+  step: z.number().positive().exactOptional(),
+});
+
+export const SurfaceDatePickerSchema = z.strictObject({
+  id: z.string().min(1),
+  component: z.literal("DatePicker"),
+  path: z.string().min(1),
+  label: z.string().exactOptional(),
+});
+
+export const SurfaceTimePickerSchema = z.strictObject({
+  id: z.string().min(1),
+  component: z.literal("TimePicker"),
+  path: z.string().min(1),
+  label: z.string().exactOptional(),
+});
+
 export const SurfaceComponentSchema = z.discriminatedUnion("component", [
   SurfaceColumnSchema,
   SurfaceRowSchema,
@@ -72,6 +132,13 @@ export const SurfaceComponentSchema = z.discriminatedUnion("component", [
   SurfaceMarkdownSchema,
   SurfaceBadgeSchema,
   SurfaceButtonSchema,
+  SurfaceTextFieldSchema,
+  SurfaceCheckboxSchema,
+  SurfaceSwitchSchema,
+  SurfaceSelectSchema,
+  SurfaceSliderSchema,
+  SurfaceDatePickerSchema,
+  SurfaceTimePickerSchema,
 ]);
 export type SurfaceComponent = z.infer<typeof SurfaceComponentSchema>;
 
@@ -125,3 +192,12 @@ export const A2uiSurfaceSchema = z
     }
   });
 export type A2uiSurface = z.infer<typeof A2uiSurfaceSchema>;
+
+/** Partial or full update applied in-place to an existing Surface by `surfaceId`. */
+export const SurfaceUpdateSchema = z.strictObject({
+  surfaceId: z.string().min(1),
+  root: z.string().min(1).exactOptional(),
+  components: z.array(SurfaceComponentSchema).min(1).exactOptional(),
+  dataModel: z.record(z.string(), z.json()).exactOptional(),
+});
+export type SurfaceUpdate = z.infer<typeof SurfaceUpdateSchema>;

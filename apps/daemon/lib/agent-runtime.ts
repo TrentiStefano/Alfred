@@ -5,6 +5,7 @@ import {
   type DeltaEvent,
   type Interruption,
   type ProtocolErrorCode,
+  type SurfaceActionMessage,
   type ThreadMessage,
   type ThreadSnapshot,
   type TriggerResultCard,
@@ -20,6 +21,14 @@ export interface SubmitInput {
   text: string;
   /** Attachments sent with the message, already read from the Profile's store. */
   attachments?: MessageAttachments;
+}
+
+export interface SurfaceActionInput {
+  threadId: string;
+  requestId: string;
+  surfaceId: string;
+  actionName: string;
+  dataModel: SurfaceActionMessage["dataModel"];
 }
 
 export interface SubmitResult {
@@ -90,6 +99,8 @@ export interface AgentRuntime {
     listener: (delta: ThreadDeltaEvent) => void,
   ): Promise<ThreadSubscription>;
   submit(input: SubmitInput): Promise<SubmitResult>;
+  /** Dispatch a `read` interactive action from an A2UI Surface in the same Thread. */
+  submitSurfaceAction?(input: SurfaceActionInput): Promise<SubmitResult>;
   /**
    * Keep an Interrupted marker in the Thread, once per reply: every device sees it, and the
    * Profile's next turn carries a note telling the Agent where they stopped listening.

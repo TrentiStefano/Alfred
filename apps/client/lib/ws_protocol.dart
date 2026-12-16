@@ -149,6 +149,7 @@ sealed class ClientMessage {
     return switch (type) {
       'hello' => ClientHelloMessage.fromJsonObject(map),
       'submit' => ClientSubmitMessage.fromJsonObject(map),
+      'surface_action' => ClientSurfaceActionMessage.fromJsonObject(map),
       'stop' => ClientStopMessage.fromJsonObject(map),
       'approval_decision' => ClientApprovalDecisionMessage.fromJsonObject(map),
       _ => throw FormatException('Unknown client message type: $type'),
@@ -272,6 +273,71 @@ final class ClientSubmitMessage extends ClientMessage {
       'requestId': requestId,
       'text': text,
       if (attachments.isNotEmpty) 'attachments': attachments,
+    };
+  }
+}
+
+final class ClientSurfaceActionMessage extends ClientMessage {
+  const ClientSurfaceActionMessage({
+    required this.threadId,
+    required this.requestId,
+    required this.surfaceId,
+    required this.actionName,
+    this.dataModel = const <String, Object?>{},
+  });
+
+  final String threadId;
+  final String requestId;
+  final String surfaceId;
+  final String actionName;
+  final Map<String, Object?> dataModel;
+
+  static ClientSurfaceActionMessage fromJsonObject(Object? decoded) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{
+        'type',
+        'threadId',
+        'requestId',
+        'surfaceId',
+        'actionName',
+        'dataModel',
+      },
+      context: 'surface_action',
+    );
+    _expectLiteral(map['type'], 'surface_action', 'surface_action.type');
+    return ClientSurfaceActionMessage(
+      threadId: _expectNonEmptyString(
+        map['threadId'],
+        'surface_action.threadId',
+      ),
+      requestId: _expectNonEmptyString(
+        map['requestId'],
+        'surface_action.requestId',
+      ),
+      surfaceId: _expectNonEmptyString(
+        map['surfaceId'],
+        'surface_action.surfaceId',
+      ),
+      actionName: _expectNonEmptyString(
+        map['actionName'],
+        'surface_action.actionName',
+      ),
+      dataModel: map['dataModel'] == null
+          ? const <String, Object?>{}
+          : _expectObject(map['dataModel'], 'surface_action.dataModel'),
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() {
+    return <String, Object?>{
+      'type': 'surface_action',
+      'threadId': threadId,
+      'requestId': requestId,
+      'surfaceId': surfaceId,
+      'actionName': actionName,
+      'dataModel': dataModel,
     };
   }
 }
@@ -1607,6 +1673,7 @@ sealed class DeltaEvent {
       'queued' => DeltaQueuedEvent.fromJsonObject(map),
       'handoff' => DeltaHandoffEvent.fromJsonObject(map),
       'surface' => DeltaSurfaceEvent.fromJsonObject(map),
+      'surface_update' => DeltaSurfaceUpdateEvent.fromJsonObject(map),
       'trigger_card' => DeltaTriggerCardEvent.fromJsonObject(map),
       'trigger_note' => DeltaTriggerNoteEvent.fromJsonObject(map),
       'activity' => DeltaActivityEvent.fromJsonObject(map),
@@ -1977,6 +2044,48 @@ final class DeltaSurfaceEvent extends DeltaEvent {
       'messageId': messageId,
       'surface': surface,
       'createdAt': createdAt,
+    };
+  }
+}
+
+/// An existing A2UI Surface was updated in-place in the Thread.
+final class DeltaSurfaceUpdateEvent extends DeltaEvent {
+  const DeltaSurfaceUpdateEvent({
+    required this.surface,
+    required this.updatedAt,
+  });
+
+  final Map<String, Object?> surface;
+  final String updatedAt;
+
+  static DeltaSurfaceUpdateEvent fromJsonObject(Object? decoded) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{'kind', 'surface', 'updatedAt'},
+      context: 'delta.surface_update',
+    );
+    _expectLiteral(map['kind'], 'surface_update', 'delta.surface_update.kind');
+    final String updatedAt = _expectNonEmptyString(
+      map['updatedAt'],
+      'delta.surface_update.updatedAt',
+    );
+    if (DateTime.tryParse(updatedAt) == null) {
+      throw FormatException(
+        'delta.surface_update.updatedAt must be an ISO-8601 timestamp: $updatedAt',
+      );
+    }
+    return DeltaSurfaceUpdateEvent(
+      surface: _expectObject(map['surface'], 'delta.surface_update.surface'),
+      updatedAt: updatedAt,
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() {
+    return <String, Object?>{
+      'kind': 'surface_update',
+      'surface': surface,
+      'updatedAt': updatedAt,
     };
   }
 }

@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   A2uiSurfaceSchema,
+  ClientMessageSchema,
   DeltaMessageSchema,
   PROTOCOL_VERSION,
+  SurfaceUpdateSchema,
   ThreadMessageSchema,
+  createSurfaceActionMessage,
 } from "../index.ts";
 
 describe("A2UI Surface protocol schemas", () => {
@@ -58,5 +61,87 @@ describe("A2UI Surface protocol schemas", () => {
       },
     });
     expect(delta.event.kind).toBe("surface");
+  });
+
+  it("validates interactive input components, SurfaceUpdateSchema, surface_action, and surface_update delta", () => {
+    const formSurface = A2uiSurfaceSchema.parse({
+      surfaceId: "surf-form",
+      root: "col",
+      dataModel: {
+        query: "",
+        urgent: false,
+        notify: true,
+        category: "work",
+        priority: 3,
+        dueDate: "2026-12-20",
+        dueTime: "09:30",
+      },
+      components: [
+        {
+          id: "col",
+          component: "Column",
+          children: ["tf", "cb", "sw", "sel", "sl", "dp", "tp"],
+        },
+        {
+          id: "tf",
+          component: "TextField",
+          path: "query",
+          label: "Search",
+          placeholder: "Type...",
+        },
+        { id: "cb", component: "Checkbox", path: "urgent", label: "Urgent" },
+        { id: "sw", component: "Switch", path: "notify", label: "Notify me" },
+        {
+          id: "sel",
+          component: "Select",
+          path: "category",
+          label: "Category",
+          options: [
+            { value: "work", label: "Work" },
+            { value: "home", label: "Home" },
+          ],
+        },
+        {
+          id: "sl",
+          component: "Slider",
+          path: "priority",
+          label: "Priority",
+          min: 1,
+          max: 5,
+          step: 1,
+        },
+        { id: "dp", component: "DatePicker", path: "dueDate", label: "Date" },
+        { id: "tp", component: "TimePicker", path: "dueTime", label: "Time" },
+      ],
+    });
+    expect(formSurface.components).toHaveLength(8);
+
+    const update = SurfaceUpdateSchema.parse({
+      surfaceId: "surf-form",
+      dataModel: { priority: 5 },
+    });
+    expect(update.surfaceId).toBe("surf-form");
+
+    const action = createSurfaceActionMessage({
+      threadId: "main",
+      requestId: "req-act-1",
+      surfaceId: "surf-form",
+      actionName: "filter",
+      dataModel: { query: "milk", urgent: true },
+    });
+    expect(ClientMessageSchema.parse(action).type).toBe("surface_action");
+
+    const deltaUpdate = DeltaMessageSchema.parse({
+      type: "delta",
+      protocolVersion: PROTOCOL_VERSION,
+      threadId: "main",
+      seq: 2,
+      event: {
+        kind: "surface_update",
+        surface: formSurface,
+        updatedAt: "2026-12-16T12:05:00.000Z",
+      },
+    });
+    expect(deltaUpdate.event.kind).toBe("surface_update");
   });
 });

@@ -423,6 +423,33 @@ class AlfredWsClient extends ChangeNotifier {
             ),
           );
         }
+      case DeltaSurfaceUpdateEvent(
+        :final Map<String, Object?> surface,
+        updatedAt: _,
+      ):
+        final Object? surfaceId = surface['surfaceId'];
+        if (surfaceId is String) {
+          final int index = messages.indexWhere(
+            (ThreadMessage m) => m.surface?['surfaceId'] == surfaceId,
+          );
+          if (index >= 0) {
+            final ThreadMessage existing = messages[index];
+            messages[index] = ThreadMessage(
+              id: existing.id,
+              role: existing.role,
+              text: existing.text,
+              status: existing.status,
+              requestId: existing.requestId,
+              handoff: existing.handoff,
+              surface: surface,
+              triggerRun: existing.triggerRun,
+              triggerCard: existing.triggerCard,
+              triggerNote: existing.triggerNote,
+              attachments: existing.attachments,
+              createdAt: existing.createdAt,
+            );
+          }
+        }
       case DeltaTriggerCardEvent(
         :final String messageId,
         :final TriggerResultCard triggerCard,
@@ -876,6 +903,38 @@ class AlfredWsClient extends ChangeNotifier {
       attachments: attachments,
     );
     channel.sink.add(jsonEncode(submit.toJson()));
+    notifyListeners();
+    return requestId;
+  }
+
+  /// Dispatches an interactive A2UI Surface `read` action with the latest
+  /// local [dataModel] values to the active Thread without creating an Owner chat bubble.
+  String? sendSurfaceAction({
+    required String surfaceId,
+    required String actionName,
+    required Map<String, Object?> dataModel,
+  }) {
+    final WebSocketChannel? channel = _channel;
+    if (_disposed ||
+        channel == null ||
+        !_handshaked ||
+        _fatalProtocolError ||
+        _thread?.kind == ThreadKind.delegated ||
+        _thread?.kind == ThreadKind.trigger) {
+      return null;
+    }
+    final String requestId = _requestIdGenerator();
+    final String threadId = _thread?.id ?? _threadId ?? kDefaultMainThreadId;
+    final ClientSurfaceActionMessage message = ClientSurfaceActionMessage(
+      threadId: threadId,
+      requestId: requestId,
+      surfaceId: surfaceId,
+      actionName: actionName,
+      dataModel: dataModel,
+    );
+    _errorMessage = null;
+    _turnErrorMessage = null;
+    channel.sink.add(jsonEncode(message.toJson()));
     notifyListeners();
     return requestId;
   }
