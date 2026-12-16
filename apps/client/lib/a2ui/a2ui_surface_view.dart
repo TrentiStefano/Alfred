@@ -7,16 +7,207 @@ import '../alfred_theme.dart';
 import '../theme/theme_tokens.dart';
 import 'a2ui_rich_widgets.dart';
 
+/// Shared live state controller synchronizing `dataModel` edits, server
+/// `ui_update` deltas, and local UI state (`Tabs`, `Accordion`) across inline
+/// and expanded views of the same A2UI `surfaceId`.
+class A2uiSurfaceController extends ChangeNotifier {
+  A2uiSurfaceController(Map<String, Object?> initialSurface)
+    : _surface = initialSurface {
+    final Map<String, Object?> initial = extractDataModel(initialSurface);
+    _dataModel = deepCopyMap(initial);
+    _lastServerDataModel = deepCopyMap(initial);
+    _lastServerDataModelJson = jsonEncode(initial);
+    _lastSurfaceJson = jsonEncode(initialSurface);
+  }
+
+  Map<String, Object?> _surface;
+  late Map<String, Object?> _dataModel;
+  late Map<String, Object?> _lastServerDataModel;
+  late String _lastServerDataModelJson;
+  late String _lastSurfaceJson;
+  final Map<String, int> tabIndices = <String, int>{};
+  final Map<String, Set<int>> expandedAccordionItems = <String, Set<int>>{};
+
+  Map<String, Object?> get surface => _surface;
+  Map<String, Object?> get dataModel => _dataModel;
+
+  /// Applies a newer Surface definition / `dataModel` snapshot from the server
+  /// without clobbering locally edited keys that the server left unchanged.
+  void updateFromServer(Map<String, Object?> nextSurface) {
+    final String nextSurfaceJson = jsonEncode(nextSurface);
+    final String? oldId = _surface['surfaceId'] as String?;
+    final String? nextId = nextSurface['surfaceId'] as String?;
+    final Map<String, Object?> incoming = extractDataModel(nextSurface);
+    final String incomingJson = jsonEncode(incoming);
+
+    if (oldId != nextId) {
+      tabIndices.clear();
+      expandedAccordionItems.clear();
+      _surface = nextSurface;
+      _dataModel = deepCopyMap(incoming);
+      _lastServerDataModel = deepCopyMap(incoming);
+      _lastServerDataModelJson = incomingJson;
+      _lastSurfaceJson = nextSurfaceJson;
+      notifyListeners();
+      return;
+    }
+
+    bool changed = nextSurfaceJson != _lastSurfaceJson;
+    if (incomingJson != _lastServerDataModelJson) {
+      mergeServerChanges(_dataModel, _lastServerDataModel, incoming);
+      _lastServerDataModel = deepCopyMap(incoming);
+      _lastServerDataModelJson = incomingJson;
+      changed = true;
+    }
+    _surface = nextSurface;
+    _lastSurfaceJson = nextSurfaceJson;
+    if (changed) {
+      notifyListeners();
+    }
+  }
+
+  void setPathValue(String path, Object? value) {
+    writePath(_dataModel, path, value);
+    notifyListeners();
+  }
+
+  void setTabIndex(String componentId, int index) {
+    if (tabIndices[componentId] == index) return;
+    tabIndices[componentId] = index;
+    notifyListeners();
+  }
+
+  void toggleAccordionItem(String componentId, int index, Set<int> initial) {
+    final Set<int> expanded = expandedAccordionItems.putIfAbsent(
+      componentId,
+      () => Set<int>.of(initial),
+    );
+    if (!expanded.remove(index)) {
+      expanded.add(index);
+    }
+    notifyListeners();
+  }
+
+  Map<String, Object?> snapshotDataModel() => deepCopyMap(_dataModel);
+
+  static Map<String, Object?> extractDataModel(Map<String, Object?> surface) {
+    final Object? raw = surface['dataModel'];
+    if (raw is Map<String, Object?>) return raw;
+    if (raw is Map) return Map<String, Object?>.from(raw);
+    return const <String, Object?>{};
+  }
+
+  static void mergeServerChanges(
+    Map<String, Object?> local,
+    Map<String, Object?> previousServer,
+    Map<String, Object?> nextServer,
+  ) {
+    for (final String key in previousServer.keys) {
+      if (!nextServer.containsKey(key)) {
+        local.remove(key);
+      }
+    }
+    for (final MapEntry<String, Object?> entry in nextServer.entries) {
+      final String key = entry.key;
+      final Object? prevVal = previousServer[key];
+      final Object? nextVal = entry.value;
+      if (prevVal is Map && nextVal is Map && local[key] is Map) {
+        final Map<String, Object?> nestedLocal = deepCopyMap(
+          local[key]! as Map,
+        );
+        mergeServerChanges(
+          nestedLocal,
+          deepCopyMap(prevVal),
+          deepCopyMap(nextVal),
+        );
+        local[key] = nestedLocal;
+      } else if (!previousServer.containsKey(key) ||
+          jsonEncode(prevVal) != jsonEncode(nextVal)) {
+        local[key] = deepCopyValue(nextVal);
+      }
+    }
+  }
+
+  static Object? deepCopyValue(Object? value) {
+    if (value is Map) return deepCopyMap(value);
+    if (value is List) {
+      return <Object?>[for (final Object? item in value) deepCopyValue(item)];
+    }
+    return value;
+  }
+
+  static Map<String, Object?> deepCopyMap(Map<Object?, Object?> raw) {
+    return <String, Object?>{
+      for (final MapEntry<Object?, Object?> entry in raw.entries)
+        if (entry.key is String)
+          entry.key! as String: deepCopyValue(entry.value),
+    };
+  }
+
+  static List<String> pathSegments(String path) {
+    return path
+        .trim()
+        .replaceFirst(RegExp(r'^/+'), '')
+        .split(RegExp(r'[./]'))
+        .where((String s) => s.isNotEmpty)
+        .toList(growable: false);
+  }
+
+  static Object? readPath(Map<String, Object?> dataModel, String path) {
+    final List<String> segments = pathSegments(path);
+    if (segments.isEmpty) return null;
+    Object? cursor = dataModel;
+    for (final String seg in segments) {
+      if (cursor is Map && cursor.containsKey(seg)) {
+        cursor = cursor[seg];
+      } else {
+        return null;
+      }
+    }
+    return cursor;
+  }
+
+  static void writePath(
+    Map<String, Object?> dataModel,
+    String path,
+    Object? value,
+  ) {
+    final List<String> segments = pathSegments(path);
+    if (segments.isEmpty) return;
+    Map<String, Object?> cursor = dataModel;
+    for (int i = 0; i < segments.length - 1; i++) {
+      final String seg = segments[i];
+      final Object? existing = cursor[seg];
+      final Map<String, Object?> next = existing is Map
+          ? deepCopyMap(existing)
+          : <String, Object?>{};
+      cursor[seg] = next;
+      cursor = next;
+    }
+    cursor[segments.last] = value;
+  }
+}
+
 /// Declarative A2UI v1.0 inline Surface renderer styled with [AlfredTokens].
 ///
 /// Interactive input controls mutate local `dataModel` state cleanly without
 /// firing any Agent turn until a `Button` triggers [onAction].
 class A2uiSurfaceView extends StatefulWidget {
-  const A2uiSurfaceView({super.key, required this.surface, this.onAction});
+  const A2uiSurfaceView({
+    super.key,
+    required this.surface,
+    this.onAction,
+    this.controller,
+    this.isExpanded = false,
+    this.onToggleExpand,
+  });
 
   final Map<String, Object?> surface;
   final void Function(String actionName, Map<String, Object?> dataModel)?
   onAction;
+  final A2uiSurfaceController? controller;
+  final bool isExpanded;
+  final VoidCallback? onToggleExpand;
 
   @override
   State<A2uiSurfaceView> createState() => _A2uiSurfaceViewState();
@@ -33,65 +224,80 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
     'TimePicker',
   };
 
-  late Map<String, Object?> _localDataModel;
-  late Map<String, Object?> _lastServerDataModel;
-  late String _lastServerDataModelJson;
+  A2uiSurfaceController? _ownedController;
   final Map<String, TextEditingController> _textControllers =
       <String, TextEditingController>{};
-  final Map<String, int> _tabIndices = <String, int>{};
-  final Map<String, Set<int>> _expandedAccordionItems = <String, Set<int>>{};
+
+  A2uiSurfaceController get _controller =>
+      widget.controller ?? _ownedController!;
 
   @override
   void initState() {
     super.initState();
-    final Map<String, Object?> initial = _extractDataModel(widget.surface);
-    _localDataModel = _deepCopyMap(initial);
-    _lastServerDataModel = _deepCopyMap(initial);
-    _lastServerDataModelJson = jsonEncode(initial);
+    if (widget.controller == null) {
+      _ownedController = A2uiSurfaceController(widget.surface);
+    }
+    _controller.addListener(_onControllerChanged);
   }
 
   @override
   void didUpdateWidget(covariant A2uiSurfaceView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final String? oldId = oldWidget.surface['surfaceId'] as String?;
-    final String? nextId = widget.surface['surfaceId'] as String?;
-    final Map<String, Object?> incoming = _extractDataModel(widget.surface);
-    final String incomingJson = jsonEncode(incoming);
-
-    if (oldId != nextId) {
-      _disposeControllers();
-      _tabIndices.clear();
-      _expandedAccordionItems.clear();
-      _localDataModel = _deepCopyMap(incoming);
-      _lastServerDataModel = _deepCopyMap(incoming);
-      _lastServerDataModelJson = incomingJson;
-      return;
+    if (widget.controller != oldWidget.controller) {
+      final A2uiSurfaceController? previous =
+          oldWidget.controller ?? _ownedController;
+      previous?.removeListener(_onControllerChanged);
+      final String? oldId = previous?.surface['surfaceId'] as String?;
+      if (oldWidget.controller == null && widget.controller != null) {
+        _ownedController?.dispose();
+        _ownedController = null;
+      } else if (widget.controller == null && _ownedController == null) {
+        _ownedController = A2uiSurfaceController(widget.surface);
+      }
+      if (oldId != _controller.surface['surfaceId']) {
+        _disposeControllers();
+      }
+      _controller.addListener(_onControllerChanged);
+      _syncTextControllers();
+    } else if (widget.controller == null) {
+      final String? oldId = oldWidget.surface['surfaceId'] as String?;
+      final String? nextId = widget.surface['surfaceId'] as String?;
+      if (oldId != nextId) {
+        _disposeControllers();
+      }
+      _ownedController?.updateFromServer(widget.surface);
     }
+  }
 
-    if (incomingJson != _lastServerDataModelJson) {
-      _mergeServerChanges(_localDataModel, _lastServerDataModel, incoming);
-      _lastServerDataModel = _deepCopyMap(incoming);
-      _lastServerDataModelJson = incomingJson;
-      for (final MapEntry<String, TextEditingController> entry
-          in _textControllers.entries) {
-        final int sep = entry.key.indexOf('::');
-        if (sep < 0) continue;
-        final String path = entry.key.substring(sep + 2);
-        final String nextValue =
-            _readPath(_localDataModel, path)?.toString() ?? '';
-        if (entry.value.text != nextValue) {
-          entry.value.value = entry.value.value.copyWith(
-            text: nextValue,
-            selection: TextSelection.collapsed(offset: nextValue.length),
-            composing: TextRange.empty,
-          );
-        }
+  void _onControllerChanged() {
+    _syncTextControllers();
+    if (mounted) setState(() {});
+  }
+
+  void _syncTextControllers() {
+    for (final MapEntry<String, TextEditingController> entry
+        in _textControllers.entries) {
+      final int sep = entry.key.indexOf('::');
+      if (sep < 0) continue;
+      final String path = entry.key.substring(sep + 2);
+      final String nextValue =
+          _readPath(_controller.dataModel, path)?.toString() ?? '';
+      if (entry.value.text != nextValue) {
+        entry.value.value = entry.value.value.copyWith(
+          text: nextValue,
+          selection: TextSelection.collapsed(offset: nextValue.length),
+          composing: TextRange.empty,
+        );
       }
     }
   }
 
   @override
   void dispose() {
+    (widget.controller ?? _ownedController)?.removeListener(
+      _onControllerChanged,
+    );
+    _ownedController?.dispose();
     _disposeControllers();
     super.dispose();
   }
@@ -103,91 +309,11 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
     _textControllers.clear();
   }
 
-  static void _mergeServerChanges(
-    Map<String, Object?> local,
-    Map<String, Object?> previousServer,
-    Map<String, Object?> nextServer,
-  ) {
-    for (final String key in previousServer.keys) {
-      if (!nextServer.containsKey(key)) {
-        local.remove(key);
-      }
-    }
-    for (final MapEntry<String, Object?> entry in nextServer.entries) {
-      final String key = entry.key;
-      if (!previousServer.containsKey(key) ||
-          jsonEncode(previousServer[key]) != jsonEncode(entry.value)) {
-        local[key] = _deepCopyValue(entry.value);
-      }
-    }
-  }
-
-  static Map<String, Object?> _extractDataModel(Map<String, Object?> surface) {
-    final Object? raw = surface['dataModel'];
-    if (raw is Map<String, Object?>) return raw;
-    if (raw is Map) return Map<String, Object?>.from(raw);
-    return const <String, Object?>{};
-  }
-
-  static Object? _deepCopyValue(Object? value) {
-    if (value is Map) return _deepCopyMap(value);
-    if (value is List) {
-      return <Object?>[for (final Object? item in value) _deepCopyValue(item)];
-    }
-    return value;
-  }
-
-  static Map<String, Object?> _deepCopyMap(Map<Object?, Object?> raw) {
-    return <String, Object?>{
-      for (final MapEntry<Object?, Object?> entry in raw.entries)
-        if (entry.key is String)
-          entry.key! as String: _deepCopyValue(entry.value),
-    };
-  }
-
-  static List<String> _pathSegments(String path) {
-    return path
-        .trim()
-        .replaceFirst(RegExp(r'^/+'), '')
-        .split(RegExp(r'[./]'))
-        .where((String s) => s.isNotEmpty)
-        .toList(growable: false);
-  }
-
-  Object? _readPath(Map<String, Object?> dataModel, String path) {
-    final List<String> segments = _pathSegments(path);
-    if (segments.isEmpty) return null;
-    Object? cursor = dataModel;
-    for (final String seg in segments) {
-      if (cursor is Map && cursor.containsKey(seg)) {
-        cursor = cursor[seg];
-      } else {
-        return null;
-      }
-    }
-    return cursor;
-  }
-
-  void _writePath(Map<String, Object?> dataModel, String path, Object? value) {
-    final List<String> segments = _pathSegments(path);
-    if (segments.isEmpty) return;
-    Map<String, Object?> cursor = dataModel;
-    for (int i = 0; i < segments.length - 1; i++) {
-      final String seg = segments[i];
-      final Object? existing = cursor[seg];
-      final Map<String, Object?> next = existing is Map
-          ? _deepCopyMap(existing)
-          : <String, Object?>{};
-      cursor[seg] = next;
-      cursor = next;
-    }
-    cursor[segments.last] = value;
-  }
+  Object? _readPath(Map<String, Object?> dataModel, String path) =>
+      A2uiSurfaceController.readPath(dataModel, path);
 
   void _setDataValue(String path, Object? value) {
-    setState(() {
-      _writePath(_localDataModel, path, value);
-    });
+    _controller.setPathValue(path, value);
   }
 
   String _resolveText(Object? raw, Map<String, Object?> dataModel) {
@@ -216,16 +342,17 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
     return _textControllers.putIfAbsent(
       key,
       () => TextEditingController(
-        text: _readPath(_localDataModel, path)?.toString() ?? '',
+        text: _readPath(_controller.dataModel, path)?.toString() ?? '',
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final String? rootId = widget.surface['root'] as String?;
+    final Map<String, Object?> activeSurface = _controller.surface;
+    final String? rootId = activeSurface['root'] as String?;
     final List<Object?> rawComponents =
-        (widget.surface['components'] as List<Object?>?) ?? const <Object?>[];
+        (activeSurface['components'] as List<Object?>?) ?? const <Object?>[];
 
     final Map<String, Map<String, Object?>> byId =
         <String, Map<String, Object?>>{};
@@ -241,9 +368,50 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
       return const SizedBox.shrink();
     }
 
+    final AlfredTokens tokens = context.tokens;
+    final Widget tree = _buildNode(
+      context,
+      rootId,
+      byId,
+      _controller.dataModel,
+      <String>{},
+    );
+
+    if (widget.onToggleExpand == null || widget.isExpanded) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: tree,
+      );
+    }
+
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
-      child: _buildNode(context, rootId, byId, _localDataModel, <String>{}),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: <Widget>[
+              TextButton.icon(
+                onPressed: widget.onToggleExpand,
+                style: TextButton.styleFrom(
+                  foregroundColor: tokens.textSecondary,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                icon: const Icon(Icons.open_in_full, size: 15),
+                label: const Text('Expand'),
+              ),
+            ],
+          ),
+          tree,
+        ],
+      ),
     );
   }
 
@@ -417,7 +585,7 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
             ];
         if (tabs.isEmpty) return const SizedBox.shrink();
         final int defaultIdx = (comp['initialIndex'] as num?)?.toInt() ?? 0;
-        final int activeIdx = (_tabIndices[id] ?? defaultIdx).clamp(
+        final int activeIdx = (_controller.tabIndices[id] ?? defaultIdx).clamp(
           0,
           tabs.length - 1,
         );
@@ -447,7 +615,7 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
                       ),
                       showCheckmark: false,
                       onSelected: (_) {
-                        setState(() => _tabIndices[id] = i);
+                        _controller.setTabIndex(id, i);
                       },
                     ),
                   ],
@@ -481,13 +649,12 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
               ),
         ];
         if (items.isEmpty) return const SizedBox.shrink();
-        final Set<int> expanded = _expandedAccordionItems.putIfAbsent(
-          id,
-          () => <int>{
-            for (int i = 0; i < items.length; i++)
-              if (items[i].initiallyExpanded) i,
-          },
-        );
+        final Set<int> initialExpanded = <int>{
+          for (int i = 0; i < items.length; i++)
+            if (items[i].initiallyExpanded) i,
+        };
+        final Set<int> expanded =
+            _controller.expandedAccordionItems[id] ?? initialExpanded;
         return Container(
           decoration: BoxDecoration(
             color: tokens.surface,
@@ -502,11 +669,7 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
                 if (i > 0) Divider(height: 1, color: tokens.border),
                 InkWell(
                   onTap: () {
-                    setState(() {
-                      if (!expanded.remove(i)) {
-                        expanded.add(i);
-                      }
-                    });
+                    _controller.toggleAccordionItem(id, i, initialExpanded);
                   },
                   child: Padding(
                     padding: const EdgeInsets.symmetric(
@@ -645,10 +808,10 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
         final List<Map<String, Object?>> rows = <Map<String, Object?>>[
           if (rawRowsObj is List)
             for (final Object? row in rawRowsObj)
-              if (row is Map) _deepCopyMap(row),
+              if (row is Map) A2uiSurfaceController.deepCopyMap(row),
         ];
         return A2uiTable(
-          key: ValueKey<String>('${widget.surface['surfaceId']}::$id'),
+          key: ValueKey<String>('${_controller.surface['surfaceId']}::$id'),
           columns: columns,
           rows: rows,
           filterable: comp['filterable'] as bool? ?? false,
@@ -684,7 +847,7 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
         final String? actionName = action?['name'] as String?;
         void handlePressed() {
           if (actionName != null) {
-            widget.onAction?.call(actionName, _deepCopyMap(_localDataModel));
+            widget.onAction?.call(actionName, _controller.snapshotDataModel());
           }
         }
         return primary

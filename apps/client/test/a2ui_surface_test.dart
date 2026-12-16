@@ -834,4 +834,262 @@ void main() {
       },
     );
   }
+
+  const Map<String, Object?> expandableSurface = <String, Object?>{
+    'surfaceId': 'surf-expand',
+    'root': 'card',
+    'dataModel': <String, Object?>{'query': 'initial', 'badge': 'v1'},
+    'components': <Object?>[
+      <String, Object?>{
+        'id': 'card',
+        'component': 'Card',
+        'title': 'Sales Canvas',
+        'child': 'col',
+      },
+      <String, Object?>{
+        'id': 'col',
+        'component': 'Column',
+        'children': <String>['badge', 'field', 'go'],
+      },
+      <String, Object?>{
+        'id': 'badge',
+        'component': 'Badge',
+        'text': <String, Object?>{'path': 'badge'},
+      },
+      <String, Object?>{
+        'id': 'field',
+        'component': 'TextField',
+        'path': 'query',
+        'label': 'Search Query',
+      },
+      <String, Object?>{
+        'id': 'go',
+        'component': 'Button',
+        'label': 'Run',
+        'primary': true,
+        'action': <String, Object?>{'name': 'run', 'kind': 'read'},
+      },
+    ],
+  };
+
+  testWidgets(
+    'Desktop opens side-by-side Canvas panel preserving composer state and syncing dataModel + ui_update at 1280x800',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ThreadScreen(
+            daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+            webSocketChannelFactory: (Uri _) => channel,
+          ),
+        ),
+      );
+      await tester.pump();
+
+      channel.pushDaemon(<String, Object?>{
+        'type': 'snapshot',
+        'protocolVersion': 1,
+        'seq': 0,
+        'thread': <String, Object?>{
+          'id': 'main',
+          'agentName': 'Alfred',
+          'status': 'idle',
+          'messages': <Object?>[
+            <String, Object?>{
+              'id': 'msg-1',
+              'role': 'owner',
+              'text': 'Open sales dashboard',
+              'status': 'complete',
+              'createdAt': '2026-12-16T12:00:00.000Z',
+            },
+            <String, Object?>{
+              'id': 'msg-surf-expand',
+              'role': 'agent',
+              'text': '',
+              'status': 'complete',
+              'surface': expandableSurface,
+              'createdAt': '2026-12-16T12:00:01.000Z',
+            },
+          ],
+        },
+      });
+      await tester.pumpAndSettle();
+
+      // Type draft in chat composer (outside Surface).
+      final Finder composerField = find.byWidgetPredicate(
+        (Widget w) =>
+            w is TextField && w.decoration?.hintText == 'Message Alfred...',
+      );
+      await tester.enterText(composerField, 'Keep my draft');
+      await tester.pumpAndSettle();
+
+      // Inline Surface shows Expand button.
+      expect(find.byType(A2uiSurfaceView), findsOneWidget);
+      expect(find.text('Expand'), findsOneWidget);
+      await tester.tap(find.text('Expand'));
+      await tester.pumpAndSettle();
+
+      // Side-by-side Canvas opens alongside Thread without clearing composer draft.
+      expect(find.byType(A2uiSurfaceView), findsNWidgets(2));
+      expect(find.text('Keep my draft'), findsOneWidget);
+      expect(find.byTooltip('Close'), findsOneWidget);
+
+      // Editing TextField in expanded panel synchronizes immediately to inline view.
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(A2uiSurfaceView).last,
+          matching: find.byType(TextField),
+        ),
+        'synced query',
+      );
+      await tester.pumpAndSettle();
+      final TextField inlineField = tester.widget<TextField>(
+        find.descendant(
+          of: find.byType(A2uiSurfaceView).first,
+          matching: find.byType(TextField),
+        ),
+      );
+      expect(inlineField.controller?.text, 'synced query');
+
+      // Tapping Run inside the expanded panel dispatches surface_action with edited dataModel.
+      await tester.tap(
+        find.descendant(
+          of: find.byType(A2uiSurfaceView).last,
+          matching: find.text('Run'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final List<Map<String, Object?>> canvasActions = channel.sent
+          .where((Map<String, Object?> m) => m['type'] == 'surface_action')
+          .toList();
+      expect(canvasActions, hasLength(1));
+      expect(
+        (canvasActions.first['dataModel'] as Map<String, Object?>?)?['query'],
+        'synced query',
+      );
+
+      // Live ui_update delta updates both views while preserving synced query edit.
+      channel.pushDaemon(<String, Object?>{
+        'type': 'delta',
+        'protocolVersion': 1,
+        'threadId': 'main',
+        'seq': 1,
+        'event': <String, Object?>{
+          'kind': 'surface_update',
+          'surface': <String, Object?>{
+            ...expandableSurface,
+            'dataModel': <String, Object?>{'query': 'initial', 'badge': 'v2'},
+          },
+          'updatedAt': '2026-12-16T12:00:05.000Z',
+        },
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('v2'), findsNWidgets(2));
+
+      // Closing panel returns to single inline view with state preserved.
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+      expect(find.byType(A2uiSurfaceView), findsOneWidget);
+      expect(find.text('v2'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'iPhone opens full-screen Canvas sheet with back/close support and live sync at 390x844',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final _FakeWebSocketChannel channel = _FakeWebSocketChannel();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ThreadScreen(
+            daemonBaseUri: Uri.parse('http://127.0.0.1:4040'),
+            webSocketChannelFactory: (Uri _) => channel,
+          ),
+        ),
+      );
+      await tester.pump();
+
+      channel.pushDaemon(<String, Object?>{
+        'type': 'snapshot',
+        'protocolVersion': 1,
+        'seq': 0,
+        'thread': <String, Object?>{
+          'id': 'main',
+          'agentName': 'Alfred',
+          'status': 'idle',
+          'messages': <Object?>[
+            <String, Object?>{
+              'id': 'msg-surf-expand',
+              'role': 'agent',
+              'text': '',
+              'status': 'complete',
+              'surface': expandableSurface,
+              'createdAt': '2026-12-16T12:00:01.000Z',
+            },
+          ],
+        },
+      });
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('Expand'));
+      await tester.tap(find.text('Expand'));
+      await tester.pumpAndSettle();
+
+      // Pushed full-screen sheet shows expanded Surface and Close control.
+      expect(find.byTooltip('Close'), findsOneWidget);
+      expect(find.text('Sales Canvas'), findsWidgets);
+
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(A2uiSurfaceView).last,
+          matching: find.byType(TextField),
+        ),
+        'mobile edit',
+      );
+      await tester.pumpAndSettle();
+
+      // Live ui_update delta updates open iPhone sheet in real time.
+      channel.pushDaemon(<String, Object?>{
+        'type': 'delta',
+        'protocolVersion': 1,
+        'threadId': 'main',
+        'seq': 1,
+        'event': <String, Object?>{
+          'kind': 'surface_update',
+          'surface': <String, Object?>{
+            ...expandableSurface,
+            'dataModel': <String, Object?>{
+              'query': 'initial',
+              'badge': 'Live v2',
+            },
+          },
+          'updatedAt': '2026-12-16T12:00:05.000Z',
+        },
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('Live v2'), findsOneWidget);
+
+      // Closing sheet returns to Thread with inline Surface preserving local edit + v2.
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+      expect(find.byType(A2uiSurfaceView), findsOneWidget);
+      expect(find.text('Live v2'), findsOneWidget);
+      final TextField inlineField = tester.widget<TextField>(
+        find.descendant(
+          of: find.byType(A2uiSurfaceView),
+          matching: find.byType(TextField),
+        ),
+      );
+      expect(inlineField.controller?.text, 'mobile edit');
+    },
+  );
 }
