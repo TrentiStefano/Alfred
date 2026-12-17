@@ -3,7 +3,10 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'a2ui/a2ui_surface_view.dart';
 import 'agent_appearance.dart';
+import 'floating_surface.dart';
+import 'theme/theme_tokens.dart';
 import 'voice_captions.dart';
 import 'voice_input.dart';
 
@@ -27,10 +30,29 @@ VoicePhase voicePhaseOf(VoiceInput voice) {
   return VoicePhase.listening;
 }
 
+/// A live A2UI Surface available inside [VoiceModeScreen], ordered most
+/// recent first.
+class VoiceSurfaceEntry {
+  const VoiceSurfaceEntry({
+    required this.id,
+    required this.title,
+    required this.controller,
+    this.onAction,
+  });
+
+  final String id;
+  final String title;
+  final A2uiSurfaceController controller;
+  final void Function(String actionName, Map<String, Object?> dataModel)?
+  onAction;
+}
+
 /// The Voice mode screen: one animated shape in the Agent's ink color, the
-/// phase below it, and Mute and End. It fills whatever room it is given, so
-/// it is full screen on a phone and fills the Thread area on the desktop.
-class VoiceModeScreen extends StatelessWidget {
+/// phase below it, and Mute and End. When live Surfaces are active in the
+/// Thread, it docks the orb, phase, captions, and controls into a compact strip
+/// below an interactive Surface viewport. It fills whatever room it is given,
+/// so it is full screen on a phone and fills the Thread area on the desktop.
+class VoiceModeScreen extends StatefulWidget {
   const VoiceModeScreen({
     super.key,
     required this.voice,
@@ -38,6 +60,7 @@ class VoiceModeScreen extends StatelessWidget {
     required this.onEnd,
     this.activity,
     this.approvals,
+    this.surfaces = const <VoiceSurfaceEntry>[],
   });
 
   final VoiceInput voice;
@@ -55,110 +78,504 @@ class VoiceModeScreen extends StatelessWidget {
   /// any show, Voice mode is paused and the microphone is closed.
   final Widget? approvals;
 
+  /// Recent live A2UI Surfaces in the active Thread (newest first).
+  final List<VoiceSurfaceEntry> surfaces;
+
+  @override
+  State<VoiceModeScreen> createState() => _VoiceModeScreenState();
+}
+
+class _VoiceModeScreenState extends State<VoiceModeScreen> {
+  String? _selectedSurfaceId;
+  bool _surfaceDismissed = false;
+  Set<String> _knownSurfaceIds = <String>{};
+
+  @override
+  void initState() {
+    super.initState();
+    _knownSurfaceIds = <String>{
+      for (final VoiceSurfaceEntry entry in widget.surfaces) entry.id,
+    };
+    if (widget.surfaces.isNotEmpty) {
+      _selectedSurfaceId = widget.surfaces.first.id;
+    }
+  }
+
+  @override
+  void didUpdateWidget(VoiceModeScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final Set<String> currentIds = <String>{
+      for (final VoiceSurfaceEntry entry in widget.surfaces) entry.id,
+    };
+    final List<String> addedIds = <String>[
+      for (final VoiceSurfaceEntry entry in widget.surfaces)
+        if (!_knownSurfaceIds.contains(entry.id)) entry.id,
+    ];
+    if (addedIds.isNotEmpty) {
+      // A brand-new Surface (new surfaceId) opens automatically, while
+      // ui_update deltas on an already-dismissed Surface keep it hidden.
+      _selectedSurfaceId = addedIds.first;
+      _surfaceDismissed = false;
+    } else if (currentIds.isEmpty) {
+      _selectedSurfaceId = null;
+      _surfaceDismissed = false;
+    } else if (_selectedSurfaceId == null ||
+        !currentIds.contains(_selectedSurfaceId)) {
+      _selectedSurfaceId = widget.surfaces.first.id;
+    }
+    _knownSurfaceIds = currentIds;
+  }
+
+  VoiceSurfaceEntry? _activeSurface() {
+    if (widget.surfaces.isEmpty) return null;
+    final String? selected = _selectedSurfaceId;
+    if (selected != null) {
+      for (final VoiceSurfaceEntry entry in widget.surfaces) {
+        if (entry.id == selected) return entry;
+      }
+    }
+    return widget.surfaces.first;
+  }
+
+  Color _inkColor(ThemeData theme) => widget.agent.ink == AgentInk.black
+      ? theme.colorScheme.onSurface
+      : widget.agent.ink.color;
+
   @override
   Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final VoiceSurfaceEntry? activeSurface = _activeSurface();
+    final bool showDockedSurface = activeSurface != null && !_surfaceDismissed;
+    final double keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
+
+    return Material(
+      color: theme.scaffoldBackgroundColor,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onVerticalDragEnd: (DragEndDetails details) {
+          if ((details.primaryVelocity ?? 0) > 300) widget.onEnd();
+        },
+        child: Padding(
+          padding: EdgeInsets.only(bottom: keyboardInset),
+          child: SafeArea(
+            child: showDockedSurface
+                ? _buildDockedLayout(context, theme, activeSurface)
+                : _buildCenteredLayout(context, theme, activeSurface),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCenteredLayout(
+    BuildContext context,
+    ThemeData theme,
+    VoiceSurfaceEntry? dismissedSurface,
+  ) {
+    return ListenableBuilder(
+      listenable: widget.voice,
+      builder: (BuildContext context, Widget? _) {
+        final VoicePhase phase = voicePhaseOf(widget.voice);
+        final Color ink = _inkColor(theme);
+        final String? error = widget.voice.error;
+        return Column(
+          children: <Widget>[
+            Expanded(
+              child: Center(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      // Tapping the shape while Alfred speaks interrupts him;
+                      // in any other phase `interrupt` does nothing.
+                      GestureDetector(
+                        key: const ValueKey<String>('voice-shape-tap'),
+                        behavior: HitTestBehavior.opaque,
+                        onTap: widget.voice.interrupt,
+                        child: VoiceShape(
+                          phase: phase,
+                          color: ink,
+                          inputLevel: widget.voice.level,
+                        ),
+                      ),
+                      const SizedBox(height: 32),
+                      Text(
+                        phase.label,
+                        key: const ValueKey<String>('voice-phase'),
+                        style: theme.textTheme.titleLarge?.copyWith(
+                          color: phase == VoicePhase.paused
+                              ? theme.colorScheme.onSurfaceVariant
+                              : ink,
+                        ),
+                      ),
+                      if (phase == VoicePhase.thinking &&
+                          widget.activity != null)
+                        widget.activity!,
+                      VoiceCaptions(voice: widget.voice),
+                      if (error != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 16),
+                          child: Text(
+                            error,
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: theme.colorScheme.error,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            if (widget.approvals != null)
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: 640,
+                  maxHeight: MediaQuery.sizeOf(context).height * 0.5,
+                ),
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: widget.approvals,
+                ),
+              ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(32, 16, 32, 32),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: <Widget>[
+                  IconButton.filledTonal(
+                    tooltip: widget.voice.muted ? 'Unmute' : 'Mute',
+                    iconSize: 28,
+                    onPressed: widget.voice.muted
+                        ? widget.voice.unmute
+                        : widget.voice.mute,
+                    icon: Icon(
+                      widget.voice.muted ? Icons.mic_off : Icons.mic_none,
+                    ),
+                  ),
+                  if (dismissedSurface != null)
+                    Flexible(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        child: OutlinedButton.icon(
+                          key: const ValueKey<String>('voice-surface-reopen'),
+                          onPressed: () =>
+                              setState(() => _surfaceDismissed = false),
+                          icon: const Icon(Icons.layers_outlined, size: 18),
+                          label: Text(
+                            widget.surfaces.length > 1
+                                ? 'Show ${dismissedSurface.title} (${widget.surfaces.length})'
+                                : 'Show ${dismissedSurface.title}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ),
+                    ),
+                  IconButton.filled(
+                    tooltip: 'End voice mode',
+                    iconSize: 28,
+                    onPressed: widget.onEnd,
+                    icon: const Icon(Icons.close),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildDockedLayout(
+    BuildContext context,
+    ThemeData theme,
+    VoiceSurfaceEntry activeSurface,
+  ) {
+    final Color ink = _inkColor(theme);
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        final double maxHeight = constraints.maxHeight.isFinite
+            ? constraints.maxHeight
+            : MediaQuery.sizeOf(context).height;
+        return Column(
+          children: <Widget>[
+            Expanded(
+              child: _DockedSurfaceViewport(
+                key: const ValueKey<String>('voice-surface-viewport'),
+                surfaces: widget.surfaces,
+                active: activeSurface,
+                onSelect: (String id) =>
+                    setState(() => _selectedSurfaceId = id),
+                onDismiss: () => setState(() => _surfaceDismissed = true),
+              ),
+            ),
+            if (widget.approvals != null)
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: 640,
+                  maxHeight: math.max(
+                    96,
+                    math.min(maxHeight * 0.48, maxHeight - 160),
+                  ),
+                ),
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                  child: widget.approvals,
+                ),
+              ),
+            _DockedVoiceStrip(
+              key: const ValueKey<String>('voice-docked-bar'),
+              voice: widget.voice,
+              ink: ink,
+              maxHeight: math.max(72, maxHeight * 0.32),
+              activity: widget.activity,
+              onEnd: widget.onEnd,
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _DockedSurfaceViewport extends StatelessWidget {
+  const _DockedSurfaceViewport({
+    super.key,
+    required this.surfaces,
+    required this.active,
+    required this.onSelect,
+    required this.onDismiss,
+  });
+
+  final List<VoiceSurfaceEntry> surfaces;
+  final VoiceSurfaceEntry active;
+  final ValueChanged<String> onSelect;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final AlfredTokens tokens = context.tokens;
+    final TextTheme textTheme = Theme.of(context).textTheme;
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 820),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Container(
+              padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+              decoration: BoxDecoration(
+                color: tokens.surface,
+                border: Border(bottom: BorderSide(color: tokens.border)),
+              ),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: surfaces.length > 1
+                        ? SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              children: <Widget>[
+                                for (
+                                  int i = 0;
+                                  i < surfaces.length;
+                                  i++
+                                ) ...<Widget>[
+                                  if (i > 0) const SizedBox(width: 6),
+                                  ChoiceChip(
+                                    key: ValueKey<String>(
+                                      'voice-surface-tab-${surfaces[i].id}',
+                                    ),
+                                    visualDensity: VisualDensity.compact,
+                                    labelPadding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                    ),
+                                    label: ConstrainedBox(
+                                      constraints: const BoxConstraints(
+                                        maxWidth: 140,
+                                      ),
+                                      child: Text(
+                                        surfaces[i].title,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                    selected: surfaces[i].id == active.id,
+                                    selectedColor: tokens.accent.withValues(
+                                      alpha: 0.18,
+                                    ),
+                                    backgroundColor: tokens.surfaceElevated,
+                                    side: BorderSide(
+                                      color: surfaces[i].id == active.id
+                                          ? tokens.accent
+                                          : tokens.border,
+                                    ),
+                                    labelStyle: textTheme.labelMedium?.copyWith(
+                                      color: surfaces[i].id == active.id
+                                          ? tokens.accent
+                                          : tokens.textSecondary,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                    showCheckmark: false,
+                                    onSelected: (_) => onSelect(surfaces[i].id),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          )
+                        : Text(
+                            active.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: textTheme.titleSmall?.copyWith(
+                              color: tokens.textPrimary,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                  ),
+                  IconButton(
+                    key: const ValueKey<String>('voice-surface-dismiss'),
+                    tooltip: 'Hide surface',
+                    icon: const Icon(Icons.keyboard_arrow_down),
+                    onPressed: onDismiss,
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(16),
+                child: ListenableBuilder(
+                  listenable: active.controller,
+                  builder: (BuildContext context, Widget? _) {
+                    return A2uiSurfaceView(
+                      key: ValueKey<String>('voice-surface-${active.id}'),
+                      surface: active.controller.surface,
+                      controller: active.controller,
+                      isExpanded: true,
+                      onAction: active.onAction,
+                    );
+                  },
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _DockedVoiceStrip extends StatelessWidget {
+  const _DockedVoiceStrip({
+    super.key,
+    required this.voice,
+    required this.ink,
+    required this.maxHeight,
+    required this.onEnd,
+    this.activity,
+  });
+
+  final VoiceInput voice;
+  final Color ink;
+  final double maxHeight;
+  final Widget? activity;
+  final VoidCallback onEnd;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
     return ListenableBuilder(
       listenable: voice,
       builder: (BuildContext context, Widget? _) {
-        final ThemeData theme = Theme.of(context);
         final VoicePhase phase = voicePhaseOf(voice);
-        final Color ink = agent.ink == AgentInk.black
-            ? theme.colorScheme.onSurface
-            : agent.ink.color;
         final String? error = voice.error;
-        return Material(
-          color: theme.scaffoldBackgroundColor,
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onVerticalDragEnd: (DragEndDetails details) {
-              if ((details.primaryVelocity ?? 0) > 300) onEnd();
-            },
-            child: SafeArea(
-              child: Column(
-                children: <Widget>[
-                  Expanded(
-                    child: Center(
-                      child: SingleChildScrollView(
-                        padding: const EdgeInsets.all(24),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            // Tapping the shape while Alfred speaks interrupts him;
-                            // in any other phase `interrupt` does nothing.
-                            GestureDetector(
-                              key: const ValueKey<String>('voice-shape-tap'),
-                              behavior: HitTestBehavior.opaque,
-                              onTap: voice.interrupt,
-                              child: VoiceShape(
-                                phase: phase,
-                                color: ink,
-                                inputLevel: voice.level,
-                              ),
-                            ),
-                            const SizedBox(height: 32),
-                            Text(
-                              phase.label,
-                              key: const ValueKey<String>('voice-phase'),
-                              style: theme.textTheme.titleLarge?.copyWith(
-                                color: phase == VoicePhase.paused
-                                    ? theme.colorScheme.onSurfaceVariant
-                                    : ink,
-                              ),
-                            ),
-                            if (phase == VoicePhase.thinking &&
-                                activity != null)
-                              activity!,
-                            VoiceCaptions(voice: voice),
-                            if (error != null)
-                              Padding(
-                                padding: const EdgeInsets.only(top: 16),
-                                child: Text(
-                                  error,
-                                  textAlign: TextAlign.center,
-                                  style: theme.textTheme.bodyMedium?.copyWith(
-                                    color: theme.colorScheme.error,
-                                  ),
+        return Container(
+          decoration: BoxDecoration(
+            color: theme.colorScheme.surfaceContainerLow,
+            border: Border(
+              top: BorderSide(color: FloatingSurface.hairline(context)),
+            ),
+          ),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 820),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: <Widget>[
+                    GestureDetector(
+                      key: const ValueKey<String>('voice-shape-tap'),
+                      behavior: HitTestBehavior.opaque,
+                      onTap: voice.interrupt,
+                      child: VoiceShape(
+                        phase: phase,
+                        color: ink,
+                        inputLevel: voice.level,
+                        size: 44,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(maxHeight: maxHeight),
+                        child: SingleChildScrollView(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Text(
+                                phase.label,
+                                key: const ValueKey<String>('voice-phase'),
+                                style: theme.textTheme.labelLarge?.copyWith(
+                                  color: phase == VoicePhase.paused
+                                      ? theme.colorScheme.onSurfaceVariant
+                                      : ink,
+                                  fontWeight: FontWeight.w600,
                                 ),
                               ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                  if (approvals != null)
-                    ConstrainedBox(
-                      constraints: BoxConstraints(
-                        maxWidth: 640,
-                        maxHeight: MediaQuery.sizeOf(context).height * 0.5,
-                      ),
-                      child: SingleChildScrollView(
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        child: approvals,
-                      ),
-                    ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(32, 16, 32, 32),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: <Widget>[
-                        IconButton.filledTonal(
-                          tooltip: voice.muted ? 'Unmute' : 'Mute',
-                          iconSize: 28,
-                          onPressed: voice.muted ? voice.unmute : voice.mute,
-                          icon: Icon(
-                            voice.muted ? Icons.mic_off : Icons.mic_none,
+                              if (phase == VoicePhase.thinking &&
+                                  activity != null)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 2),
+                                  child: activity!,
+                                ),
+                              VoiceCaptions(voice: voice, compact: true),
+                              if (error != null)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 4),
+                                  child: Text(
+                                    error,
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      color: theme.colorScheme.error,
+                                    ),
+                                  ),
+                                ),
+                            ],
                           ),
                         ),
-                        IconButton.filled(
-                          tooltip: 'End voice mode',
-                          iconSize: 28,
-                          onPressed: onEnd,
-                          icon: const Icon(Icons.close),
-                        ),
-                      ],
+                      ),
                     ),
-                  ),
-                ],
+                    const SizedBox(width: 8),
+                    IconButton.filledTonal(
+                      tooltip: voice.muted ? 'Unmute' : 'Mute',
+                      iconSize: 22,
+                      onPressed: voice.muted ? voice.unmute : voice.mute,
+                      icon: Icon(voice.muted ? Icons.mic_off : Icons.mic_none),
+                    ),
+                    const SizedBox(width: 8),
+                    IconButton.filled(
+                      tooltip: 'End voice mode',
+                      iconSize: 22,
+                      onPressed: onEnd,
+                      icon: const Icon(Icons.close),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -178,11 +595,13 @@ class VoiceShape extends StatefulWidget {
     required this.phase,
     required this.color,
     required this.inputLevel,
+    this.size = 240,
   });
 
   final VoicePhase phase;
   final Color color;
   final ValueListenable<double> inputLevel;
+  final double size;
 
   /// Whether this shape is moving: not when Paused, nor with reduce motion.
   bool animatedIn(BuildContext context) =>
@@ -255,7 +674,7 @@ class _VoiceShapeState extends State<VoiceShape>
           ]),
           builder: (BuildContext context, Widget? _) => CustomPaint(
             key: const ValueKey<String>('voice-shape'),
-            size: const Size.square(240),
+            size: Size.square(widget.size),
             painter: _ShapePainter(color: color, swell: _swell()),
           ),
         ),
