@@ -60,6 +60,12 @@ export const SurfaceCardSchema = z.strictObject({
   title: z.string().exactOptional(),
 });
 
+export const SurfaceDividerSchema = z.strictObject({
+  id: z.string().min(1),
+  component: z.literal("Divider"),
+  axis: z.enum(["horizontal", "vertical"]).exactOptional(),
+});
+
 export const SurfaceTextSchema = z.strictObject({
   id: z.string().min(1),
   component: z.literal("Text"),
@@ -241,6 +247,7 @@ export const SurfaceComponentSchema = z.discriminatedUnion("component", [
   SurfaceColumnSchema,
   SurfaceRowSchema,
   SurfaceCardSchema,
+  SurfaceDividerSchema,
   SurfaceTextSchema,
   SurfaceMarkdownSchema,
   SurfaceBadgeSchema,

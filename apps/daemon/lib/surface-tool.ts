@@ -42,7 +42,7 @@ export function createSurfaceTool(resolveSurface?: SurfaceResolver) {
   const uiRender = {
     name: UI_RENDER_TOOL_NAME,
     description:
-      "Render an interactive A2UI v1.0 Surface inline in the Thread using Column, Row, Grid, Card, Tabs, Accordion, Text, Markdown, CodeBlock, Badge, Stat, ProgressBar, Table, Chart, Button, TextField, Checkbox, Switch, Select, Slider, DatePicker, and TimePicker components. Buttons with side effects must declare kind: 'write', tool, and visible summary (destructive tools cannot bypass Approval). Risk level: read.",
+      "Render an interactive A2UI v1.0 Surface inline in the Thread using Column, Row, Grid, Card, Divider, Tabs, Accordion, Text, Markdown, CodeBlock, Badge, Stat, ProgressBar, Table, Chart, Button, TextField, Checkbox, Switch, Select, Slider, DatePicker, and TimePicker components. Buttons with side effects must declare kind: 'write', tool, and visible summary (destructive tools cannot bypass Approval). Risk level: read.",
     parameters: obj({
       surfaceId: str({ minLength: 1, maxLength: 80 }),
       root: str({ minLength: 1, maxLength: 80 }),

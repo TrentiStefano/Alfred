@@ -534,6 +534,19 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
           ),
         );
 
+      case 'Divider':
+        if (comp['axis'] == 'vertical') {
+          return SizedBox(
+            height: 20,
+            child: VerticalDivider(
+              width: 1,
+              thickness: 1,
+              color: tokens.border,
+            ),
+          );
+        }
+        return Divider(height: 1, thickness: 1, color: tokens.border);
+
       case 'Text':
         final String text = _resolveText(comp['text'], dataModel);
         final String variant = comp['variant'] as String? ?? 'body';

@@ -17,9 +17,10 @@ describe("A2UI Surface protocol schemas", () => {
     dataModel: { title: "Summary", count: 3 },
     components: [
       { id: "root-card", component: "Card", title: "Overview", child: "col" },
-      { id: "col", component: "Column", children: ["row", "md"] },
-      { id: "row", component: "Row", children: ["badge", "btn"] },
+      { id: "col", component: "Column", children: ["row", "div", "md"] },
+      { id: "row", component: "Row", children: ["badge", "vdiv", "btn"] },
       { id: "badge", component: "Badge", text: "3 items", tone: "accent" },
+      { id: "vdiv", component: "Divider", axis: "vertical" },
       {
         id: "btn",
         component: "Button",
@@ -27,6 +28,7 @@ describe("A2UI Surface protocol schemas", () => {
         primary: true,
         action: { name: "show_details" },
       },
+      { id: "div", component: "Divider" },
       { id: "md", component: "Markdown", text: "**Ready** to review." },
     ],
   };
@@ -34,7 +36,7 @@ describe("A2UI Surface protocol schemas", () => {
   it("validates A2uiSurfaceSchema with core v1.0 components", () => {
     const parsed = A2uiSurfaceSchema.parse(sampleSurface);
     expect(parsed.surfaceId).toBe("surf-1");
-    expect(parsed.components).toHaveLength(6);
+    expect(parsed.components).toHaveLength(8);
   });
 
   it("validates ThreadMessageSchema and DeltaMessageSchema carrying a surface", () => {

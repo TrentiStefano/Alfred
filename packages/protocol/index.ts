@@ -307,6 +307,7 @@ export {
   SurfaceColumnSchema,
   SurfaceComponentSchema,
   SurfaceDatePickerSchema,
+  SurfaceDividerSchema,
   SurfaceGridSchema,
   SurfaceMarkdownSchema,
   SurfaceProgressBarSchema,
