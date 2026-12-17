@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:alfred_client/a2ui/a2ui_surface_view.dart';
+import 'package:alfred_client/a2ui/shopping_draft_surface.dart';
 import 'package:alfred_client/theme/theme_spec.dart';
 import 'package:alfred_client/thread_screen.dart';
 import 'package:alfred_client/ws_protocol.dart';
@@ -1194,6 +1195,262 @@ void main() {
         await tester.tap(find.text('Save Note'));
         await tester.pumpAndSettle();
         expect(actionCount, 1);
+      },
+    );
+  }
+
+  Map<String, Object?> shoppingDraftFixture({
+    required String id,
+    required String status,
+    String? listId,
+  }) {
+    final bool picker = status == 'picker';
+    final List<Map<String, Object?>> components = <Map<String, Object?>>[
+      <String, Object?>{
+        'id': 'root',
+        'component': 'Column',
+        'children': picker
+            ? <String>['title', 'list-shared', 'list-personal', 'cancel']
+            : <String>['title', 'destination', 'items', 'submit', 'cancel'],
+      },
+      <String, Object?>{
+        'id': 'title',
+        'component': 'Text',
+        'text': picker
+            ? 'Choose a Shopping List'
+            : <String, Object?>{'@path': '/heading'},
+      },
+      if (picker) ...<Map<String, Object?>>[
+        <String, Object?>{
+          'id': 'list-shared',
+          'component': 'Button',
+          'child': 'list-label-shared',
+          'action': <String, Object?>{
+            'event': <String, Object?>{
+              'name': 'select',
+              'context': <String, Object?>{'listId': 'shared'},
+            },
+          },
+        },
+        <String, Object?>{
+          'id': 'list-label-shared',
+          'component': 'Text',
+          'text': 'Shared Shopping List',
+        },
+        <String, Object?>{
+          'id': 'list-personal',
+          'component': 'Button',
+          'child': 'list-label-personal',
+          'action': <String, Object?>{
+            'event': <String, Object?>{
+              'name': 'select',
+              'context': <String, Object?>{'listId': 'personal'},
+            },
+          },
+        },
+        <String, Object?>{
+          'id': 'list-label-personal',
+          'component': 'Text',
+          'text': 'Personal',
+        },
+      ] else ...<Map<String, Object?>>[
+        <String, Object?>{
+          'id': 'destination',
+          'component': 'Text',
+          'text': 'Personal',
+        },
+        <String, Object?>{
+          'id': 'items',
+          'component': 'TextField',
+          'value': <String, String>{'@path': '/itemsText'},
+          'usageHint': 'multiline',
+        },
+        <String, Object?>{
+          'id': 'submit',
+          'component': 'Button',
+          'child': 'submit-label',
+          'action': <String, Object?>{
+            'event': <String, Object?>{
+              'name': 'submit',
+              'context': <String, Object?>{
+                'itemsText': <String, String>{'@path': '/itemsText'},
+              },
+            },
+          },
+        },
+        <String, Object?>{
+          'id': 'submit-label',
+          'component': 'Text',
+          'text': 'Submit batch',
+        },
+      ],
+      <String, Object?>{
+        'id': 'cancel',
+        'component': 'Button',
+        'child': 'cancel-label',
+        'action': <String, Object?>{
+          'event': <String, Object?>{
+            'name': 'cancel',
+            'context': <String, Object?>{},
+          },
+        },
+      },
+      <String, Object?>{
+        'id': 'cancel-label',
+        'component': 'Text',
+        'text': 'Cancel',
+      },
+    ];
+    return <String, Object?>{
+      'id': id,
+      'listId': listId,
+      'items': <String>['Tea', 'Rice'],
+      'status': status,
+      'surface': <String, Object?>{
+        'version': '1.0',
+        'createSurface': <String, Object?>{
+          'surfaceId': '$id-$status',
+          'catalogId':
+              'https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json',
+          'components': components,
+          'dataModel': <String, Object?>{
+            'heading': 'Review Shopping List batch',
+            'itemsText': 'Tea\nRice',
+            'listId': listId,
+          },
+        },
+      },
+    };
+  }
+
+  test(
+    'adaptShoppingDraftSurface handles empty and malformed drafts safely',
+    () {
+      for (final Map<String, Object?> bad in <Map<String, Object?>>[
+        const <String, Object?>{},
+        <String, Object?>{'id': 123, 'surface': 'invalid'},
+        <String, Object?>{
+          'id': 'draft-empty',
+          'surface': <String, Object?>{
+            'createSurface': <String, Object?>{
+              'surfaceId': 99,
+              'components': 'not-a-list',
+              'dataModel': 'not-a-map',
+            },
+          },
+        },
+      ]) {
+        final AdaptedShoppingDraft adapted = adaptShoppingDraftSurface(bad);
+        expect(adapted.surface['components'], isEmpty);
+        expect(adapted.actions, isEmpty);
+      }
+    },
+  );
+
+  for (final Size size in const <Size>[Size(390, 844), Size(1280, 800)]) {
+    testWidgets(
+      'adapts Shopping List picker & draft payloads onto unified A2uiSurfaceView at ${size.width.toInt()}x${size.height.toInt()}',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        AdaptedShoppingDraft current = adaptShoppingDraftSurface(
+          shoppingDraftFixture(id: 'draft-pick', status: 'picker'),
+        );
+        expect(current.originalSurfaceId, 'draft-pick-picker');
+        final A2uiSurfaceController controller = A2uiSurfaceController(
+          current.surface,
+        );
+        addTearDown(controller.dispose);
+        final List<({String actionName, Map<String, Object?> dataModel})>
+        fired = <({String actionName, Map<String, Object?> dataModel})>[];
+        late void Function(VoidCallback) refreshHost;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeSpec(
+              id: 'shop-test',
+              name: 'Shop Test',
+              variant: 'light',
+              rawColors: const <String, dynamic>{'accent': '#2563eb'},
+            ).toThemeData(),
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: StatefulBuilder(
+                  builder:
+                      (BuildContext _, void Function(VoidCallback) setState) {
+                        refreshHost = setState;
+                        return A2uiSurfaceView(
+                          key: const ValueKey<String>('a2ui-draft-pick'),
+                          surface: current.surface,
+                          controller: controller,
+                          onAction:
+                              (String actionName, Map<String, Object?> model) {
+                                fired.add((
+                                  actionName: actionName,
+                                  dataModel: model,
+                                ));
+                              },
+                        );
+                      },
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Choose a Shopping List'), findsOneWidget);
+        await tester.tap(find.text('Personal'));
+        await tester.pumpAndSettle();
+        expect(fired, hasLength(1));
+        final ShoppingDraftActionBinding? selectBinding =
+            current.actions[fired.single.actionName];
+        expect(selectBinding?.name, 'select');
+        expect(selectBinding?.componentId, 'list-personal');
+        expect(selectBinding?.listId, 'personal');
+
+        // Transition in-place on the same A2uiSurfaceView from picker -> draft.
+        fired.clear();
+        current = adaptShoppingDraftSurface(
+          shoppingDraftFixture(
+            id: 'draft-pick',
+            status: 'draft',
+            listId: 'personal',
+          ),
+        );
+        controller.updateFromServer(current.surface);
+        refreshHost(() {});
+        await tester.pumpAndSettle();
+
+        expect(find.text('Review Shopping List batch'), findsOneWidget);
+        await tester.enterText(find.byType(TextField), 'Coffee\nOats');
+
+        // Unchanged server reload preserves unsaved local itemsText edit.
+        controller.updateFromServer(current.surface);
+        refreshHost(() {});
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Submit batch'));
+        await tester.pumpAndSettle();
+
+        expect(fired, hasLength(1));
+        final ShoppingDraftActionBinding? submitBinding =
+            current.actions[fired.single.actionName];
+        expect(submitBinding?.name, 'submit');
+        expect(
+          submitBinding?.itemsFrom(fired.single.dataModel),
+          'Coffee\nOats',
+        );
+
+        // Cancel button also dispatches through the adapted action binding.
+        fired.clear();
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+        expect(fired, hasLength(1));
+        expect(current.actions[fired.single.actionName]?.name, 'cancel');
       },
     );
   }

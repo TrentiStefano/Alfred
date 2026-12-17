@@ -875,12 +875,16 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
             actionName == null || widget.onAction == null
             ? null
             : handlePressed;
+        final OutlinedBorder capsuleShape = RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AlfredRadii.capsule),
+        );
         final Widget button = primary
             ? FilledButton(
                 onPressed: onPressed,
                 style: FilledButton.styleFrom(
                   backgroundColor: tokens.accent,
                   foregroundColor: tokens.accentContrast,
+                  shape: capsuleShape,
                 ),
                 child: Text(label),
               )
@@ -889,6 +893,7 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
                 style: OutlinedButton.styleFrom(
                   foregroundColor: tokens.textPrimary,
                   side: BorderSide(color: tokens.borderStrong),
+                  shape: capsuleShape,
                 ),
                 child: Text(label),
               );
@@ -957,6 +962,10 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
         final String? placeholder = comp['placeholder'] as String?;
         final bool multiline = comp['multiline'] as bool? ?? false;
         final TextEditingController controller = _controllerFor(id, path);
+        final OutlineInputBorder inputBorder = OutlineInputBorder(
+          borderRadius: BorderRadius.circular(AlfredRadii.innerBlock),
+          borderSide: BorderSide(color: tokens.border),
+        );
         return TextField(
           controller: controller,
           maxLines: multiline ? null : 1,
@@ -966,8 +975,10 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
             labelText: label,
             hintText: placeholder,
             isDense: true,
-            border: OutlineInputBorder(
-              borderSide: BorderSide(color: tokens.borderStrong),
+            border: inputBorder,
+            enabledBorder: inputBorder,
+            focusedBorder: inputBorder.copyWith(
+              borderSide: BorderSide(color: tokens.accent, width: 2),
             ),
           ),
           onChanged: (String value) => _setDataValue(path, value),
