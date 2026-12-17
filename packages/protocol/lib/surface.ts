@@ -11,10 +11,32 @@ export type SurfaceTextBinding = z.infer<typeof SurfaceTextBindingSchema>;
 
 export const SurfaceToneSchema = z.enum(["neutral", "accent", "success", "warning", "danger"]);
 
-export const SurfaceActionSchema = z.strictObject({
-  name: z.string().min(1),
-  kind: z.enum(["read", "write"]).exactOptional(),
-});
+export const SurfaceActionSchema = z
+  .strictObject({
+    name: z.string().min(1),
+    kind: z.enum(["read", "write"]).exactOptional(),
+    tool: z.string().min(1).exactOptional(),
+    summary: z.string().min(1).exactOptional(),
+    target: z.string().min(1).exactOptional(),
+  })
+  .superRefine((action, ctx) => {
+    if (action.kind === "write") {
+      if (action.tool === undefined) {
+        ctx.addIssue({
+          code: "custom",
+          message: 'Action with kind "write" must declare a tool name.',
+          path: ["tool"],
+        });
+      }
+      if (action.summary === undefined) {
+        ctx.addIssue({
+          code: "custom",
+          message: 'Action with kind "write" must declare a visible summary.',
+          path: ["summary"],
+        });
+      }
+    }
+  });
 export type SurfaceAction = z.infer<typeof SurfaceActionSchema>;
 
 export const SurfaceColumnSchema = z.strictObject({

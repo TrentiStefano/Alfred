@@ -1,11 +1,14 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../alfred_theme.dart';
 import '../theme/theme_tokens.dart';
 import 'a2ui_rich_widgets.dart';
+import 'external_link_opener.dart';
 
 /// Shared live state controller synchronizing `dataModel` edits, server
 /// `ui_update` deltas, and local UI state (`Tabs`, `Accordion`) across inline
@@ -200,6 +203,7 @@ class A2uiSurfaceView extends StatefulWidget {
     this.controller,
     this.isExpanded = false,
     this.onToggleExpand,
+    this.onOpenLink,
   });
 
   final Map<String, Object?> surface;
@@ -208,6 +212,7 @@ class A2uiSurfaceView extends StatefulWidget {
   final A2uiSurfaceController? controller;
   final bool isExpanded;
   final VoidCallback? onToggleExpand;
+  final Future<void> Function(Uri uri)? onOpenLink;
 
   @override
   State<A2uiSurfaceView> createState() => _A2uiSurfaceViewState();
@@ -227,6 +232,7 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
   A2uiSurfaceController? _ownedController;
   final Map<String, TextEditingController> _textControllers =
       <String, TextEditingController>{};
+  final List<TapGestureRecognizer> _linkRecognizers = <TapGestureRecognizer>[];
 
   A2uiSurfaceController get _controller =>
       widget.controller ?? _ownedController!;
@@ -299,6 +305,7 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
     );
     _ownedController?.dispose();
     _disposeControllers();
+    _disposeLinkRecognizers();
     super.dispose();
   }
 
@@ -307,6 +314,13 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
       controller.dispose();
     }
     _textControllers.clear();
+  }
+
+  void _disposeLinkRecognizers() {
+    for (final TapGestureRecognizer recognizer in _linkRecognizers) {
+      recognizer.dispose();
+    }
+    _linkRecognizers.clear();
   }
 
   Object? _readPath(Map<String, Object?> dataModel, String path) =>
@@ -349,6 +363,7 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
 
   @override
   Widget build(BuildContext context) {
+    _disposeLinkRecognizers();
     final Map<String, Object?> activeSurface = _controller.surface;
     final String? rootId = activeSurface['root'] as String?;
     final List<Object?> rawComponents =
@@ -540,12 +555,15 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
 
       case 'Markdown':
         final String text = _resolveText(comp['text'], dataModel);
-        return SelectableText.rich(
-          _parseInlineMarkdown(
-            text,
-            textTheme.bodyMedium?.copyWith(color: tokens.textPrimary) ??
-                TextStyle(color: tokens.textPrimary),
-            tokens,
+        return SelectionArea(
+          child: Text.rich(
+            _parseInlineMarkdown(
+              context,
+              text,
+              textTheme.bodyMedium?.copyWith(color: tokens.textPrimary) ??
+                  TextStyle(color: tokens.textPrimary),
+              tokens,
+            ),
           ),
         );
 
@@ -845,12 +863,15 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
             ? Map<String, Object?>.from(comp['action']! as Map)
             : null;
         final String? actionName = action?['name'] as String?;
+        final bool isWriteAction = action?['kind'] == 'write';
+        final String? writeSummary = action?['summary'] as String?;
+        final String? writeTarget = action?['target'] as String?;
         void handlePressed() {
           if (actionName != null) {
             widget.onAction?.call(actionName, _controller.snapshotDataModel());
           }
         }
-        return primary
+        final Widget button = primary
             ? FilledButton(
                 onPressed: actionName == null ? null : handlePressed,
                 style: FilledButton.styleFrom(
@@ -867,6 +888,49 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
                 ),
                 child: Text(label),
               );
+        if (!isWriteAction || writeSummary == null || writeSummary.isEmpty) {
+          return button;
+        }
+        final String disclosure = writeTarget != null && writeTarget.isNotEmpty
+            ? 'Write ($writeTarget): $writeSummary'
+            : 'Write: $writeSummary';
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            button,
+            const SizedBox(height: 6),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: tokens.warning.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(AlfredRadii.innerBlock),
+                border: Border.all(
+                  color: tokens.warning.withValues(alpha: 0.35),
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Icon(
+                    Icons.edit_note_outlined,
+                    size: 16,
+                    color: tokens.warning,
+                  ),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      disclosure,
+                      style: textTheme.labelSmall?.copyWith(
+                        color: tokens.textPrimary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        );
 
       default:
         return const SizedBox.shrink();
@@ -1108,20 +1172,93 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
     return TimeOfDay.now();
   }
 
+  Future<void> _confirmAndOpenExternalLink(
+    BuildContext context,
+    Uri uri,
+  ) async {
+    final AlfredTokens tokens = context.tokens;
+    final TextTheme textTheme = Theme.of(context).textTheme;
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) {
+        return AlertDialog(
+          backgroundColor: tokens.surfaceElevated,
+          title: Text(
+            'Open external link?',
+            style: textTheme.titleMedium?.copyWith(color: tokens.textPrimary),
+          ),
+          content: SelectableText(
+            uri.toString(),
+            style: textTheme.bodySmall?.copyWith(color: tokens.textSecondary),
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              style: FilledButton.styleFrom(
+                backgroundColor: tokens.accent,
+                foregroundColor: tokens.accentContrast,
+              ),
+              child: const Text('Open link'),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed == true && mounted) {
+      await (widget.onOpenLink ?? openExternalLink)(uri);
+    }
+  }
+
   TextSpan _parseInlineMarkdown(
+    BuildContext context,
     String input,
     TextStyle baseStyle,
     AlfredTokens tokens,
   ) {
     final List<InlineSpan> spans = <InlineSpan>[];
-    final RegExp pattern = RegExp(r'(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`)');
+    final RegExp linkPattern = RegExp(r'^\[([^\]]+)\]\(([^)\s]+)\)$');
+    final RegExp pattern = RegExp(
+      r'(\[[^\]]+\]\([^)\s]+\)|\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`)',
+    );
     int index = 0;
     for (final RegExpMatch match in pattern.allMatches(input)) {
       if (match.start > index) {
         spans.add(TextSpan(text: input.substring(index, match.start)));
       }
       final String token = match.group(0)!;
-      if (token.startsWith('**') && token.endsWith('**')) {
+      final RegExpMatch? linkMatch = linkPattern.firstMatch(token);
+      if (linkMatch != null) {
+        final String label = linkMatch.group(1)!;
+        final String rawUrl = linkMatch.group(2)!;
+        final Uri? parsed = Uri.tryParse(rawUrl);
+        final bool safeHttp =
+            parsed != null &&
+            (parsed.scheme == 'https' || parsed.scheme == 'http') &&
+            parsed.host.isNotEmpty;
+        if (safeHttp) {
+          final TapGestureRecognizer recognizer = TapGestureRecognizer()
+            ..onTap = () =>
+                unawaited(_confirmAndOpenExternalLink(context, parsed));
+          _linkRecognizers.add(recognizer);
+          spans.add(
+            TextSpan(
+              text: label,
+              style: TextStyle(
+                color: tokens.accent,
+                decoration: TextDecoration.underline,
+              ),
+              recognizer: recognizer,
+            ),
+          );
+        } else {
+          // Non-http(s) URLs (e.g. javascript:, data:, file:) render as harmless plain text.
+          spans.add(TextSpan(text: label));
+        }
+      } else if (token.startsWith('**') && token.endsWith('**')) {
         spans.add(
           TextSpan(
             text: token.substring(2, token.length - 2),

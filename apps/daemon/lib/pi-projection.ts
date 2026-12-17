@@ -15,6 +15,7 @@ import {
   AttachmentRefSchema,
   InterruptionSchema,
   SurfaceActionMessageSchema,
+  SurfaceActionSchema,
   TriggerResultCardSchema,
   TriggerNoteCardSchema,
   TriggerRunCardSchema,
@@ -70,11 +71,41 @@ export interface SurfaceActionRecord {
   dataModel: SurfaceActionMessage["dataModel"];
 }
 
+export type DeclaredSurfaceWrite = {
+  tool: string;
+  summary: string;
+  target?: string;
+};
+
 /** Extracts a Surface action payload stored on an `alfred.surface-action` entry's data. */
 export function surfaceActionOf(data: EntryRecord["data"]): SurfaceActionRecord | undefined {
   if (typeof data !== "object" || data === null || Array.isArray(data)) return undefined;
   const parsed = SurfaceActionEntrySchema.safeParse(data.surfaceAction);
   return parsed.success ? parsed.data : undefined;
+}
+
+/** Extracts a verified declared `write` consent payload stored on an `alfred.surface-action` entry. */
+export function declaredWriteOf(data: EntryRecord["data"]): DeclaredSurfaceWrite | undefined {
+  if (typeof data !== "object" || data === null || Array.isArray(data)) return undefined;
+  const raw = data.declaredWrite;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+  const candidate = SurfaceActionSchema.safeParse({
+    ...raw,
+    name: "declared_write",
+    kind: "write",
+  });
+  if (
+    !candidate.success ||
+    candidate.data.tool === undefined ||
+    candidate.data.summary === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    tool: candidate.data.tool,
+    summary: candidate.data.summary,
+    ...(candidate.data.target !== undefined ? { target: candidate.data.target } : {}),
+  };
 }
 
 /** The data of an interruption entry: the marker's position and the sentence it follows. */

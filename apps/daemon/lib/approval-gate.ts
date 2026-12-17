@@ -36,6 +36,16 @@ export interface ApprovalGateOptions {
   /** Whether a call in `threadId` belongs to an unattended run (Trigger or Follow-up). */
   isUnattended?: (threadId: string, conversationId: string) => boolean;
   /**
+   * Returns `true` when the active turn started from an interactive Surface button that visibly
+   * declared a single `write` effect matching `tool` (`risk === "write"` only; never `destructive`).
+   */
+  surfaceConsent?: (check: {
+    conversationId: string;
+    callKey: string;
+    tool: string;
+    risk: RiskLevel;
+  }) => Promise<boolean> | boolean;
+  /**
    * Writes a call out for its Approval: the arguments to show, which are what the call will do
    * (not necessarily what the Agent passed), or a plain reason the call can't run, which blocks it
    * without asking. `undefined` shows the call's own arguments. Runs on every rerun of the gate.
@@ -84,7 +94,7 @@ export function createApprovalGate(options: ApprovalGateOptions) {
     name: "alfred_approvals",
     hooks: [
       hook(ToolTask, {
-        beforeTool: (call, api) => {
+        beforeTool: async (call, api) => {
           const tool = options.tools.get(call.name);
           if (tool === undefined) return undefined;
           const { agentId } = options.origin;
@@ -113,6 +123,18 @@ export function createApprovalGate(options: ApprovalGateOptions) {
                   grantChangeId: route.standing,
                 });
               }
+              return undefined;
+            }
+            if (
+              !unattended &&
+              options.surfaceConsent !== undefined &&
+              (await options.surfaceConsent({
+                conversationId: String(api.conversationId),
+                callKey,
+                tool: call.name,
+                risk: tool.risk,
+              }))
+            ) {
               return undefined;
             }
             approval = options.store.park({

@@ -288,4 +288,72 @@ describe("A2UI Surface protocol schemas", () => {
       }),
     ).toThrow(/missing child/i);
   });
+
+  it("requires declared tool and summary for write actions and forbids destructive actions", () => {
+    const validWrite = A2uiSurfaceSchema.parse({
+      surfaceId: "surf-write",
+      root: "btn",
+      components: [
+        {
+          id: "btn",
+          component: "Button",
+          label: "Save note",
+          primary: true,
+          action: {
+            name: "save_draft",
+            kind: "write",
+            tool: "save_note",
+            summary: "Save draft text as a note",
+            target: "Notes",
+          },
+        },
+      ],
+    });
+    expect(validWrite.surfaceId).toBe("surf-write");
+
+    expect(() =>
+      A2uiSurfaceSchema.parse({
+        surfaceId: "surf-write-missing-tool",
+        root: "btn",
+        components: [
+          {
+            id: "btn",
+            component: "Button",
+            label: "Save",
+            action: { name: "save", kind: "write", summary: "Save note" },
+          },
+        ],
+      }),
+    ).toThrow(/tool/i);
+
+    expect(() =>
+      A2uiSurfaceSchema.parse({
+        surfaceId: "surf-write-missing-summary",
+        root: "btn",
+        components: [
+          {
+            id: "btn",
+            component: "Button",
+            label: "Save",
+            action: { name: "save", kind: "write", tool: "save_note" },
+          },
+        ],
+      }),
+    ).toThrow(/summary/i);
+
+    expect(() =>
+      A2uiSurfaceSchema.parse({
+        surfaceId: "surf-bad-risk",
+        root: "btn",
+        components: [
+          {
+            id: "btn",
+            component: "Button",
+            label: "Delete",
+            action: { name: "del", kind: "destructive" },
+          },
+        ],
+      }),
+    ).toThrow();
+  });
 });

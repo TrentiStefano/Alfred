@@ -1092,4 +1092,109 @@ void main() {
       expect(inlineField.controller?.text, 'mobile edit');
     },
   );
+
+  for (final Size size in const <Size>[Size(390, 844), Size(1280, 800)]) {
+    testWidgets(
+      'displays declared write effect summary, prevents auto-firing, and confirms external links at ${size.width.toInt()}x${size.height.toInt()}',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        int actionCount = 0;
+        final List<Uri> openedLinks = <Uri>[];
+
+        const Map<String, Object?> writeAndLinkSurface = <String, Object?>{
+          'surfaceId': 'surf-security',
+          'root': 'col',
+          'dataModel': <String, Object?>{'text': 'Remember milk'},
+          'components': <Object?>[
+            <String, Object?>{
+              'id': 'col',
+              'component': 'Column',
+              'children': <String>['md', 'save-btn'],
+            },
+            <String, Object?>{
+              'id': 'md',
+              'component': 'Markdown',
+              'text': 'Read [Docs](https://example.com/docs) or [Bad](javascript:alert(1)).',
+            },
+            <String, Object?>{
+              'id': 'save-btn',
+              'component': 'Button',
+              'label': 'Save Note',
+              'primary': true,
+              'action': <String, Object?>{
+                'name': 'save_draft',
+                'kind': 'write',
+                'tool': 'alfred_save_note',
+                'summary': 'Save draft as a note',
+                'target': 'Notes',
+              },
+            },
+          ],
+        };
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeSpec(
+              id: 'sec-test',
+              name: 'Sec Test',
+              variant: 'dark',
+              rawColors: const <String, dynamic>{'accent': '#38bdf8'},
+            ).toThemeData(),
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: A2uiSurfaceView(
+                  surface: writeAndLinkSurface,
+                  onAction: (String _, Map<String, Object?> _) {
+                    actionCount += 1;
+                  },
+                  onOpenLink: (Uri uri) async {
+                    openedLinks.add(uri);
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // No auto-firing on mount.
+        expect(actionCount, 0);
+
+        // Write action summary & target visibly displayed before tapping.
+        expect(find.textContaining('Save draft as a note'), findsOneWidget);
+        expect(find.textContaining('Notes'), findsOneWidget);
+
+        // Unsafe javascript: scheme never opens or prompts.
+        await tester.tapOnText(find.textRange.ofSubstring('Bad'));
+        await tester.pumpAndSettle();
+        expect(find.text('Open external link?'), findsNothing);
+        expect(openedLinks, isEmpty);
+
+        // Valid https:// link prompts before opening; Cancel aborts open.
+        await tester.tapOnText(find.textRange.ofSubstring('Docs'));
+        await tester.pumpAndSettle();
+        expect(find.text('Open external link?'), findsOneWidget);
+        expect(find.text('https://example.com/docs'), findsOneWidget);
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+        expect(openedLinks, isEmpty);
+
+        // Confirming 'Open link' delegates to onOpenLink.
+        await tester.tapOnText(find.textRange.ofSubstring('Docs'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Open link'));
+        await tester.pumpAndSettle();
+        expect(openedLinks, <Uri>[Uri.parse('https://example.com/docs')]);
+
+        // Only explicit button tap fires onAction.
+        await tester.tap(find.text('Save Note'));
+        await tester.pumpAndSettle();
+        expect(actionCount, 1);
+      },
+    );
+  }
 }
