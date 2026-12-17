@@ -1,5 +1,11 @@
 import { z } from "zod";
 import { AttachmentRefSchema } from "./attachment.ts";
+import {
+  ActionPreferenceChoiceSchema,
+  ActionPreferenceModeSchema,
+  ActionPreferenceScopeSchema,
+  EffectiveRuleSummarySchema,
+} from "./permissions.ts";
 import { AgentIdSchema } from "./profile.ts";
 
 /** Only `write` and `destructive` Tool calls wait for an Approval. */
@@ -23,6 +29,28 @@ export type ApprovalStatus = z.infer<typeof ApprovalStatusSchema>;
 export const ApprovalDigestSchema = z.string().regex(/^[0-9a-f]{64}$/);
 
 export const ApprovalNoteSchema = z.string().trim().min(1).max(500);
+
+/** Effective rule, scope and permitted preference choices for a pending Approval. */
+export const ApprovalPolicySchema = z.strictObject({
+  effectiveRule: EffectiveRuleSummarySchema,
+  defaultRule: EffectiveRuleSummarySchema,
+  preference: ActionPreferenceModeSchema.nullable(),
+  preferenceId: z.string().min(1).exactOptional(),
+  scope: ActionPreferenceScopeSchema,
+  canRemember: z.boolean(),
+  rememberUnavailableReason: z.string().exactOptional(),
+  canAlwaysAsk: z.boolean(),
+  alwaysAskUnavailableReason: z.string().exactOptional(),
+});
+export type ApprovalPolicy = z.infer<typeof ApprovalPolicySchema>;
+
+/** Individual action preference update attached to an `approval_decision`. */
+export const ApprovalDecisionPreferenceSchema = z.strictObject({
+  choice: ActionPreferenceChoiceSchema,
+  unattended: z.boolean().exactOptional(),
+  expiresAt: z.iso.datetime().nullable().exactOptional(),
+});
+export type ApprovalDecisionPreference = z.infer<typeof ApprovalDecisionPreferenceSchema>;
 
 /** A parked Tool call waiting for, or answered by, an Approval. */
 export const ApprovalSchema = z.strictObject({
@@ -56,6 +84,8 @@ export const ApprovalSchema = z.strictObject({
    * the Approval to someone else. Such an Approval belongs in the inbox, not in a Thread.
    */
   requestedBy: z.string().min(1).exactOptional(),
+  /** Effective rule, scope and preference choices computed by the daemon for this call. */
+  policy: ApprovalPolicySchema.exactOptional(),
 });
 export type Approval = z.infer<typeof ApprovalSchema>;
 
@@ -66,7 +96,7 @@ export type ApprovalDecision = z.infer<typeof ApprovalDecisionSchema>;
  * Client → daemon: answer an Approval exactly as it was shown, identified by its digest. Approving a
  * `destructive` call also carries the answering Profile's password. Approving a `write` call from the
  * answering Profile's own Agent may also grant its Standing Approval for the Tool (`allowFromNowOn`),
- * in the same step, where the Owner allows Standing Approval for the Tool.
+ * or save/clear an individual scoped action preference (`preference`), in the same step.
  */
 export const ApprovalDecisionMessageSchema = z.strictObject({
   type: z.literal("approval_decision"),
@@ -77,6 +107,7 @@ export const ApprovalDecisionMessageSchema = z.strictObject({
   note: ApprovalNoteSchema.exactOptional(),
   password: z.string().min(1).max(256).exactOptional(),
   allowFromNowOn: z.boolean().exactOptional(),
+  preference: ApprovalDecisionPreferenceSchema.exactOptional(),
 });
 export type ApprovalDecisionMessage = z.infer<typeof ApprovalDecisionMessageSchema>;
 

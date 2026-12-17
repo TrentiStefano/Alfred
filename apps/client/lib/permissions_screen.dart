@@ -4,9 +4,19 @@ import 'package:material_ui/material_ui.dart';
 import 'package:phosphor_icons/phosphor_icons.dart';
 
 import 'alfred_theme.dart';
+import 'approval_card.dart';
 import 'profile_client.dart';
 import 'ws_client.dart';
-import 'ws_protocol.dart' show RuleChange, kRiskLevels;
+import 'ws_protocol.dart'
+    show
+        ActionPreference,
+        ActionPreferenceMode,
+        ActionPreferenceScope,
+        EffectiveRuleEffect,
+        EffectiveRuleSource,
+        EffectiveRuleSummary,
+        RuleChange,
+        kRiskLevels;
 
 /// Why Owner explicit Approval and Standing Approval never apply to a `read`
 /// Tool.
@@ -52,6 +62,7 @@ class PermissionsScreen extends StatefulWidget {
 
 class _PermissionsScreenState extends State<PermissionsScreen> {
   List<ToolRules>? _tools;
+  List<ActionPreference> _preferences = const <ActionPreference>[];
   String? _loadError;
   bool _regrantNotice = false;
   int _loadedRevision = -1;
@@ -64,6 +75,9 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
 
   /// Tools with a change on its way to the daemon.
   final Set<String> _saving = <String>{};
+
+  /// Individual action preference IDs with a change on its way to the daemon.
+  final Set<String> _savingPrefs = <String>{};
 
   /// Connectors whose suggested levels are being accepted.
   final Set<String> _accepting = <String>{};
@@ -96,6 +110,7 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
       if (!mounted || request != _request) return;
       setState(() {
         _tools = page.tools;
+        _preferences = page.preferences;
         _regrantNotice = page.regrantNotice;
         _loadError = null;
       });
@@ -131,19 +146,30 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
     }
   }
 
-  Future<void> _change(String tool, Map<String, Object?> change) async {
-    setState(() => _saving.add(tool));
+  Future<void> _change(
+    String tool,
+    Map<String, Object?> change, {
+    String? preferenceId,
+  }) async {
+    setState(() {
+      _saving.add(tool);
+      if (preferenceId != null) _savingPrefs.add(preferenceId);
+    });
     try {
-      final ToolRules updated = await widget.profiles.changeRule(
-        widget.token,
-        <String, Object?>{...change, 'tool': tool},
-      );
+      final ({List<ActionPreference>? preferences, ToolRules tool}) result =
+          await widget.profiles.changeRuleDetailed(
+            widget.token,
+            <String, Object?>{...change, 'tool': tool},
+          );
       if (!mounted) return;
       setState(() {
         _tools = <ToolRules>[
           for (final ToolRules rules in _tools ?? const <ToolRules>[])
-            rules.tool == tool ? updated : rules,
+            rules.tool == tool ? result.tool : rules,
         ];
+        if (result.preferences case final List<ActionPreference> prefs) {
+          _preferences = prefs;
+        }
       });
     } on ProfileRequestFailure catch (error) {
       if (!mounted) return;
@@ -154,7 +180,12 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(_refusalText(null))));
     } finally {
-      if (mounted) setState(() => _saving.remove(tool));
+      if (mounted) {
+        setState(() {
+          _saving.remove(tool);
+          if (preferenceId != null) _savingPrefs.remove(preferenceId);
+        });
+      }
     }
   }
 
@@ -274,6 +305,15 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
                   unawaited(_change(rules.tool, change)),
             ),
         ],
+        _ActionPreferencesSection(
+          preferences: _preferences,
+          tools: <String, ToolRules>{
+            for (final ToolRules rules in tools) rules.tool: rules,
+          },
+          savingPrefs: _savingPrefs,
+          onChange: (String tool, String prefId, Map<String, Object?> change) =>
+              unawaited(_change(tool, change, preferenceId: prefId)),
+        ),
         _RuleHistory(
           history: _history,
           failed: _historyError,
@@ -295,6 +335,8 @@ const Map<String, String> _ruleKindLabels = <String, String>{
   'standing_allowed': 'Profiles may grant Standing Approval',
   'standing_approval': 'Standing Approval',
   'standing_unattended': 'Standing Approval in unattended runs',
+  'action_preference': 'Action preference',
+  'action_preference_unattended': 'Action preference in unattended runs',
   'shopping_list_automatic': 'Shopping List automatic mode',
 };
 
@@ -309,6 +351,8 @@ String _ruleValueText(Object? value) => switch (value) {
   null => 'default',
   true => 'on',
   false => 'off',
+  'remember' => 'remember',
+  'always_ask' => 'always ask',
   _ => '$value',
 };
 
@@ -415,6 +459,12 @@ class _RuleHistory extends StatelessWidget {
                             '${_ruleValueText(change.from)} → '
                             '${_ruleValueText(change.to)}',
                           ),
+                          if (change.scope
+                              case final ActionPreferenceScope scope)
+                            Text(
+                              formatActionScopeDetails(scope).join(' · '),
+                              style: text.bodySmall,
+                            ),
                           Text(
                             'For ${change.profile ?? 'every Profile'}'
                             ' · by ${change.actor ?? 'Alfred'}'
@@ -720,6 +770,294 @@ class _ToolRulesCard extends StatelessWidget {
                   ? 'Applies now: ${rules.effectiveRisk}'
                   : 'Applies to your calls: ${rules.effectiveRisk}',
               style: text.bodySmall,
+            ),
+            if (_toolEffectiveRule(rules)
+                case final EffectiveRuleSummary summary) ...<Widget>[
+              const SizedBox(height: 2),
+              Text(
+                'Effective rule: ${effectiveRuleDescription(summary)} · '
+                '${effectiveRuleSourceLabel(summary.source)}',
+                style: text.bodySmall,
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+EffectiveRuleSummary? _toolEffectiveRule(ToolRules rules) {
+  if (!rules.governed) return null;
+  final String risk = rules.effectiveRisk;
+  final String base = rules.baseline ?? rules.builtInRisk ?? 'destructive';
+  final bool raised =
+      rules.ownRisk != null &&
+      kRiskLevels.indexOf(rules.ownRisk!) > kRiskLevels.indexOf(base);
+  final EffectiveRuleSource riskSource = raised
+      ? EffectiveRuleSource.profileRisk
+      : EffectiveRuleSource.ownerBaseline;
+  if (risk == 'read') {
+    return EffectiveRuleSummary(
+      effect: EffectiveRuleEffect.allow,
+      risk: risk,
+      source: riskSource,
+      passwordRequired: false,
+    );
+  }
+  if (rules.ownerExplicit) {
+    return EffectiveRuleSummary(
+      effect: EffectiveRuleEffect.askOwner,
+      risk: risk,
+      source: EffectiveRuleSource.ownerExplicit,
+      passwordRequired: risk == 'destructive',
+    );
+  }
+  if (risk == 'destructive') {
+    return EffectiveRuleSummary(
+      effect: EffectiveRuleEffect.ask,
+      risk: risk,
+      source: riskSource,
+      passwordRequired: true,
+    );
+  }
+  if (rules.standingAllowed && rules.standingApproval) {
+    return const EffectiveRuleSummary(
+      effect: EffectiveRuleEffect.allow,
+      risk: 'write',
+      source: EffectiveRuleSource.broaderStanding,
+      passwordRequired: false,
+    );
+  }
+  return EffectiveRuleSummary(
+    effect: EffectiveRuleEffect.ask,
+    risk: risk,
+    source: riskSource,
+    passwordRequired: false,
+  );
+}
+
+class _ActionPreferencesSection extends StatelessWidget {
+  const _ActionPreferencesSection({
+    required this.preferences,
+    required this.tools,
+    required this.savingPrefs,
+    required this.onChange,
+  });
+
+  final List<ActionPreference> preferences;
+  final Map<String, ToolRules> tools;
+  final Set<String> savingPrefs;
+  final void Function(String tool, String prefId, Map<String, Object?> change)
+  onChange;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    final TextTheme text = Theme.of(context).textTheme;
+    return Column(
+      key: const ValueKey<String>('action-preferences-section'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Padding(
+          padding: const EdgeInsets.only(top: 24, bottom: 8),
+          child: Text('Individual action preferences', style: text.titleMedium),
+        ),
+        if (preferences.isEmpty)
+          const Card(
+            child: Padding(
+              padding: EdgeInsets.all(16),
+              child: Text('No saved individual action preferences yet.'),
+            ),
+          )
+        else
+          for (final ActionPreference pref in preferences)
+            _ActionPreferenceCard(
+              key: ValueKey<String>('action-preference-${pref.id}'),
+              preference: pref,
+              toolRules: tools[pref.scope.tool],
+              saving: savingPrefs.contains(pref.id),
+              colors: colors,
+              text: text,
+              onChange: (Map<String, Object?> change) =>
+                  onChange(pref.scope.tool, pref.id, change),
+            ),
+      ],
+    );
+  }
+}
+
+class _ActionPreferenceCard extends StatelessWidget {
+  const _ActionPreferenceCard({
+    super.key,
+    required this.preference,
+    required this.toolRules,
+    required this.saving,
+    required this.colors,
+    required this.text,
+    required this.onChange,
+  });
+
+  final ActionPreference preference;
+  final ToolRules? toolRules;
+  final bool saving;
+  final ColorScheme colors;
+  final TextTheme text;
+  final ValueChanged<Map<String, Object?>> onChange;
+
+  @override
+  Widget build(BuildContext context) {
+    final bool canRemember =
+        preference.own &&
+        toolRules != null &&
+        toolRules!.governed &&
+        toolRules!.standingAllowed &&
+        !toolRules!.ownerExplicit &&
+        toolRules!.effectiveRisk == 'write';
+    final String modeLabel = preference.expired
+        ? 'Expired'
+        : preference.mode == ActionPreferenceMode.alwaysAsk
+        ? 'Always ask'
+        : 'Remembered';
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    preference.scope.toolLabel,
+                    style: text.titleSmall,
+                  ),
+                ),
+                Chip(
+                  label: Text(modeLabel),
+                  visualDensity: VisualDensity.compact,
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: AlfredDecorations.innerBlock(colors),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text('Profile: ${preference.profile}', style: text.bodySmall),
+                  for (final String line in formatActionScopeDetails(
+                    preference.scope,
+                  ))
+                    Text(line, style: text.bodySmall),
+                  if (preference.expiresAt case final String expiresAt)
+                    Text(
+                      preference.expired
+                          ? 'Expired: ${_changeTime(expiresAt)}'
+                          : 'Expires: ${_changeTime(expiresAt)}',
+                      style: text.bodySmall,
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: AlfredDecorations.innerBlock(colors),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    'Effective rule: ${effectiveRuleDescription(preference.effectiveRule)} · '
+                    '${effectiveRuleSourceLabel(preference.effectiveRule.source)}',
+                    style: text.bodySmall,
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    'If reset to Use default: ${effectiveRuleDescription(preference.defaultRule)} · '
+                    '${effectiveRuleSourceLabel(preference.defaultRule.source)}',
+                    style: text.bodySmall,
+                  ),
+                ],
+              ),
+            ),
+            if (preference.own &&
+                preference.mode == ActionPreferenceMode.remember &&
+                !preference.expired) ...<Widget>[
+              const SizedBox(height: 8),
+              _RuleRow(
+                label: 'Also in unattended runs',
+                detail: 'Applies in Triggers and Follow-ups for this exact action. Excluded by default.',
+                control: Switch(
+                  key: ValueKey<String>('pref-unattended-${preference.id}'),
+                  value: preference.unattended,
+                  onChanged: saving
+                      ? null
+                      : (bool allowed) => onChange(<String, Object?>{
+                          'kind': 'action_preference_unattended',
+                          'preferenceId': preference.id,
+                          'allowed': allowed,
+                        }),
+                ),
+              ),
+            ],
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: <Widget>[
+                if (preference.own &&
+                    preference.mode == ActionPreferenceMode.remember)
+                  OutlinedButton(
+                    key: ValueKey<String>(
+                      'pref-switch-always-ask-${preference.id}',
+                    ),
+                    onPressed: saving
+                        ? null
+                        : () => onChange(<String, Object?>{
+                            'kind': 'action_preference',
+                            'preferenceId': preference.id,
+                            'choice': 'always_ask',
+                          }),
+                    child: const Text('Always ask'),
+                  ),
+                if (preference.own &&
+                    preference.mode == ActionPreferenceMode.alwaysAsk &&
+                    canRemember)
+                  OutlinedButton(
+                    key: ValueKey<String>(
+                      'pref-switch-remember-${preference.id}',
+                    ),
+                    onPressed: saving
+                        ? null
+                        : () => onChange(<String, Object?>{
+                            'kind': 'action_preference',
+                            'preferenceId': preference.id,
+                            'choice': 'remember',
+                          }),
+                    child: const Text('Remember'),
+                  ),
+                TextButton(
+                  key: ValueKey<String>(
+                    preference.own
+                        ? 'pref-use-default-${preference.id}'
+                        : 'pref-revoke-${preference.id}',
+                  ),
+                  onPressed: saving
+                      ? null
+                      : () => onChange(<String, Object?>{
+                          'kind': 'action_preference',
+                          'preferenceId': preference.id,
+                          if (!preference.own) 'profile': preference.profile,
+                          'choice': 'use_default',
+                        }),
+                  child: Text(preference.own ? 'Use default' : 'Revoke'),
+                ),
+              ],
             ),
           ],
         ),

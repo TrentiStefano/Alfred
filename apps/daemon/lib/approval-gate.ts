@@ -20,6 +20,8 @@ export const ApprovalAnswered = defineSignal({
 export interface GatedTool {
   label: string;
   risk: RiskLevel;
+  /** Optional argument-aware Risk level resolver (ADR 0006). */
+  riskFor?: (args: Record<string, unknown>) => RiskLevel;
 }
 
 export interface ApprovalGateOptions {
@@ -110,9 +112,19 @@ export function createApprovalGate(options: ApprovalGateOptions) {
             options.attachments === undefined
               ? []
               : attachmentsReferredTo(options.attachments, options.profileId, args);
+          const declaredRisk = tool.riskFor?.(args) ?? tool.risk;
           let approval = options.store.forCall(callKey);
           if (approval === undefined) {
-            const route = options.store.route(options.profileId, call.name, tool.risk, unattended);
+            const route = options.store.route(
+              options.profileId,
+              call.name,
+              declaredRisk,
+              unattended,
+              {
+                agentId,
+                arguments: args,
+              },
+            );
             if (!route.ask) {
               if (route.standing !== undefined) {
                 options.store.recordStandingCall({
@@ -132,7 +144,7 @@ export function createApprovalGate(options: ApprovalGateOptions) {
                 conversationId: String(api.conversationId),
                 callKey,
                 tool: call.name,
-                risk: tool.risk,
+                risk: declaredRisk,
               }))
             ) {
               return undefined;
@@ -169,7 +181,10 @@ export function createApprovalGate(options: ApprovalGateOptions) {
               // rule since the answer means that answer no longer covers it.
               return options.store.outdatedBy(
                 approval.id,
-                options.store.route(options.profileId, call.name, tool.risk, unattended),
+                options.store.route(options.profileId, call.name, declaredRisk, unattended, {
+                  agentId,
+                  arguments: args,
+                }),
               )
                 ? { block: RULES_CHANGED_TEXT }
                 : undefined;

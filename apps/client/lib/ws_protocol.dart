@@ -498,6 +498,483 @@ enum ApprovalDecision {
   }
 }
 
+/// Choice for an individual action preference on an Approval decision or rule change.
+enum ActionPreferenceChoice {
+  remember('remember'),
+  alwaysAsk('always_ask'),
+  useDefault('use_default');
+
+  const ActionPreferenceChoice(this.wireValue);
+  final String wireValue;
+
+  static ActionPreferenceChoice parse(Object? value) {
+    for (final ActionPreferenceChoice choice in values) {
+      if (choice.wireValue == value) return choice;
+    }
+    throw FormatException('Invalid action preference choice: $value');
+  }
+}
+
+/// Saved individual action preference mode.
+enum ActionPreferenceMode {
+  remember('remember'),
+  alwaysAsk('always_ask');
+
+  const ActionPreferenceMode(this.wireValue);
+  final String wireValue;
+
+  static ActionPreferenceMode parse(Object? value) {
+    for (final ActionPreferenceMode mode in values) {
+      if (mode.wireValue == value) return mode;
+    }
+    throw FormatException('Invalid action preference mode: $value');
+  }
+}
+
+/// Why an effective Approval rule applies to a Tool or action.
+enum EffectiveRuleSource {
+  ownerBaseline('owner_baseline'),
+  profileRisk('profile_risk'),
+  ownerExplicit('owner_explicit'),
+  alwaysAsk('always_ask'),
+  scopedStanding('scoped_standing'),
+  broaderStanding('broader_standing');
+
+  const EffectiveRuleSource(this.wireValue);
+  final String wireValue;
+
+  static EffectiveRuleSource parse(Object? value) {
+    for (final EffectiveRuleSource source in values) {
+      if (source.wireValue == value) return source;
+    }
+    throw FormatException('Invalid effective rule source: $value');
+  }
+}
+
+/// What the effective rule does for matching calls.
+enum EffectiveRuleEffect {
+  allow('allow'),
+  ask('ask'),
+  askOwner('ask_owner');
+
+  const EffectiveRuleEffect(this.wireValue);
+  final String wireValue;
+
+  static EffectiveRuleEffect parse(Object? value) {
+    for (final EffectiveRuleEffect effect in values) {
+      if (effect.wireValue == value) return effect;
+    }
+    throw FormatException('Invalid effective rule effect: $value');
+  }
+}
+
+/// The Module or Connector an action preference belongs to.
+class ActionToolSource {
+  const ActionToolSource({required this.kind, required this.name});
+
+  final String kind;
+  final String name;
+
+  static ActionToolSource fromJsonObject(Object? decoded, String context) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{'kind', 'name'},
+      context: context,
+    );
+    final String kind = _expectNonEmptyString(map['kind'], '$context.kind');
+    if (kind != 'module' && kind != 'connector') {
+      throw FormatException('$context.kind must be "module" or "connector".');
+    }
+    return ActionToolSource(
+      kind: kind,
+      name: _expectNonEmptyString(map['name'], '$context.name'),
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'kind': kind,
+    'name': name,
+  };
+}
+
+/// A stable target identifier extracted from a Tool call's arguments.
+class ActionTarget {
+  const ActionTarget({required this.key, required this.value});
+
+  final String key;
+  final Object? value;
+
+  static ActionTarget fromJsonObject(Object? decoded, String context) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{'key', 'value'},
+      context: context,
+    );
+    if (!map.containsKey('value')) {
+      throw FormatException('$context.value is required.');
+    }
+    return ActionTarget(
+      key: _expectNonEmptyString(map['key'], '$context.key'),
+      value: map['value'],
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'key': key,
+    'value': value,
+  };
+}
+
+/// Tight scope of an individual action preference.
+class ActionPreferenceScope {
+  const ActionPreferenceScope({
+    required this.agentId,
+    required this.agentName,
+    this.source,
+    required this.tool,
+    required this.toolLabel,
+    required this.target,
+    required this.conditions,
+  });
+
+  final String agentId;
+  final String agentName;
+  final ActionToolSource? source;
+  final String tool;
+  final String toolLabel;
+  final ActionTarget? target;
+  final Map<String, Object?> conditions;
+
+  static ActionPreferenceScope fromJsonObject(Object? decoded, String context) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{
+        'agentId',
+        'agentName',
+        'source',
+        'tool',
+        'toolLabel',
+        'target',
+        'conditions',
+      },
+      context: context,
+    );
+    if (!map.containsKey('target')) {
+      throw FormatException('$context.target is required.');
+    }
+    final Object? rawTarget = map['target'];
+    final Object? rawSource = map['source'];
+    return ActionPreferenceScope(
+      agentId: _expectAgentId(map['agentId'], '$context.agentId'),
+      agentName: _expectNonEmptyString(map['agentName'], '$context.agentName'),
+      source: rawSource == null
+          ? null
+          : ActionToolSource.fromJsonObject(rawSource, '$context.source'),
+      tool: _expectNonEmptyString(map['tool'], '$context.tool'),
+      toolLabel: _expectNonEmptyString(map['toolLabel'], '$context.toolLabel'),
+      target: rawTarget == null
+          ? null
+          : ActionTarget.fromJsonObject(rawTarget, '$context.target'),
+      conditions: _expectObject(map['conditions'], '$context.conditions'),
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'agentId': agentId,
+    'agentName': agentName,
+    if (source != null) 'source': source!.toJson(),
+    'tool': tool,
+    'toolLabel': toolLabel,
+    'target': target?.toJson(),
+    'conditions': conditions,
+  };
+}
+
+/// Effective rule summary for a Tool or scoped action.
+class EffectiveRuleSummary {
+  const EffectiveRuleSummary({
+    required this.effect,
+    required this.risk,
+    required this.source,
+    required this.passwordRequired,
+  });
+
+  final EffectiveRuleEffect effect;
+  final String risk;
+  final EffectiveRuleSource source;
+  final bool passwordRequired;
+
+  static EffectiveRuleSummary fromJsonObject(Object? decoded, String context) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{
+        'effect',
+        'risk',
+        'source',
+        'passwordRequired',
+      },
+      context: context,
+    );
+    final String risk = _expectNonEmptyString(map['risk'], '$context.risk');
+    if (!kRiskLevels.contains(risk)) {
+      throw FormatException('$context.risk is not a Risk level: $risk');
+    }
+    final Object? passwordRequired = map['passwordRequired'];
+    if (passwordRequired is! bool) {
+      throw FormatException('$context.passwordRequired must be a boolean.');
+    }
+    return EffectiveRuleSummary(
+      effect: EffectiveRuleEffect.parse(map['effect']),
+      risk: risk,
+      source: EffectiveRuleSource.parse(map['source']),
+      passwordRequired: passwordRequired,
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'effect': effect.wireValue,
+    'risk': risk,
+    'source': source.wireValue,
+    'passwordRequired': passwordRequired,
+  };
+}
+
+/// Effective rule, scope, and permitted preference choices for a pending Approval.
+class ApprovalPolicy {
+  const ApprovalPolicy({
+    required this.effectiveRule,
+    required this.defaultRule,
+    required this.preference,
+    this.preferenceId,
+    required this.scope,
+    required this.canRemember,
+    this.rememberUnavailableReason,
+    required this.canAlwaysAsk,
+    this.alwaysAskUnavailableReason,
+  });
+
+  final EffectiveRuleSummary effectiveRule;
+  final EffectiveRuleSummary defaultRule;
+  final ActionPreferenceMode? preference;
+  final String? preferenceId;
+  final ActionPreferenceScope scope;
+  final bool canRemember;
+  final String? rememberUnavailableReason;
+  final bool canAlwaysAsk;
+  final String? alwaysAskUnavailableReason;
+
+  static ApprovalPolicy fromJsonObject(Object? decoded, String context) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{
+        'effectiveRule',
+        'defaultRule',
+        'preference',
+        'preferenceId',
+        'scope',
+        'canRemember',
+        'rememberUnavailableReason',
+        'canAlwaysAsk',
+        'alwaysAskUnavailableReason',
+      },
+      context: context,
+    );
+    if (!map.containsKey('preference')) {
+      throw FormatException('$context.preference is required.');
+    }
+    final Object? canRemember = map['canRemember'];
+    final Object? canAlwaysAsk = map['canAlwaysAsk'];
+    if (canRemember is! bool || canAlwaysAsk is! bool) {
+      throw FormatException('$context capability flags must be booleans.');
+    }
+    return ApprovalPolicy(
+      effectiveRule: EffectiveRuleSummary.fromJsonObject(
+        map['effectiveRule'],
+        '$context.effectiveRule',
+      ),
+      defaultRule: EffectiveRuleSummary.fromJsonObject(
+        map['defaultRule'],
+        '$context.defaultRule',
+      ),
+      preference: map['preference'] == null
+          ? null
+          : ActionPreferenceMode.parse(map['preference']),
+      preferenceId: _expectOptionalNonEmptyString(
+        map['preferenceId'],
+        '$context.preferenceId',
+      ),
+      scope: ActionPreferenceScope.fromJsonObject(
+        map['scope'],
+        '$context.scope',
+      ),
+      canRemember: canRemember,
+      rememberUnavailableReason: _expectOptionalNonEmptyString(
+        map['rememberUnavailableReason'],
+        '$context.rememberUnavailableReason',
+      ),
+      canAlwaysAsk: canAlwaysAsk,
+      alwaysAskUnavailableReason: _expectOptionalNonEmptyString(
+        map['alwaysAskUnavailableReason'],
+        '$context.alwaysAskUnavailableReason',
+      ),
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'effectiveRule': effectiveRule.toJson(),
+    'defaultRule': defaultRule.toJson(),
+    'preference': preference?.wireValue,
+    if (preferenceId != null) 'preferenceId': preferenceId,
+    'scope': scope.toJson(),
+    'canRemember': canRemember,
+    if (rememberUnavailableReason != null)
+      'rememberUnavailableReason': rememberUnavailableReason,
+    'canAlwaysAsk': canAlwaysAsk,
+    if (alwaysAskUnavailableReason != null)
+      'alwaysAskUnavailableReason': alwaysAskUnavailableReason,
+  };
+}
+
+/// One saved individual action preference for a Profile.
+class ActionPreference {
+  const ActionPreference({
+    required this.id,
+    required this.profile,
+    this.own = true,
+    required this.scopeKey,
+    required this.scope,
+    required this.mode,
+    required this.unattended,
+    required this.expiresAt,
+    required this.expired,
+    required this.createdAt,
+    required this.updatedAt,
+    required this.effectiveRule,
+    required this.defaultRule,
+  });
+
+  final String id;
+  final String profile;
+  final bool own;
+  final String scopeKey;
+  final ActionPreferenceScope scope;
+  final ActionPreferenceMode mode;
+  final bool unattended;
+  final String? expiresAt;
+  final bool expired;
+  final String createdAt;
+  final String updatedAt;
+  final EffectiveRuleSummary effectiveRule;
+  final EffectiveRuleSummary defaultRule;
+
+  static ActionPreference fromJsonObject(Object? decoded) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{
+        'id',
+        'profile',
+        'own',
+        'scopeKey',
+        'scope',
+        'mode',
+        'unattended',
+        'expiresAt',
+        'expired',
+        'createdAt',
+        'updatedAt',
+        'effectiveRule',
+        'defaultRule',
+      },
+      context: 'preference',
+    );
+    final Object? unattended = map['unattended'];
+    final Object? expired = map['expired'];
+    final Object? own = map['own'];
+    if (unattended is! bool || expired is! bool) {
+      throw const FormatException(
+        'preference boolean fields must be booleans.',
+      );
+    }
+    if (own != null && own is! bool) {
+      throw const FormatException('preference.own must be a boolean.');
+    }
+    return ActionPreference(
+      id: _expectNonEmptyString(map['id'], 'preference.id'),
+      profile: _expectNonEmptyString(map['profile'], 'preference.profile'),
+      own: (own as bool?) ?? true,
+      scopeKey: _expectDigest(map['scopeKey'], 'preference.scopeKey'),
+      scope: ActionPreferenceScope.fromJsonObject(
+        map['scope'],
+        'preference.scope',
+      ),
+      mode: ActionPreferenceMode.parse(map['mode']),
+      unattended: unattended,
+      expiresAt: map['expiresAt'] == null
+          ? null
+          : _expectTimestamp(map['expiresAt'], 'preference.expiresAt'),
+      expired: expired,
+      createdAt: _expectTimestamp(map['createdAt'], 'preference.createdAt'),
+      updatedAt: _expectTimestamp(map['updatedAt'], 'preference.updatedAt'),
+      effectiveRule: EffectiveRuleSummary.fromJsonObject(
+        map['effectiveRule'],
+        'preference.effectiveRule',
+      ),
+      defaultRule: EffectiveRuleSummary.fromJsonObject(
+        map['defaultRule'],
+        'preference.defaultRule',
+      ),
+    );
+  }
+}
+
+/// Individual action preference update attached to an `approval_decision`.
+class ApprovalDecisionPreference {
+  const ApprovalDecisionPreference({
+    required this.choice,
+    this.unattended,
+    this.expiresAt,
+    this.hasExpiresAt = false,
+  });
+
+  final ActionPreferenceChoice choice;
+  final bool? unattended;
+  final String? expiresAt;
+  final bool hasExpiresAt;
+
+  static ApprovalDecisionPreference fromJsonObject(Object? decoded) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{'choice', 'unattended', 'expiresAt'},
+      context: 'approval_decision.preference',
+    );
+    final Object? rawUnattended = map['unattended'];
+    if (rawUnattended != null && rawUnattended is! bool) {
+      throw FormatException(
+        'Invalid approval_decision.preference.unattended: $rawUnattended',
+      );
+    }
+    final bool hasExpiresAt = map.containsKey('expiresAt');
+    final Object? rawExpiresAt = map['expiresAt'];
+    return ApprovalDecisionPreference(
+      choice: ActionPreferenceChoice.parse(map['choice']),
+      unattended: rawUnattended as bool?,
+      expiresAt: rawExpiresAt == null
+          ? null
+          : _expectTimestamp(
+              rawExpiresAt,
+              'approval_decision.preference.expiresAt',
+            ),
+      hasExpiresAt: hasExpiresAt,
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'choice': choice.wireValue,
+    if (unattended != null) 'unattended': unattended,
+    if (hasExpiresAt || expiresAt != null) 'expiresAt': expiresAt,
+  };
+}
+
 /// Answers a pending Approval exactly as it was shown, identified by [digest].
 final class ClientApprovalDecisionMessage extends ClientMessage {
   const ClientApprovalDecisionMessage({
@@ -508,6 +985,7 @@ final class ClientApprovalDecisionMessage extends ClientMessage {
     this.note,
     this.password,
     this.allowFromNowOn,
+    this.preference,
   });
 
   final String requestId;
@@ -523,6 +1001,9 @@ final class ClientApprovalDecisionMessage extends ClientMessage {
   /// Tool, in the same step.
   final bool? allowFromNowOn;
 
+  /// Individual action preference change applied atomically with this decision.
+  final ApprovalDecisionPreference? preference;
+
   static ClientApprovalDecisionMessage fromJsonObject(Object? decoded) {
     final Map<String, Object?> map = _expectStrictObject(
       decoded,
@@ -535,10 +1016,12 @@ final class ClientApprovalDecisionMessage extends ClientMessage {
         'note',
         'password',
         'allowFromNowOn',
+        'preference',
       },
       context: 'approval_decision',
     );
     _expectLiteral(map['type'], 'approval_decision', 'approval_decision.type');
+    final Object? rawPreference = map['preference'];
     return ClientApprovalDecisionMessage(
       requestId: _expectNonEmptyString(
         map['requestId'],
@@ -562,6 +1045,9 @@ final class ClientApprovalDecisionMessage extends ClientMessage {
           'Invalid approval_decision.allowFromNowOn: $other',
         ),
       },
+      preference: rawPreference == null
+          ? null
+          : ApprovalDecisionPreference.fromJsonObject(rawPreference),
     );
   }
 
@@ -576,6 +1062,7 @@ final class ClientApprovalDecisionMessage extends ClientMessage {
       if (note != null) 'note': note,
       if (password != null) 'password': password,
       if (allowFromNowOn != null) 'allowFromNowOn': allowFromNowOn,
+      if (preference != null) 'preference': preference!.toJson(),
     };
   }
 }
@@ -634,6 +1121,7 @@ class Approval {
     this.requestedBy,
     this.agentId,
     this.delegatedFrom,
+    this.policy,
   });
 
   final String id;
@@ -667,6 +1155,9 @@ class Approval {
   /// someone else. Such an Approval belongs in the inbox, not in a Thread.
   final String? requestedBy;
 
+  /// Effective rule, scope and preference choices computed by the daemon.
+  final ApprovalPolicy? policy;
+
   static Approval fromJsonObject(Object? decoded) {
     final Map<String, Object?> map = _expectStrictObject(
       decoded,
@@ -687,6 +1178,7 @@ class Approval {
         'createdAt',
         'expiresAt',
         'requestedBy',
+        'policy',
       },
       context: 'Approval',
     );
@@ -694,6 +1186,7 @@ class Approval {
     if (rawArguments is! Map<String, Object?>) {
       throw const FormatException('Approval.arguments must be an object.');
     }
+    final Object? rawPolicy = map['policy'];
     return Approval(
       id: _expectNonEmptyString(map['id'], 'Approval.id'),
       agentName: _expectNonEmptyString(map['agentName'], 'Approval.agentName'),
@@ -721,6 +1214,9 @@ class Approval {
         map['requestedBy'],
         'Approval.requestedBy',
       ),
+      policy: rawPolicy == null
+          ? null
+          : ApprovalPolicy.fromJsonObject(rawPolicy, 'Approval.policy'),
     );
   }
 
@@ -745,6 +1241,7 @@ class Approval {
       'createdAt': createdAt,
       'expiresAt': expiresAt,
       if (requestedBy != null) 'requestedBy': requestedBy,
+      if (policy != null) 'policy': policy!.toJson(),
     };
   }
 }
@@ -2535,6 +3032,9 @@ const Set<String> kRuleKinds = <String>{
   'owner_explicit',
   'standing_allowed',
   'standing_approval',
+  'standing_unattended',
+  'action_preference',
+  'action_preference_unattended',
   'profile_risk_level',
   'shopping_list_automatic',
 };
@@ -2550,6 +3050,7 @@ class RuleChange {
     required this.profile,
     required this.from,
     required this.to,
+    this.scope,
   });
 
   final int id;
@@ -2563,9 +3064,12 @@ class RuleChange {
   /// The username of the Profile the rule applies to, or null for every Profile.
   final String? profile;
 
-  /// A Risk level, a switch, or null for the default.
+  /// A Risk level, an action preference mode, a switch, or null for the default.
   final Object? from;
   final Object? to;
+
+  /// Scope of an `action_preference` or `action_preference_unattended` change.
+  final ActionPreferenceScope? scope;
 
   static RuleChange fromJsonObject(Object? decoded) {
     final Map<String, Object?> map = _expectStrictObject(
@@ -2579,6 +3083,7 @@ class RuleChange {
         'profile',
         'from',
         'to',
+        'scope',
       },
       context: 'change',
     );
@@ -2591,6 +3096,7 @@ class RuleChange {
     if (!kRuleKinds.contains(kind)) {
       throw FormatException('change.kind is not a rule kind: $kind');
     }
+    final Object? rawScope = map['scope'];
     return RuleChange(
       id: _expectPositiveInt(map['id'], 'change.id'),
       at: _expectTimestamp(map['at'], 'change.at'),
@@ -2600,6 +3106,9 @@ class RuleChange {
       profile: _expectOptionalNonEmptyString(map['profile'], 'change.profile'),
       from: _expectRuleValue(map['from'], 'change.from'),
       to: _expectRuleValue(map['to'], 'change.to'),
+      scope: rawScope == null
+          ? null
+          : ActionPreferenceScope.fromJsonObject(rawScope, 'change.scope'),
     );
   }
 
@@ -2613,14 +3122,22 @@ class RuleChange {
       'profile': profile,
       'from': from,
       'to': to,
+      if (scope != null) 'scope': scope!.toJson(),
     };
   }
 }
 
 Object? _expectRuleValue(Object? value, String field) {
   if (value == null || value is bool) return value;
-  if (value is String && kRiskLevels.contains(value)) return value;
-  throw FormatException('$field must be a Risk level, a boolean or null.');
+  if (value is String &&
+      (kRiskLevels.contains(value) ||
+          value == 'remember' ||
+          value == 'always_ask')) {
+    return value;
+  }
+  throw FormatException(
+    '$field must be a Risk level, an action preference, a boolean or null.',
+  );
 }
 
 /// An Approval rule changed; the client reads the rules again.
