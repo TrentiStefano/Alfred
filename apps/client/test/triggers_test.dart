@@ -335,6 +335,66 @@ Future<void> _openTriggerThread(
   await tester.pumpAndSettle();
 }
 
+Map<String, Object?> _briefingSurface({
+  required String agendaText,
+  required bool sent,
+}) => <String, Object?>{
+  'surfaceId': 'surf-brief',
+  'root': 'root-card',
+  'components': <Object?>[
+    <String, Object?>{
+      'id': 'root-card',
+      'component': 'Card',
+      'title': 'Morning Briefing',
+      'child': 'tabs',
+    },
+    <String, Object?>{
+      'id': 'tabs',
+      'component': 'Tabs',
+      'tabs': <Object?>[
+        <String, Object?>{
+          'id': 'agenda',
+          'label': 'Agenda',
+          'child': 'agenda-col',
+        },
+        <String, Object?>{
+          'id': 'tasks',
+          'label': 'Tasks',
+          'child': 'tasks-col',
+        },
+      ],
+    },
+    <String, Object?>{
+      'id': 'agenda-col',
+      'component': 'Column',
+      'children': <String>['agenda-txt', 'action-btn'],
+    },
+    <String, Object?>{
+      'id': 'agenda-txt',
+      'component': 'Text',
+      'text': agendaText,
+    },
+    <String, Object?>{
+      'id': 'action-btn',
+      'component': 'Button',
+      'label': 'Refresh agenda',
+      'action': <String, Object?>{'name': 'refresh_agenda', 'kind': 'read'},
+    },
+    <String, Object?>{
+      'id': 'tasks-col',
+      'component': 'Column',
+      'children': <String>['task-check'],
+    },
+    <String, Object?>{
+      'id': 'task-check',
+      'component': 'Checkbox',
+      'label': 'Send weekly summary',
+      'path': 'sent',
+    },
+  ],
+  'dataModel': <String, Object?>{'sent': sent},
+};
+
 void main() {
   test('describeMoment words a time relative to now', () {
     final DateTime now = DateTime(2026, 12, 10, 12);
@@ -998,6 +1058,7 @@ void main() {
       expect(instructions, contains('calendar'));
       expect(instructions, contains('to-dos'));
       expect(instructions, contains('documents'));
+      expect(instructions, contains('Surface'));
     });
 
     testWidgets('the check-in template fills the form, on $layout', (
@@ -1439,6 +1500,94 @@ void main() {
           find.byKey(const ValueKey<String>('follow-up-fu-1')),
           findsNothing,
         );
+      },
+    );
+
+    testWidgets(
+      'Surfaces in a Trigger Thread render interactively, expand cleanly, and keep server actions read-only, on $layout',
+      (WidgetTester tester) async {
+        final _FakeDaemon daemon = _FakeDaemon();
+        daemon.triggers = <Map<String, Object?>>[daemon.trigger()];
+        daemon.runs = <Map<String, Object?>>[_run('run-1', 'done')];
+        final _Harness harness = await _open(tester, daemon, layout);
+        await _openTriggers(tester, layout);
+        await _openTriggerThread(tester, harness, <ThreadMessage>[
+          _card('run-1', 'scheduled', '2026-12-10T07:30:00.000Z'),
+          ThreadMessage(
+            id: 'surface-msg-1',
+            role: ThreadMessageRole.agent,
+            text: '',
+            status: ThreadMessageStatus.complete,
+            createdAt: '2026-12-10T07:30:02.000Z',
+            surface: _briefingSurface(agendaText: '09:00 Standup', sent: false),
+          ),
+        ]);
+
+        // Composer remains absent while Trigger run card and Surface render.
+        expect(find.byType(TextField), findsNothing);
+        expect(find.text('Morning Briefing'), findsOneWidget);
+        expect(find.text('09:00 Standup'), findsOneWidget);
+
+        // Action Buttons are disabled in read-only Trigger Threads.
+        final Finder actionBtnFinder = find.widgetWithText(
+          OutlinedButton,
+          'Refresh agenda',
+        );
+        expect(actionBtnFinder, findsOneWidget);
+        expect(
+          tester.widget<OutlinedButton>(actionBtnFinder).onPressed,
+          isNull,
+        );
+
+        // Tabs and Checklist items remain interactive locally.
+        await tester.tap(find.text('Tasks'));
+        await tester.pumpAndSettle();
+        expect(find.text('Send weekly summary'), findsOneWidget);
+
+        await tester.tap(find.text('Send weekly summary'));
+        await tester.pumpAndSettle();
+        expect(tester.widget<Checkbox>(find.byType(Checkbox)).value, isTrue);
+
+        // Live ui_update delta merges cleanly into the Trigger Thread Surface.
+        harness.socket.send(
+          DaemonDeltaMessage(
+            protocolVersion: 1,
+            threadId: 'trigger:trigger-1',
+            seq: 2,
+            event: DeltaSurfaceUpdateEvent(
+              updatedAt: '2026-12-10T07:30:03.000Z',
+              surface: _briefingSurface(
+                agendaText: '10:30 Design sync',
+                sent: true,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Agenda'));
+        await tester.pumpAndSettle();
+        expect(find.text('10:30 Design sync'), findsOneWidget);
+
+        // Expanded Surface opens on both desktop and iPhone, keeping action Buttons disabled.
+        await tester.ensureVisible(find.text('Expand'));
+        await tester.tap(find.text('Expand'));
+        await tester.pumpAndSettle();
+        expect(find.byTooltip('Close'), findsOneWidget);
+        expect(
+          find.text('10:30 Design sync'),
+          findsNWidgets(layout == 'desktop' ? 2 : 1),
+        );
+        expect(
+          tester
+              .widget<OutlinedButton>(
+                find.widgetWithText(OutlinedButton, 'Refresh agenda').last,
+              )
+              .onPressed,
+          isNull,
+        );
+        await tester.tap(find.byTooltip('Close'));
+        await tester.pumpAndSettle();
+        expect(find.byTooltip('Close'), findsNothing);
       },
     );
   }

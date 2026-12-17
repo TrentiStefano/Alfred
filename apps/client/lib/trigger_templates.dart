@@ -36,8 +36,10 @@ const TriggerTemplate morningBriefingTemplate = TriggerTemplate(
   instructions:
       'Prepare my morning Briefing. Cover today\'s calendar events, my open '
       'to-dos that are due or need attention, and any new documents since '
-      'the last Briefing. Use the Connectors available to you, keep it short '
-      'and in plain sentences, and say so when a source has nothing new.',
+      'the last Briefing. Use the Connectors available to you, render an '
+      'interactive Surface checklist, table, or summary with ui_render when '
+      'helpful, keep it short and in plain sentences, and say so when a source '
+      'has nothing new.',
   schedule: TriggerSchedule(kind: 'daily', time: '07:30'),
   notify: 'always',
 );
@@ -50,8 +52,10 @@ const TriggerTemplate checkInTemplate = TriggerTemplate(
   instructions:
       'Look at what my Connectors show right now: upcoming calendar events, '
       'open to-dos and new documents. If something needs my attention soon, '
-      'call the notify tool with one short message saying what and why. If '
-      'nothing does, do not call notify and reply with a one-line summary.',
+      'render a concise interactive Surface summary or checklist with '
+      'ui_render if helpful and call the notify tool with one short message '
+      'saying what and why. If nothing does, do not call notify and reply with '
+      'a one-line summary.',
   schedule: TriggerSchedule(kind: 'hourly', every: 4),
   notify: 'agent',
 );

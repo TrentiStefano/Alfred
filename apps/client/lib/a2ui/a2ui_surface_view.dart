@@ -871,9 +871,13 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
             widget.onAction?.call(actionName, _controller.snapshotDataModel());
           }
         }
+        final VoidCallback? onPressed =
+            actionName == null || widget.onAction == null
+            ? null
+            : handlePressed;
         final Widget button = primary
             ? FilledButton(
-                onPressed: actionName == null ? null : handlePressed,
+                onPressed: onPressed,
                 style: FilledButton.styleFrom(
                   backgroundColor: tokens.accent,
                   foregroundColor: tokens.accentContrast,
@@ -881,7 +885,7 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
                 child: Text(label),
               )
             : OutlinedButton(
-                onPressed: actionName == null ? null : handlePressed,
+                onPressed: onPressed,
                 style: OutlinedButton.styleFrom(
                   foregroundColor: tokens.textPrimary,
                   side: BorderSide(color: tokens.borderStrong),
