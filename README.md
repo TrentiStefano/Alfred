@@ -76,7 +76,7 @@ The daemon runs Pi and Pi Durable on your machine and stores conversation state 
 
 ## Configuration and maintenance
 
-The daemon loads a local `.env` from the repository root when present. For a local Agent model, set `ALFRED_LOCAL_AGENT_MODEL` and point `ALFRED_LOCAL_AGENT_URL` at the model server (default `http://127.0.0.1:9931/v1`).
+The daemon loads a local `.env` from the repository root when present. For a local Agent model, set `ALFRED_LOCAL_AGENT_MODEL` and point `ALFRED_LOCAL_AGENT_URL` at the model server (default `http://127.0.0.1:9931/v1`). Use a loopback, OpenAI-compatible endpoint. Then select `model: alfred-local/<model ID>` in the Agent definition. Registering a model alone leaves existing choices in place.
 
 | Setting                                    | Purpose                                                       |
 | ------------------------------------------ | ------------------------------------------------------------- |
