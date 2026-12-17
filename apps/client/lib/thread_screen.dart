@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:phosphor_icons/phosphor_icons.dart';
 
 import 'a2ui/a2ui_surface_view.dart';
+import 'a2ui/shopping_draft_surface.dart';
 import 'agent_appearance.dart';
 import 'agent_editor.dart';
 import 'alfred_theme.dart';
@@ -449,7 +450,24 @@ class _ThreadScreenState extends State<ThreadScreen>
       final List<Map<String, Object?>> drafts = await profiles
           .shoppingListDrafts(token);
       if (!mounted || request != _draftRequest) return;
-      setState(() => _shoppingDrafts = drafts);
+      setState(() {
+        _shoppingDrafts = drafts;
+        for (final Map<String, Object?> draft in drafts) {
+          if (draft['surface'] is! Map) continue;
+          final AdaptedShoppingDraft adapted = adaptShoppingDraftSurface(draft);
+          if (adapted.draftId.isEmpty) continue;
+          final String controllerKey = 'shopping:${adapted.draftId}';
+          final A2uiSurfaceController? existing =
+              _surfaceControllers[controllerKey];
+          if (existing == null) {
+            _surfaceControllers[controllerKey] = A2uiSurfaceController(
+              adapted.surface,
+            );
+          } else {
+            existing.updateFromServer(adapted.surface);
+          }
+        }
+      });
     } on ProfileRequestFailure catch (_) {
       if (!mounted || request != _draftRequest) return;
       setState(() => _shoppingDrafts = <Map<String, Object?>>[]);
@@ -2004,10 +2022,38 @@ class _ThreadScreenState extends State<ThreadScreen>
         if (index >= messages.length) {
           final Map<String, Object?> draft =
               _shoppingDrafts[index - messages.length];
-          return _A2uiShoppingSurface(
-            key: ValueKey<String>('a2ui-${draft['id'] as String}'),
-            draft: draft,
-            onAction: _sendShoppingListAction,
+          if (draft['surface'] is! Map) {
+            return const SizedBox.shrink();
+          }
+          final AdaptedShoppingDraft adapted = adaptShoppingDraftSurface(draft);
+          final String keyId = adapted.draftId.isEmpty
+              ? 'index-$index'
+              : adapted.draftId;
+          final A2uiSurfaceController? controller = adapted.draftId.isEmpty
+              ? null
+              : _ensureSurfaceController(
+                  'shopping:${adapted.draftId}',
+                  adapted.surface,
+                );
+          return A2uiSurfaceView(
+            key: ValueKey<String>('a2ui-$keyId'),
+            surface: adapted.surface,
+            controller: controller,
+            onAction: (String actionName, Map<String, Object?> dataModel) {
+              final ShoppingDraftActionBinding? binding =
+                  adapted.actions[actionName];
+              if (binding == null) return;
+              unawaited(
+                _sendShoppingListAction(
+                  draftId: adapted.draftId,
+                  surfaceId: adapted.originalSurfaceId,
+                  componentId: binding.componentId,
+                  name: binding.name,
+                  listId: binding.listId,
+                  items: binding.itemsFrom(dataModel),
+                ),
+              );
+            },
           );
         }
         final ThreadMessage message = messages[index];
@@ -2676,172 +2722,6 @@ class _SlideOnToggleState extends State<_SlideOnToggle>
       child: child,
     ),
   );
-}
-
-typedef _ShoppingListAction = Future<void> Function({
-  required String draftId,
-  required String surfaceId,
-  required String componentId,
-  required String name,
-  String? listId,
-  String? items,
-});
-
-/// Bounded A2UI v1 basic-catalog renderer for the Shopping List surfaces.
-class _A2uiShoppingSurface extends StatefulWidget {
-  const _A2uiShoppingSurface({
-    required this.draft,
-    required this.onAction,
-    super.key,
-  });
-
-  final Map<String, Object?> draft;
-  final _ShoppingListAction onAction;
-
-  @override
-  State<_A2uiShoppingSurface> createState() => _A2uiShoppingSurfaceState();
-}
-
-class _A2uiShoppingSurfaceState extends State<_A2uiShoppingSurface> {
-  late final TextEditingController _itemsController;
-
-  Map<String, Object?> get _surface =>
-      (widget.draft['surface'] as Map<String, Object?>)['createSurface']!
-          as Map<String, Object?>;
-
-  @override
-  void initState() {
-    super.initState();
-    final Map<String, Object?> model =
-        _surface['dataModel']! as Map<String, Object?>;
-    _itemsController = TextEditingController(
-      text: model['itemsText']! as String,
-    );
-  }
-
-  @override
-  void didUpdateWidget(covariant _A2uiShoppingSurface oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.draft['id'] != widget.draft['id'] ||
-        oldWidget.draft['status'] != widget.draft['status']) {
-      final Map<String, Object?> model =
-          _surface['dataModel']! as Map<String, Object?>;
-      _itemsController.text = model['itemsText']! as String;
-    }
-  }
-
-  @override
-  void dispose() {
-    _itemsController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final Map<String, Object?> surface = _surface;
-    final List<Object?> rawComponents = surface['components']! as List<Object?>;
-    final Map<String, Map<String, Object?>> components =
-        <String, Map<String, Object?>>{};
-    for (final Object? raw in rawComponents) {
-      if (raw is Map<String, Object?> && raw['id'] is String) {
-        components[raw['id']! as String] = raw;
-      }
-    }
-    return Card(
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AlfredRadii.card),
-        side: BorderSide(color: Theme.of(context).colorScheme.outlineVariant),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: _render('root', components),
-      ),
-    );
-  }
-
-  Widget _render(String id, Map<String, Map<String, Object?>> components) {
-    final Map<String, Object?> node = components[id]!;
-    final String component = node['component']! as String;
-    if (component == 'Column') {
-      final List<Object?> children = node['children']! as List<Object?>;
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: children
-            .cast<String>()
-            .map(
-              (String child) => Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: _render(child, components),
-              ),
-            )
-            .toList(),
-      );
-    }
-    if (component == 'Text') {
-      return Text(node['text']! as String);
-    }
-    if (component == 'TextField') {
-      final ColorScheme colors = Theme.of(context).colorScheme;
-      final OutlineInputBorder innerBorder = OutlineInputBorder(
-        borderRadius: BorderRadius.circular(AlfredRadii.innerBlock),
-        borderSide: BorderSide(color: colors.outlineVariant),
-      );
-      return TextField(
-        controller: _itemsController,
-        minLines: 3,
-        maxLines: 8,
-        decoration: InputDecoration(
-          labelText: 'Items (one per line)',
-          fillColor: colors.surfaceContainerLow,
-          border: innerBorder,
-          enabledBorder: innerBorder,
-          focusedBorder: innerBorder.copyWith(
-            borderSide: BorderSide(color: colors.primary, width: 2),
-          ),
-        ),
-        onChanged: (_) {},
-      );
-    }
-    if (component == 'Button') {
-      final String child = node['child']! as String;
-      final Map<String, Object?> action =
-          node['action']! as Map<String, Object?>;
-      final Map<String, Object?> event =
-          action['event']! as Map<String, Object?>;
-      final String name = event['name']! as String;
-      final Map<String, Object?> entries =
-          event['context'] is Map<String, Object?>
-          ? event['context']! as Map<String, Object?>
-          : const <String, Object?>{};
-      final Object? rawListId = entries['listId'];
-      final String? listId = rawListId is String ? rawListId : null;
-      final Object? rawItemsBinding = entries['itemsText'];
-      final String? itemsBinding = rawItemsBinding is Map<String, Object?>
-          ? rawItemsBinding['@path'] as String?
-          : null;
-      return OutlinedButton(
-        style: OutlinedButton.styleFrom(
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(AlfredRadii.capsule),
-          ),
-        ),
-        onPressed: () => widget.onAction(
-          draftId: widget.draft['id']! as String,
-          surfaceId: _surface['surfaceId']! as String,
-          componentId: id,
-          name: name,
-          listId: listId,
-          items: name == 'submit' && itemsBinding == '/itemsText'
-              ? _itemsController.text
-              : null,
-        ),
-        child: _render(child, components),
-      );
-    }
-    throw FormatException(
-      'Unsupported A2UI component in Shopping List surface: $id',
-    );
-  }
 }
 
 class _ThreadDetails extends StatelessWidget {
