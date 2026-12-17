@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:cupertino_ui/cupertino_ui.dart'
     show CupertinoTextSelectionControls;
@@ -37,6 +38,7 @@ import 'profile_client.dart';
 import 'shopping_list_screen.dart';
 import 'theme/appearance_section.dart';
 import 'theme/theme_controller.dart';
+import 'theme/theme_tokens.dart';
 import 'trigger_thread.dart';
 import 'trigger_webhook_section.dart';
 import 'triggers.dart';
@@ -152,6 +154,13 @@ class _ThreadScreenState extends State<ThreadScreen>
     widget.dictationStorage,
   );
   bool _showDetails = false;
+  String? _expandedSurfaceId;
+  final Map<String, A2uiSurfaceController> _surfaceControllers =
+      <String, A2uiSurfaceController>{};
+  final Set<A2uiSurfaceController> _pushedSurfaceControllers =
+      <A2uiSurfaceController>{};
+  final Set<A2uiSurfaceController> _deferredSurfaceDisposals =
+      <A2uiSurfaceController>{};
   bool _showShoppingList = false;
   bool _shoppingListPinned = false;
   bool _shoppingListAvailable = false;
@@ -281,6 +290,7 @@ class _ThreadScreenState extends State<ThreadScreen>
     }
     _client.addListener(_onRefusedSubmission);
     _client.addListener(_onTriggerThreadChanged);
+    _client.addListener(_syncSurfaceControllers);
     _composerController.addListener(_onDraftChanged);
     _client.connect();
     if (_profiles != null) {
@@ -334,6 +344,8 @@ class _ThreadScreenState extends State<ThreadScreen>
     _client.removeListener(_onRulesChanged);
     _client.removeListener(_onRefusedSubmission);
     _client.removeListener(_onTriggerThreadChanged);
+    _client.removeListener(_syncSurfaceControllers);
+    _clearSurfaceControllers();
     _attachments?.removeListener(_onAttachmentsChanged);
     _attachments?.dispose();
     _composerController.removeListener(_onDraftChanged);
@@ -906,6 +918,97 @@ class _ThreadScreenState extends State<ThreadScreen>
     }
   }
 
+  void _clearSurfaceControllers() {
+    for (final A2uiSurfaceController controller in _surfaceControllers.values) {
+      if (_pushedSurfaceControllers.contains(controller)) {
+        _deferredSurfaceDisposals.add(controller);
+      } else {
+        controller.dispose();
+      }
+    }
+    _surfaceControllers.clear();
+    _expandedSurfaceId = null;
+  }
+
+  void _syncSurfaceControllers() {
+    final List<ThreadMessage> messages =
+        _client.thread?.messages ?? const <ThreadMessage>[];
+    final Set<String> activeIds = <String>{};
+    for (final ThreadMessage msg in messages) {
+      final Map<String, Object?>? surface = msg.surface;
+      final String? surfaceId = surface?['surfaceId'] as String?;
+      if (surface == null || surfaceId == null) continue;
+      activeIds.add(surfaceId);
+      final A2uiSurfaceController? existing = _surfaceControllers[surfaceId];
+      if (existing == null) {
+        _surfaceControllers[surfaceId] = A2uiSurfaceController(surface);
+      } else {
+        existing.updateFromServer(surface);
+      }
+    }
+    if (_expandedSurfaceId != null &&
+        _client.thread != null &&
+        !activeIds.contains(_expandedSurfaceId) &&
+        mounted) {
+      setState(() => _expandedSurfaceId = null);
+    }
+  }
+
+  A2uiSurfaceController _ensureSurfaceController(
+    String surfaceId,
+    Map<String, Object?> surface,
+  ) {
+    return _surfaceControllers.putIfAbsent(
+      surfaceId,
+      () => A2uiSurfaceController(surface),
+    );
+  }
+
+  void Function(String actionName, Map<String, Object?> dataModel)
+  _surfaceActionHandler(String surfaceId) {
+    return (String actionName, Map<String, Object?> dataModel) {
+      _client.sendSurfaceAction(
+        surfaceId: surfaceId,
+        actionName: actionName,
+        dataModel: dataModel,
+      );
+    };
+  }
+
+  void _openExpandedSurface(
+    BuildContext context,
+    String surfaceId,
+    Map<String, Object?> surface,
+  ) {
+    final A2uiSurfaceController controller = _ensureSurfaceController(
+      surfaceId,
+      surface,
+    );
+    final bool useSheet =
+        isPhoneLayout(context) ||
+        MediaQuery.sizeOf(context).width < kWideLayoutWidth;
+    if (useSheet) {
+      _pushedSurfaceControllers.add(controller);
+      unawaited(
+        pushPhonePage<void>(
+          context,
+          (BuildContext page) => _ExpandedSurfaceSheet(
+            controller: controller,
+            onAction: _surfaceActionHandler(surfaceId),
+            onClose: () => unawaited(Navigator.of(page).maybePop()),
+          ),
+        ).whenComplete(() {
+          _pushedSurfaceControllers.remove(controller);
+          if (_deferredSurfaceDisposals.remove(controller)) {
+            controller.dispose();
+          }
+        }),
+      );
+      return;
+    }
+    setState(() => _expandedSurfaceId = surfaceId);
+  }
+
   /// Opens [subagent]'s direct Thread, or the Main Agent Thread when null.
   /// With [delegated], opens the Subagent's read-only Thread of the questions
   /// the Main Agent delegated to it instead.
@@ -925,6 +1028,7 @@ class _ThreadScreenState extends State<ThreadScreen>
             ?.threadId ??
         kDefaultMainThreadId;
     setState(() {
+      _clearSurfaceControllers();
       _subagent = subagent;
       _delegated = delegated && subagent?.delegatedThreadId != null;
       _showShoppingList = false;
@@ -982,6 +1086,7 @@ class _ThreadScreenState extends State<ThreadScreen>
   /// Opens [trigger]'s read-only Thread of its runs.
   void _openTrigger(Trigger trigger) {
     setState(() {
+      _clearSurfaceControllers();
       _trigger = trigger;
       _triggerRuns = const <String, TriggerRun>{};
       _triggerThreadSignature = null;
@@ -1014,6 +1119,7 @@ class _ThreadScreenState extends State<ThreadScreen>
     }
     if (!mounted) return;
     setState(() {
+      _clearSurfaceControllers();
       _trigger = null;
       _triggerRuns = const <String, TriggerRun>{};
       _triggerThreadSignature = null;
@@ -1647,7 +1753,24 @@ class _ThreadScreenState extends State<ThreadScreen>
                   ),
                 ),
               ),
-              if (wide && _showDetails)
+              if (wide && _expandedSurfaceId != null)
+                if ((thread?.messages ?? const <ThreadMessage>[])
+                        .where(
+                          (ThreadMessage m) =>
+                              m.surface != null &&
+                              m.surface!['surfaceId'] == _expandedSurfaceId,
+                        )
+                        .lastOrNull
+                    case final ThreadMessage expandedMsg)
+                  _ExpandedSurfacePanel(
+                    controller: _ensureSurfaceController(
+                      _expandedSurfaceId!,
+                      expandedMsg.surface!,
+                    ),
+                    onAction: _surfaceActionHandler(_expandedSurfaceId!),
+                    onClose: () => setState(() => _expandedSurfaceId = null),
+                  ),
+              if (wide && _showDetails && _expandedSurfaceId == null)
                 _ThreadDetails(
                   agentName: agentName,
                   thread: thread,
@@ -1890,15 +2013,15 @@ class _ThreadScreenState extends State<ThreadScreen>
           return A2uiSurfaceView(
             key: surfaceId == null ? null : ValueKey<String>(surfaceId),
             surface: surface,
+            controller: surfaceId == null
+                ? null
+                : _ensureSurfaceController(surfaceId, surface),
             onAction: surfaceId == null
                 ? null
-                : (String actionName, Map<String, Object?> dataModel) {
-                    _client.sendSurfaceAction(
-                      surfaceId: surfaceId,
-                      actionName: actionName,
-                      dataModel: dataModel,
-                    );
-                  },
+                : _surfaceActionHandler(surfaceId),
+            onToggleExpand: surfaceId == null
+                ? null
+                : () => _openExpandedSurface(context, surfaceId, surface),
           );
         }
         if (message.triggerRun case final TriggerRunCard card) {
@@ -2772,6 +2895,160 @@ class _ThreadDetails extends StatelessWidget {
           Text(value, style: theme.textTheme.bodyMedium),
         ],
       ),
+    );
+  }
+}
+
+String _surfaceCanvasTitle(Map<String, Object?> surface) {
+  final String? rootId = surface['root'] as String?;
+  final List<Object?> raw =
+      (surface['components'] as List<Object?>?) ?? const <Object?>[];
+  if (rootId != null) {
+    for (final Object? item in raw) {
+      if (item is Map && item['id'] == rootId) {
+        final Object? title = item['title'];
+        if (title is String && title.trim().isNotEmpty) return title.trim();
+      }
+    }
+  }
+  return 'Canvas';
+}
+
+class _ExpandedSurfacePanel extends StatelessWidget {
+  const _ExpandedSurfacePanel({
+    required this.controller,
+    required this.onAction,
+    required this.onClose,
+  });
+
+  final A2uiSurfaceController controller;
+  final void Function(String actionName, Map<String, Object?> dataModel)
+  onAction;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    final AlfredTokens tokens = context.tokens;
+    final TextTheme textTheme = Theme.of(context).textTheme;
+    final double panelWidth = math.min(
+      460,
+      math.max(320, MediaQuery.sizeOf(context).width * 0.4),
+    );
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (BuildContext context, Widget? _) {
+        final Map<String, Object?> surface = controller.surface;
+        final double topInset = MediaQuery.paddingOf(context).top;
+        return Padding(
+          padding: EdgeInsets.fromLTRB(8, topInset + 8, 8, 8),
+          child: SizedBox(
+            width: panelWidth,
+            child: Card(
+              elevation: 0,
+              color: tokens.surfaceElevated,
+              clipBehavior: Clip.antiAlias,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(AlfredRadii.card),
+                side: BorderSide(color: tokens.border),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Container(
+                    padding: const EdgeInsets.fromLTRB(16, 10, 8, 10),
+                    decoration: BoxDecoration(
+                      color: tokens.surface,
+                      border: Border(bottom: BorderSide(color: tokens.border)),
+                    ),
+                    child: Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: Text(
+                            _surfaceCanvasTitle(surface),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: textTheme.titleSmall?.copyWith(
+                              color: tokens.textPrimary,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.close, size: 18),
+                          tooltip: 'Close',
+                          onPressed: onClose,
+                        ),
+                      ],
+                    ),
+                  ),
+                  Expanded(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(14),
+                      child: A2uiSurfaceView(
+                        controller: controller,
+                        surface: surface,
+                        isExpanded: true,
+                        onAction: onAction,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _ExpandedSurfaceSheet extends StatelessWidget {
+  const _ExpandedSurfaceSheet({
+    required this.controller,
+    required this.onAction,
+    required this.onClose,
+  });
+
+  final A2uiSurfaceController controller;
+  final void Function(String actionName, Map<String, Object?> dataModel)
+  onAction;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    final AlfredTokens tokens = context.tokens;
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (BuildContext context, Widget? _) {
+        final Map<String, Object?> surface = controller.surface;
+        return Scaffold(
+          backgroundColor: tokens.background,
+          appBar: AppBar(
+            backgroundColor: tokens.surface,
+            foregroundColor: tokens.textPrimary,
+            leading: IconButton(
+              icon: const Icon(Icons.close),
+              tooltip: 'Close',
+              onPressed: onClose,
+            ),
+            title: Text(
+              _surfaceCanvasTitle(surface),
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          body: SafeArea(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(16),
+              child: A2uiSurfaceView(
+                controller: controller,
+                surface: surface,
+                isExpanded: true,
+                onAction: onAction,
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }
