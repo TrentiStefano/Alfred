@@ -697,8 +697,9 @@ void main() {
       <String, Object?>{
         'id': 'explorer-col',
         'component': 'Column',
-        'children': <String>['tbl', 'acc', 'code'],
+        'children': <String>['tbl', 'explorer-div', 'acc', 'code'],
       },
+      <String, Object?>{'id': 'explorer-div', 'component': 'Divider'},
       <String, Object?>{
         'id': 'tbl',
         'component': 'Table',
@@ -779,9 +780,16 @@ void main() {
         expect(find.text('Split'), findsOneWidget);
         expect(find.text('Mix'), findsOneWidget);
 
-        // Switch to Tab 1 (Explorer): Table, Accordion, CodeBlock
+        // Switch to Tab 1 (Explorer): Table, Divider, Accordion, CodeBlock
         await tester.tap(find.text('Explorer'));
         await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: find.byType(A2uiSurfaceView),
+            matching: find.byType(Divider),
+          ),
+          findsOneWidget,
+        );
 
         expect(find.text('Zebra Hosting'), findsOneWidget);
         expect(find.text('Alpha Storage'), findsOneWidget);
