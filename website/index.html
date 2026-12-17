@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en" data-type="software">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Alfred — A self-hosted personal assistant</title>
+    <meta
+      name="description"
+      content="Run Alfred on your own machine. Connect calendars, documents and lists, review changes and pick up the same conversation on Desktop and iPhone."
+    />
+    <meta name="page-type" content="software" />
+    <meta name="site-kind" content="software" />
+    <meta property="og:title" content="Alfred — A self-hosted personal assistant" />
+    <meta
+      property="og:description"
+      content="Plan your day and review changes from Desktop or iPhone. You choose the model and run the host."
+    />
+    <meta property="og:image" content="https://trentistefano.github.io/Alfred/desktop.webp" />
+    <meta property="og:url" content="https://trentistefano.github.io/Alfred/" />
+    <meta property="og:type" content="website" />
+    <link rel="icon" href="solo.svg" />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <a class="skip" href="#tour">Skip to tour</a>
+    <main>
+      <section class="hero" id="home">
+        <header class="wrap">
+          <a class="brand" href="#home"
+            ><img src="solo.svg" alt="" width="44" height="44" />Alfred</a
+          >
+          <nav aria-label="Main">
+            <a href="#features">Features</a><a href="#hosting">Self-hosting</a
+            ><a href="https://github.com/TrentiStefano/Alfred#readme">Docs</a>
+          </nav>
+          <a class="git" href="https://github.com/TrentiStefano/Alfred"
+            >GitHub <span aria-hidden="true">↗</span></a
+          >
+        </header>
+        <div class="intro" data-enter>
+          <h1>Your personal assistant,<br /><em>right at home.</em></h1>
+          <p>
+            Run Alfred on your own machine. Check your calendar, find documents and review changes
+            from Desktop or iPhone.
+          </p>
+          <a class="button" href="https://github.com/TrentiStefano/Alfred#get-started"
+            >Get started <span aria-hidden="true">→</span></a
+          >
+        </div>
+        <div class="stage" id="tour">
+          <img class="sprite" src="pair-left.svg" alt="" />
+          <video
+            muted
+            playsinline
+            loop
+            controls
+            preload="metadata"
+            poster="desktop.webp"
+            aria-label="Alfred checks a morning calendar, asks for Approval to save a note and confirms it in dark mode."
+            src="alfred.mp4"
+          >
+            <a href="alfred.mp4">Watch the Alfred tour</a>
+          </video>
+        </div>
+      </section>
+      <section class="features wrap" id="features">
+        <div>
+          <h2>A morning<br /><em>with Alfred.</em></h2>
+          <details name="tour" open>
+            <summary>Check the day ahead</summary>
+            <p>
+              Connect your calendar and to-dos. Ask what’s coming up, or schedule a Briefing to
+              arrive on your phone before breakfast.
+            </p>
+          </details>
+          <details name="tour">
+            <summary>Review a change</summary>
+            <p>
+              See exactly what Alfred wants to save. Approve or reject it from your phone. A
+              Standing Approval can cover routine writes, while destructive calls always need a
+              fresh decision.
+            </p>
+          </details>
+          <details name="tour">
+            <summary>Pick up on Desktop</summary>
+            <p>
+              Open the same Thread at your desk. Your conversation and the result of your decision
+              are there, even after the daemon restarts.
+            </p>
+          </details>
+        </div>
+        <div class="showcase">
+          <img src="morning.webp" alt="The morning calendar in a phone Thread" class="phone" />
+          <img
+            src="approval.webp"
+            alt="An Approval to save a note on the phone"
+            class="phone"
+            hidden
+          />
+          <img src="night.webp" alt="The saved note in the Desktop app in dark mode" hidden />
+        </div>
+      </section>
+      <section class="hosting" id="hosting">
+        <div class="wrap">
+          <div class="pair">
+            <img src="pair-left.svg" alt="" /><img src="pair-right.svg" alt="" />
+          </div>
+          <h2>One host.<br /><em>Room for everyone.</em></h2>
+          <div class="columns">
+            <div>
+              <h3>Private Profiles</h3>
+              <p>
+                Share a Shopping List while keeping separate Threads. Each person gets their own
+                Agents, instructions and Approval inbox.
+              </p>
+            </div>
+            <div>
+              <h3>Your choice of model</h3>
+              <p>
+                Run a local model or connect a provider through Pi. Alfred stores Threads on your
+                host. A hosted model sees the context sent to it.
+              </p>
+            </div>
+            <div>
+              <h3>Access you decide</h3>
+              <p>
+                Give an Agent access to a calendar in Radicale or documents in Paperless-ngx. The
+                Owner sets the rules for each Tool.
+              </p>
+            </div>
+          </div>
+          <a class="button" href="https://github.com/TrentiStefano/Alfred#get-started"
+            >Set up Alfred <span aria-hidden="true">→</span></a
+          >
+          <footer>
+            <a href="#home">↑ Back to top</a
+            ><a href="https://github.com/TrentiStefano/Alfred/blob/main/docs/connectors-setup.md"
+              >Connectors</a
+            ><a href="https://github.com/TrentiStefano/Alfred/blob/main/docs/voice-setup.md"
+              >Voice</a
+            ><a href="https://github.com/TrentiStefano/Alfred/blob/main/LICENSE">MIT License</a>
+          </footer>
+        </div>
+      </section>
+    </main>
+    <script>
+      const video = document.querySelector("video");
+      const motion = matchMedia("(prefers-reduced-motion: reduce)");
+      if (!motion.matches && !navigator.connection?.saveData) video.play().catch(() => {});
+      motion.addEventListener("change", () => {
+        if (motion.matches) video.pause();
+      });
+      const shots = document.querySelectorAll(".showcase img");
+      document.querySelectorAll("details").forEach((item, index) => {
+        item.addEventListener("toggle", () => {
+          if (item.open) shots.forEach((shot, i) => (shot.hidden = i !== index));
+        });
+      });
+    </script>
+  </body>
+</html>
