@@ -1155,6 +1155,8 @@ void main() {
         -100,
         scrollable: find.byType(Scrollable).last,
       );
+      await tester.ensureVisible(find.text('4').last);
+      await tester.pumpAndSettle();
       await tester.tap(find.text('4').last);
       await tester.pumpAndSettle();
       await save(tester);
