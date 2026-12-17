@@ -978,8 +978,9 @@ class _ThreadScreenState extends State<ThreadScreen>
   void _openExpandedSurface(
     BuildContext context,
     String surfaceId,
-    Map<String, Object?> surface,
-  ) {
+    Map<String, Object?> surface, {
+    bool readOnly = false,
+  }) {
     final A2uiSurfaceController controller = _ensureSurfaceController(
       surfaceId,
       surface,
@@ -994,7 +995,7 @@ class _ThreadScreenState extends State<ThreadScreen>
           context,
           (BuildContext page) => _ExpandedSurfaceSheet(
             controller: controller,
-            onAction: _surfaceActionHandler(surfaceId),
+            onAction: readOnly ? null : _surfaceActionHandler(surfaceId),
             onClose: () => unawaited(Navigator.of(page).maybePop()),
           ),
         ).whenComplete(() {
@@ -1708,6 +1709,7 @@ class _ThreadScreenState extends State<ThreadScreen>
                                             padding: EdgeInsets.only(
                                               top: transcriptTop,
                                             ),
+                                            readOnly: true,
                                           ),
                                         ),
                                         ...turnStatus,
@@ -1767,7 +1769,9 @@ class _ThreadScreenState extends State<ThreadScreen>
                       _expandedSurfaceId!,
                       expandedMsg.surface!,
                     ),
-                    onAction: _surfaceActionHandler(_expandedSurfaceId!),
+                    onAction: readOnly
+                        ? null
+                        : _surfaceActionHandler(_expandedSurfaceId!),
                     onClose: () => setState(() => _expandedSurfaceId = null),
                   ),
               if (wide && _showDetails && _expandedSurfaceId == null)
@@ -1940,6 +1944,7 @@ class _ThreadScreenState extends State<ThreadScreen>
     ThreadConnectionStatus status,
     AgentAppearance agent, {
     required EdgeInsets padding,
+    bool readOnly = false,
   }) {
     final String agentName = agent.name;
     final List<ThreadMessage> messages =
@@ -2016,12 +2021,17 @@ class _ThreadScreenState extends State<ThreadScreen>
             controller: surfaceId == null
                 ? null
                 : _ensureSurfaceController(surfaceId, surface),
-            onAction: surfaceId == null
+            onAction: surfaceId == null || readOnly
                 ? null
                 : _surfaceActionHandler(surfaceId),
             onToggleExpand: surfaceId == null
                 ? null
-                : () => _openExpandedSurface(context, surfaceId, surface),
+                : () => _openExpandedSurface(
+                    context,
+                    surfaceId,
+                    surface,
+                    readOnly: readOnly,
+                  ),
           );
         }
         if (message.triggerRun case final TriggerRunCard card) {
@@ -2922,7 +2932,7 @@ class _ExpandedSurfacePanel extends StatelessWidget {
   });
 
   final A2uiSurfaceController controller;
-  final void Function(String actionName, Map<String, Object?> dataModel)
+  final void Function(String actionName, Map<String, Object?> dataModel)?
   onAction;
   final VoidCallback onClose;
 
@@ -3010,7 +3020,7 @@ class _ExpandedSurfaceSheet extends StatelessWidget {
   });
 
   final A2uiSurfaceController controller;
-  final void Function(String actionName, Map<String, Object?> dataModel)
+  final void Function(String actionName, Map<String, Object?> dataModel)?
   onAction;
   final VoidCallback onClose;
 

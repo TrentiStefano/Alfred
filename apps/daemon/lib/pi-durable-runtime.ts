@@ -233,6 +233,7 @@ function triggerRunPrompt(card: TriggerRunCard, instructions: string): string {
   return [
     `The Trigger "${card.triggerName}" started this run ${why}.`,
     "Nobody is reading along right now, so don't ask questions: do the work and end with your result.",
+    "You can call ui_render and ui_update (Risk level: read) to present interactive checklists, tables, and summaries in this Trigger's Thread.",
     "If something needs the Profile's attention, call the notify Tool with a short title and text.",
     ...(event === undefined || event.items.length === 0
       ? []

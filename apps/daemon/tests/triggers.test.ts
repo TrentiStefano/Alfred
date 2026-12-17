@@ -24,6 +24,7 @@ import {
   TriggersListSchema,
   createHelloMessage,
   createSubmitMessage,
+  createSurfaceActionMessage,
   parseDaemonMessage,
   type Approval,
   type DaemonMessage,
@@ -169,6 +170,8 @@ describe("Triggers", () => {
           model: { provider: faux.provider.id, modelId: faux.getModel().id },
           retry: { enabled: false },
           approvals: { store: store.approvals, notes: store.demoNotes, profileId },
+          triggerNotices: (threadId, title, text) =>
+            store.triggers.recordNotice(profileId, threadId, title, text),
         }),
       { now: () => clock.now(), triggers: { clock, timeZone: options.timeZone ?? "UTC" } },
     );
@@ -234,6 +237,30 @@ describe("Triggers", () => {
       profiles,
       call,
       openThread,
+      async subscribeThread(threadId: string, token = ownerToken) {
+        const ws = new WebSocket(`ws://127.0.0.1:${String(port)}/ws`);
+        closers.push(() => {
+          ws.close();
+        });
+        const inbox: DaemonMessage[] = [];
+        ws.on("message", (data: Buffer) => {
+          inbox.push(parseDaemonMessage(JSON.parse(data.toString("utf8"))));
+        });
+        await new Promise<void>((resolve) => {
+          ws.once("open", () => {
+            resolve();
+          });
+        });
+        ws.send(JSON.stringify({ ...createHelloMessage(), sessionToken: token, threadId }));
+        await until(() => inbox.find((message) => message.type === "snapshot"), "snapshot");
+        return {
+          ws,
+          inbox,
+          close: () => {
+            ws.close();
+          },
+        };
+      },
       signIn,
       ownerToken,
       async create(body: Record<string, unknown> = {}) {
@@ -833,6 +860,8 @@ describe("Triggers", () => {
           model: { provider: faux.provider.id, modelId: faux.getModel().id },
           retry: { enabled: false },
           approvals: { store: store.approvals, notes: store.demoNotes, profileId },
+          triggerNotices: (threadId, title, text) =>
+            store.triggers.recordNotice(profileId, threadId, title, text),
         }),
       { now: () => clock.now(), triggers: { clock, timeZone: "UTC" } },
     );
@@ -1354,4 +1383,133 @@ describe("Triggers", () => {
       "Subagent Watch",
     ]);
   });
+
+  it("exposes ui_render and ui_update in Trigger runs, persists Surfaces in the Trigger Thread, and keeps run cards and notifications working", async () => {
+    const daemon = await startDaemon({
+      replies: [
+        fauxAssistantMessage(
+          fauxToolCall("ui_render", {
+            surfaceId: "surf-briefing",
+            root: "root-card",
+            components: [
+              { id: "root-card", component: "Card", title: "Morning Briefing", child: "col" },
+              { id: "col", component: "Column", children: ["summary", "todo-check"] },
+              { id: "summary", component: "Text", text: "2 meetings today." },
+              {
+                id: "todo-check",
+                component: "Checkbox",
+                label: "Review Q4 roadmap",
+                path: "reviewed",
+              },
+            ],
+            dataModel: { reviewed: false },
+          }),
+          { stopReason: "toolUse" },
+        ),
+        fauxAssistantMessage(
+          fauxToolCall("ui_update", {
+            surfaceId: "surf-briefing",
+            components: [
+              { id: "root-card", component: "Card", title: "Morning Briefing", child: "col" },
+              { id: "col", component: "Column", children: ["summary", "todo-check", "status"] },
+              {
+                id: "summary",
+                component: "Text",
+                text: "2 meetings today, 1 urgent.",
+              },
+              {
+                id: "todo-check",
+                component: "Checkbox",
+                label: "Review Q4 roadmap",
+                path: "reviewed",
+              },
+              { id: "status", component: "Badge", text: "Updated" },
+            ],
+            dataModel: { urgency: "high" },
+          }),
+          { stopReason: "toolUse" },
+        ),
+        fauxAssistantMessage(
+          fauxToolCall("notify", {
+            title: "Briefing ready",
+            text: "2 meetings today, 1 urgent.",
+          }),
+          { stopReason: "toolUse" },
+        ),
+        fauxAssistantMessage("Morning Briefing ready."),
+      ],
+    });
+
+    const briefing = await daemon.create({
+      name: "Morning Briefing",
+      notify: "agent",
+      postInMainChat: true,
+    });
+
+    // Subscribe to the Trigger Thread live before starting the run.
+    const sub = await daemon.subscribeThread(briefing.threadId);
+    const { ws, inbox } = sub;
+
+    await daemon.call("POST", `/auth/triggers/${briefing.id}/run`);
+    const [run] = await daemon.finished(briefing.id);
+    expect(run?.status).toBe("done");
+    expect(run !== undefined ? daemon.profiles.store.triggers.noticeOf(run.id) : undefined).toEqual(
+      {
+        title: "Briefing ready",
+        text: "2 meetings today, 1 urgent.",
+      },
+    );
+
+    // Trigger prompt mentions ui_render and ui_update as available read tools.
+    expect(daemon.asked[0]).toContain("ui_render");
+    expect(daemon.asked[0]).toContain("ui_update");
+
+    // Trigger Thread streamed the Surface live and contains merged ui_render + ui_update state.
+    const surfaceDelta = await until(
+      () => inbox.find((m) => m.type === "delta" && m.event.kind === "surface"),
+      "surfaceDelta",
+    );
+    expect(surfaceDelta).toBeDefined();
+
+    const triggerSnapshot = await daemon.openThread(briefing.threadId);
+    expect(triggerSnapshot.messages.some((m) => m.triggerRun?.runId === run?.id)).toBe(true);
+    const surfaces = triggerSnapshot.messages.filter((m) => m.surface !== undefined);
+    expect(surfaces).toHaveLength(1);
+    expect(surfaces[0]?.surface).toMatchObject({
+      surfaceId: "surf-briefing",
+      dataModel: { reviewed: false, urgency: "high" },
+    });
+    expect(surfaces[0]?.surface?.components.some((c) => c.id === "status")).toBe(true);
+    expect(triggerSnapshot.messages.some((m) => m.text === "Morning Briefing ready.")).toBe(true);
+
+    // Main Thread trigger card still posts as specified in #171.
+    const mainSnapshot = await daemon.openThread(DEFAULT_MAIN_THREAD_ID);
+    expect(mainSnapshot.messages.some((m) => m.triggerCard?.triggerId === briefing.id)).toBe(true);
+
+    // Trigger Thread stays read-only for surface_action submissions too.
+    ws.send(
+      JSON.stringify(
+        createSurfaceActionMessage({
+          threadId: briefing.threadId,
+          requestId: "trigger-surface-action-1",
+          surfaceId: "surf-briefing",
+          actionName: "noop",
+          dataModel: {},
+        }),
+      ),
+    );
+    const actionErr = await until(() => inbox.find((m) => m.type === "error"), "actionErr");
+    expect(actionErr).toMatchObject({ code: "invalid_state" });
+    sub.close();
+    await daemon.close();
+
+    // Surface persists across daemon restart in the Trigger Thread.
+    const reopened = await startDaemon({ dir: daemon.dir });
+    const persisted = await reopened.openThread(briefing.threadId);
+    expect(persisted.messages.filter((m) => m.surface !== undefined)).toHaveLength(1);
+    expect(persisted.messages.find((m) => m.surface !== undefined)?.surface).toMatchObject({
+      surfaceId: "surf-briefing",
+      dataModel: { reviewed: false, urgency: "high" },
+    });
+  }, 15_000);
 });
