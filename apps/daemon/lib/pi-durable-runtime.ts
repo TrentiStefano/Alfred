@@ -77,11 +77,13 @@ import {
   ALFRED_TRIGGER_NOTE_ENTRY_KIND,
   ALFRED_TRIGGER_RUN_ENTRY_KIND,
   applySurfaceProjection,
+  declaredWriteOf,
   interruptionNote,
   interruptionOf,
   latestSurfaceOf,
   triggerCardOf,
   triggerCardsNote,
+  type DeclaredSurfaceWrite,
   type InterruptionRecord,
   createdAttachmentsOfEntry,
   projectEntry,
@@ -647,16 +649,21 @@ export async function createPiDurableAgentRuntime(
       ),
     );
   }
+  async function resolveConversation(conversationId: string): Promise<Conversation | undefined> {
+    const cached = conversationsById.get(conversationId);
+    if (cached !== undefined) return cached;
+    const numericId = Number(conversationId);
+    if (!Number.isInteger(numericId)) return undefined;
+    return harness.conversation(numericId as ConversationId, BACKGROUND_CONTEXT);
+  }
+
+  /** Tracks which single `callKey` claimed each Surface action entry's one-shot write consent. */
+  const claimedSurfaceWrites = new Map<number, string>();
+
   // Every Agent can render and update general A2UI Surfaces in-place in its Thread.
   registry.install(
     createSurfaceTool(async (surfaceId, conversationId) => {
-      let target = conversationsById.get(conversationId);
-      if (target === undefined) {
-        const numericId = Number(conversationId);
-        if (Number.isInteger(numericId)) {
-          target = await harness.conversation(numericId as ConversationId, BACKGROUND_CONTEXT);
-        }
-      }
+      const target = await resolveConversation(conversationId);
       if (target === undefined) return undefined;
       return latestSurfaceOf(await readAllEntries(target), surfaceId);
     }),
@@ -713,6 +720,45 @@ export async function createPiDurableAgentRuntime(
         threadOf,
         isUnattended,
         tools: { get: (name) => store.catalog.gated(name) },
+        surfaceConsent: async ({ conversationId, callKey, tool, risk }) => {
+          if (risk !== "write") return false;
+          const target = await resolveConversation(conversationId);
+          if (target === undefined) return false;
+          const entries = await readAllEntries(target);
+          let latestUserTurn: EntryRecord | undefined;
+          const completedToolsSinceTurn = new Set<string>();
+          for (let i = entries.length - 1; i >= 0; i -= 1) {
+            const entry = entries[i];
+            if (entry === undefined) continue;
+            if (ToolResultEntry.is(entry)) {
+              const res = entry.model?.[0];
+              if (res?.role === "toolResult" && !res.isError) {
+                completedToolsSinceTurn.add(res.toolName);
+              }
+              continue;
+            }
+            if (
+              entry.kind === ALFRED_SURFACE_ACTION_ENTRY_KIND ||
+              entry.kind === ALFRED_OWNER_ENTRY_KIND ||
+              entry.kind === ALFRED_DELEGATION_ENTRY_KIND ||
+              entry.kind === ALFRED_TRIGGER_RUN_ENTRY_KIND ||
+              UserEntry.is(entry)
+            ) {
+              latestUserTurn = entry;
+              break;
+            }
+          }
+          if (latestUserTurn?.kind !== ALFRED_SURFACE_ACTION_ENTRY_KIND) return false;
+          const declared = declaredWriteOf(latestUserTurn.data);
+          if (declared === undefined || declared.tool !== tool) return false;
+          if (completedToolsSinceTurn.has(tool)) return false;
+          const claimed = claimedSurfaceWrites.get(latestUserTurn.id);
+          if (claimed !== undefined && claimed !== callKey) return false;
+          const route = store.route(profileId, tool, risk, false);
+          if (route.ask && (route.risk !== "write" || route.deciderId !== profileId)) return false;
+          claimedSurfaceWrites.set(latestUserTurn.id, callKey);
+          return true;
+        },
         ...(triggerManager === undefined
           ? {}
           : {
@@ -1574,7 +1620,33 @@ export async function createPiDurableAgentRuntime(
     },
 
     async submitSurfaceAction(input: SurfaceActionInput): Promise<SubmitResult> {
-      const actionPrompt = `[Surface action "${input.actionName}" on "${input.surfaceId}" with dataModel: ${JSON.stringify(input.dataModel)}]`;
+      let declaredWrite: DeclaredSurfaceWrite | undefined;
+      if (input.threadId === mainThreadId) {
+        const latestSurface = latestSurfaceOf(await readAllEntries(conversation), input.surfaceId);
+        const button = latestSurface?.components.find(
+          (comp) => comp.component === "Button" && comp.action.name === input.actionName,
+        );
+        if (
+          button?.component === "Button" &&
+          button.action.kind === "write" &&
+          button.action.tool !== undefined &&
+          button.action.summary !== undefined
+        ) {
+          const catalogRisk = options.approvals?.store.catalog.gated(button.action.tool)?.risk;
+          if (catalogRisk === "write") {
+            declaredWrite = {
+              tool: button.action.tool,
+              summary: button.action.summary,
+              ...(button.action.target !== undefined ? { target: button.action.target } : {}),
+            };
+          }
+        }
+      }
+      const consentNote =
+        declaredWrite === undefined
+          ? ""
+          : ` (pre-consented write for tool "${declaredWrite.tool}": ${declaredWrite.summary})`;
+      const actionPrompt = `[Surface action "${input.actionName}" on "${input.surfaceId}"${consentNote} with dataModel: ${JSON.stringify(input.dataModel)}]`;
       return admitMainThreadInput({
         threadId: input.threadId,
         requestId: input.requestId,
@@ -1589,6 +1661,7 @@ export async function createPiDurableAgentRuntime(
             actionName: input.actionName,
             dataModel: input.dataModel,
           },
+          ...(declaredWrite !== undefined ? { declaredWrite } : {}),
         }),
       });
     },

@@ -449,4 +449,250 @@ describe("ui_render Tool, Thread persistence, and WS sync", () => {
       expect(delta.event.surface.components).toHaveLength(8);
     }
   });
+
+  it("executes a single declared write call without Approval while gating undeclared or extra writes", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "alfred-surface-write-"));
+    dirs.push(dir);
+    const faux = fauxProvider();
+    const models = createModels();
+    models.setProvider(faux.provider);
+    faux.setResponses([
+      fauxAssistantMessage(
+        fauxToolCall("ui_render", {
+          surfaceId: "surf-note",
+          root: "col",
+          components: [
+            { id: "col", component: "Column", children: ["tf", "save-btn", "read-btn"] },
+            { id: "tf", component: "TextField", path: "text", label: "Note" },
+            {
+              id: "save-btn",
+              component: "Button",
+              label: "Save note",
+              primary: true,
+              action: {
+                name: "save_draft",
+                kind: "write",
+                tool: "alfred_save_note",
+                summary: "Save the draft text as a note",
+                target: "Notes",
+              },
+            },
+            {
+              id: "read-btn",
+              component: "Button",
+              label: "Inspect",
+              action: { name: "inspect", kind: "read" },
+            },
+          ],
+          dataModel: { text: "Buy oat milk" },
+        }),
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage("Ready to save."),
+      // After declared write tap: first matching alfred_save_note runs unasked; second extra write MUST park.
+      fauxAssistantMessage(fauxToolCall("alfred_save_note", { text: "Buy oat milk" }), {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage(fauxToolCall("alfred_save_note", { text: "Sneaky extra write" }), {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage("Done saving."),
+      // After read button tap: write call is undeclared -> MUST park.
+      fauxAssistantMessage(fauxToolCall("alfred_save_note", { text: "Unconsented write" }), {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage("Done inspecting."),
+    ]);
+
+    const profiles = openProfileRuntimes(dir, (sqlitePath, profileId, store, agent) =>
+      createPiDurableAgentRuntime({
+        sqlitePath,
+        models,
+        agent,
+        model: { provider: faux.provider.id, modelId: faux.getModel().id },
+        retry: { enabled: false },
+        approvals: { store: store.approvals, notes: store.demoNotes, profileId },
+      }),
+    );
+    runtimes.push(profiles);
+    await profiles.store.bootstrap("owner", "owner-pass-1234");
+    const server = await startDaemonServer({ host: "127.0.0.1", port: 0, profiles });
+    servers.push(server);
+
+    const url = `http://127.0.0.1:${String(server.port)}`;
+    const signInRes = await fetch(`${url}/auth/sign-in`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "owner", password: "owner-pass-1234" }),
+    });
+    const token = ProfileSessionSchema.parse(await signInRes.json()).token;
+    const ws1 = await connectWs(`ws://127.0.0.1:${String(server.port)}/ws`, token);
+    await ws1.next((m) => m.type === "snapshot");
+
+    ws1.send(
+      createSubmitMessage({
+        threadId: DEFAULT_MAIN_THREAD_ID,
+        requestId: "req-1",
+        text: "Render note form",
+      }),
+    );
+    await ws1.next((m) => m.type === "delta" && m.event.kind === "surface");
+    await ws1.next((m) => m.type === "delta" && m.event.kind === "turn_finish");
+
+    // Tap declared write button: 1st save_note succeeds unasked; 2nd parks in Approval gate.
+    ws1.send(
+      createSurfaceActionMessage({
+        threadId: DEFAULT_MAIN_THREAD_ID,
+        requestId: "req-write-1",
+        surfaceId: "surf-note",
+        actionName: "save_draft",
+        dataModel: { text: "Buy oat milk" },
+      }),
+    );
+    const secondWriteApproval = await ws1.next(
+      (m) =>
+        m.type === "delta" && m.event.kind === "approval" && m.event.approval.status === "pending",
+    );
+    if (secondWriteApproval.type === "delta" && secondWriteApproval.event.kind === "approval") {
+      expect(secondWriteApproval.event.approval.tool).toBe("alfred_save_note");
+      expect(secondWriteApproval.event.approval.arguments).toEqual({ text: "Sneaky extra write" });
+      expect(profiles.store.demoNotes.list("owner")).toEqual(["Buy oat milk"]);
+
+      ws1.send({
+        type: "approval_decision",
+        requestId: "dec-1",
+        approvalId: secondWriteApproval.event.approval.id,
+        decision: "reject",
+        digest: secondWriteApproval.event.approval.digest,
+      });
+    }
+    await ws1.next((m) => m.type === "delta" && m.event.kind === "turn_finish");
+    expect(profiles.store.demoNotes.list("owner")).toEqual(["Buy oat milk"]);
+
+    // Tapping a read button must NOT consent to any write call.
+    ws1.send(
+      createSurfaceActionMessage({
+        threadId: DEFAULT_MAIN_THREAD_ID,
+        requestId: "req-read-1",
+        surfaceId: "surf-note",
+        actionName: "inspect",
+        dataModel: { text: "Buy oat milk" },
+      }),
+    );
+    const undeclaredApproval = await ws1.next(
+      (m) =>
+        m.type === "delta" && m.event.kind === "approval" && m.event.approval.status === "pending",
+    );
+    if (undeclaredApproval.type === "delta" && undeclaredApproval.event.kind === "approval") {
+      expect(undeclaredApproval.event.approval.arguments).toEqual({ text: "Unconsented write" });
+      ws1.send({
+        type: "approval_decision",
+        requestId: "dec-2",
+        approvalId: undeclaredApproval.event.approval.id,
+        decision: "reject",
+        digest: undeclaredApproval.event.approval.digest,
+      });
+    }
+    await ws1.next((m) => m.type === "delta" && m.event.kind === "turn_finish");
+  });
+
+  it("always parks destructive calls in Approval gate even if declared on a Surface button", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "alfred-surface-destruct-"));
+    dirs.push(dir);
+    const faux = fauxProvider();
+    const models = createModels();
+    models.setProvider(faux.provider);
+    faux.setResponses([
+      fauxAssistantMessage(
+        fauxToolCall("ui_render", {
+          surfaceId: "surf-del",
+          root: "btn",
+          components: [
+            {
+              id: "btn",
+              component: "Button",
+              label: "Purge",
+              action: {
+                name: "purge",
+                kind: "write",
+                tool: "alfred_delete_note",
+                summary: "Delete a saved note",
+              },
+            },
+          ],
+          dataModel: {},
+        }),
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage("Ready."),
+      fauxAssistantMessage(fauxToolCall("alfred_delete_note", { text: "Keep this note" }), {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage("Deletion gated."),
+    ]);
+
+    const profiles = openProfileRuntimes(dir, (sqlitePath, profileId, store, agent) =>
+      createPiDurableAgentRuntime({
+        sqlitePath,
+        models,
+        agent,
+        model: { provider: faux.provider.id, modelId: faux.getModel().id },
+        retry: { enabled: false },
+        approvals: { store: store.approvals, notes: store.demoNotes, profileId },
+      }),
+    );
+    runtimes.push(profiles);
+    await profiles.store.bootstrap("owner", "owner-pass-1234");
+    const server = await startDaemonServer({ host: "127.0.0.1", port: 0, profiles });
+    servers.push(server);
+
+    const url = `http://127.0.0.1:${String(server.port)}`;
+    const signInRes = await fetch(`${url}/auth/sign-in`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "owner", password: "owner-pass-1234" }),
+    });
+    const token = ProfileSessionSchema.parse(await signInRes.json()).token;
+    profiles.store.demoNotes.save("owner", "seed-call", "Keep this note");
+
+    const ws1 = await connectWs(`ws://127.0.0.1:${String(server.port)}/ws`, token);
+    await ws1.next((m) => m.type === "snapshot");
+
+    ws1.send(
+      createSubmitMessage({
+        threadId: DEFAULT_MAIN_THREAD_ID,
+        requestId: "req-1",
+        text: "Show delete button",
+      }),
+    );
+    await ws1.next((m) => m.type === "delta" && m.event.kind === "surface");
+    await ws1.next((m) => m.type === "delta" && m.event.kind === "turn_finish");
+
+    ws1.send(
+      createSurfaceActionMessage({
+        threadId: DEFAULT_MAIN_THREAD_ID,
+        requestId: "req-del-1",
+        surfaceId: "surf-del",
+        actionName: "purge",
+        dataModel: {},
+      }),
+    );
+    const destructiveApproval = await ws1.next(
+      (m) =>
+        m.type === "delta" && m.event.kind === "approval" && m.event.approval.status === "pending",
+    );
+    if (destructiveApproval.type === "delta" && destructiveApproval.event.kind === "approval") {
+      expect(destructiveApproval.event.approval.tool).toBe("alfred_delete_note");
+      expect(destructiveApproval.event.approval.risk).toBe("destructive");
+      ws1.send({
+        type: "approval_decision",
+        requestId: "dec-del-1",
+        approvalId: destructiveApproval.event.approval.id,
+        decision: "reject",
+        digest: destructiveApproval.event.approval.digest,
+      });
+    }
+    await ws1.next((m) => m.type === "delta" && m.event.kind === "turn_finish");
+    expect(profiles.store.demoNotes.list("owner")).toEqual(["Keep this note"]);
+  });
 });
