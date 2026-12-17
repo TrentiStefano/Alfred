@@ -7,8 +7,10 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import 'profile_client.dart';
 import 'voice_audio.dart';
 import 'ws_client.dart' show WebSocketChannelFactory, deriveWebSocketUri;
+import 'ws_protocol.dart';
 
 enum VoiceLanguage {
   automatic('auto', 'Automatic'),
@@ -43,6 +45,75 @@ class _Clip {
   _Clip(this.sentence, this.audio);
   final VoiceSentence sentence;
   final Uint8List? audio;
+}
+
+enum SpokenApprovalPhase {
+  checking,
+  readingPrompt,
+  listeningForDecision,
+  submittingDecision,
+  accepted,
+  clarify,
+  passwordRequired,
+  ownerOnly,
+  voiceDisabled,
+  multiplePending,
+  muted,
+  unavailable,
+}
+
+class SpokenApprovalState {
+  const SpokenApprovalState({
+    required this.approvalId,
+    required this.digest,
+    required this.threadId,
+    required this.toolLabel,
+    required this.phase,
+    this.windowId,
+    this.promptText,
+    this.language,
+    this.expiresAt,
+    this.message,
+    this.pendingCount = 1,
+    this.captureStopped = false,
+  });
+
+  final String approvalId;
+  final String digest;
+  final String threadId;
+  final String toolLabel;
+  final SpokenApprovalPhase phase;
+  final String? windowId;
+  final String? promptText;
+  final String? language;
+  final DateTime? expiresAt;
+  final String? message;
+  final int pendingCount;
+  final bool captureStopped;
+
+  SpokenApprovalState copyWith({
+    SpokenApprovalPhase? phase,
+    String? windowId,
+    String? promptText,
+    String? language,
+    DateTime? expiresAt,
+    String? message,
+    int? pendingCount,
+    bool? captureStopped,
+  }) => SpokenApprovalState(
+    approvalId: approvalId,
+    digest: digest,
+    threadId: threadId,
+    toolLabel: toolLabel,
+    phase: phase ?? this.phase,
+    windowId: windowId ?? this.windowId,
+    promptText: promptText ?? this.promptText,
+    language: language ?? this.language,
+    expiresAt: expiresAt ?? this.expiresAt,
+    message: message ?? this.message,
+    pendingCount: pendingCount ?? this.pendingCount,
+    captureStopped: captureStopped ?? this.captureStopped,
+  );
 }
 
 enum _Stage { idle, opening, listening, finalizing, waiting, speaking, paused }
@@ -102,10 +173,17 @@ class VoiceInput extends ChangeNotifier {
 
   bool enabled = false;
   bool conversationEnabled = false;
+  bool spokenApprovalEnabled = false;
   bool handsFree = false;
   VoiceLanguage language = VoiceLanguage.automatic;
   String preview = '';
   String? error;
+
+  late final ProfileClient _profileClient = ProfileClient(daemon, httpClient);
+  String? _voiceSessionId;
+  String? get voiceSessionId => _voiceSessionId;
+  SpokenApprovalState? _spokenApproval;
+  SpokenApprovalState? get spokenApproval => _spokenApproval;
 
   /// Whether the Profile muted Voice mode: listening stays paused, and the
   /// screen stays open, until [unmute].
@@ -134,10 +212,16 @@ class VoiceInput extends ChangeNotifier {
   final ListQueue<_Clip> _clips = ListQueue<_Clip>();
   bool _streamDone = false;
   bool _draining = false;
+  Completer<void>? _drainWaiter;
   WebSocketChannel? _socket;
   StreamSubscription<Object?>? _subscription;
   Completer<void>? _replyAbort;
-  int _run = 0;
+  Timer? _decisionWindowTimer;
+  int _captureRun = 0;
+  int _replyRun = 0;
+  int _approvalRun = 0;
+  int _sessionCounter = 0;
+  bool _promptInterrupted = false;
   bool _disposed = false;
 
   bool get active => _stage != _Stage.idle;
@@ -177,6 +261,10 @@ class VoiceInput extends ChangeNotifier {
           {'conversation': true} => true,
           _ => false,
         };
+        spokenApprovalEnabled = switch (body) {
+          {'spokenApproval': true} => true,
+          _ => false,
+        };
         notifyListeners();
       }
     } on Exception {
@@ -192,12 +280,15 @@ class VoiceInput extends ChangeNotifier {
       return;
     }
     this.handsFree = handsFree;
+    _voiceSessionId = handsFree
+        ? 'vs-${DateTime.now().microsecondsSinceEpoch}-${++_sessionCounter}'
+        : null;
     muted = false;
     await _openRecording();
   }
 
-  Future<void> _openRecording() async {
-    final int run = ++_run;
+  Future<void> _openRecording({String? approvalWindowId}) async {
+    final int captureRun = ++_captureRun;
     _stage = _Stage.opening;
     error = null;
     preview = '';
@@ -205,45 +296,50 @@ class VoiceInput extends ChangeNotifier {
     try {
       await _audio.start(
         (Uint8List chunk) {
-          if (_run == run && listening) {
+          if (_captureRun == captureRun && listening) {
             _socket?.sink.add(chunk);
             level.value = _pcmLevel(chunk);
           }
         },
         () {
-          if (_run == run) _fail('Microphone capture stopped.');
+          if (_captureRun == captureRun) _fail('Microphone capture stopped.');
         },
       );
-      if (_run != run) return;
+      if (_captureRun != captureRun) return;
       final WebSocketChannel socket = _channelFactory(
         deriveWebSocketUri(daemon).replace(path: '/voice'),
       );
       _socket = socket;
       _subscription = socket.stream.listen(
         (Object? event) {
-          if (_run == run) _read(event);
+          if (_captureRun == captureRun) _read(event);
         },
         onError: (Object _) {
-          if (_run == run) {
+          if (_captureRun == captureRun) {
             _fail('Could not connect to local speech recognition.');
           }
         },
         onDone: () {
-          if (_run == run) _fail('The recording connection closed.');
+          if (_captureRun == captureRun) {
+            _fail('The recording connection closed.');
+          }
         },
       );
       await socket.ready;
-      if (_run != run) return;
+      if (_captureRun != captureRun) return;
       socket.sink.add(
         jsonEncode(<String, Object>{
           'type': 'start',
           'token': token,
           'language': language.code,
           'mode': handsFree ? 'voice' : 'dictation',
+          if (approvalWindowId != null && _voiceSessionId != null)
+            'voiceSessionId': _voiceSessionId!,
+          'approvalWindowId': ?approvalWindowId,
         }),
       );
     } on Object {
-      if (_run == run) {
+      if (_captureRun == captureRun) {
         _fail(
           'Could not open voice. Check microphone permissions and connectivity.',
         );
@@ -267,6 +363,20 @@ class VoiceInput extends ChangeNotifier {
             {'language': final String code} => code,
             _ => null,
           };
+          final String? windowId = switch (event) {
+            {'approvalWindowId': final String id} => id,
+            _ => null,
+          };
+          final SpokenApprovalState? approvalState = _spokenApproval;
+          if (approvalState != null &&
+              approvalState.phase == SpokenApprovalPhase.listeningForDecision &&
+              approvalState.windowId != null) {
+            if (windowId != null && windowId != approvalState.windowId) {
+              return;
+            }
+            unawaited(_submitSpokenApprovalDecision(text.trim(), detected));
+            return;
+          }
           _acceptTranscript(text.trim(), detected);
         case {'type': 'error', 'message': final String message}:
           _fail(message);
@@ -287,7 +397,7 @@ class VoiceInput extends ChangeNotifier {
     }
     // The recognizer ends its socket after sending the final transcript.
     // The reply wait has a different lifetime from that recording.
-    _run++;
+    _captureRun++;
     _closeRecording();
     _stage = _Stage.waiting;
     final String? requestId = onVoiceTurn(text);
@@ -311,7 +421,7 @@ class VoiceInput extends ChangeNotifier {
     String language,
     String fallbackLanguage,
   ) async {
-    final int run = _run;
+    final int replyRun = ++_replyRun;
     final Completer<void> abort = Completer<void>();
     _replyAbort = abort;
     _clips.clear();
@@ -334,7 +444,7 @@ class VoiceInput extends ChangeNotifier {
               'fallbackLanguage': fallbackLanguage,
             });
       final http.StreamedResponse response = await httpClient.send(request);
-      if (_run != run) return;
+      if (_replyRun != replyRun) return;
       if (response.statusCode == 204) {
         await _afterReply();
         return;
@@ -349,7 +459,7 @@ class VoiceInput extends ChangeNotifier {
           in response.stream
               .transform(utf8.decoder)
               .transform(const LineSplitter())) {
-        if (_run != run) return;
+        if (_replyRun != replyRun) return;
         if (line.isEmpty) continue;
         switch (jsonDecode(line)) {
           case {
@@ -369,11 +479,11 @@ class VoiceInput extends ChangeNotifier {
                 audio == null ? null : base64Decode(audio),
               ),
             );
-            unawaited(_drainClips(run));
+            unawaited(_drainClips(replyRun));
           case {'type': 'done'}:
             _streamDone = true;
           case {'type': 'error'}:
-            if (_run == run) {
+            if (_replyRun == replyRun) {
               _replyFailed(
                 'Alfred could not play the whole reply. '
                 'Check the Thread for the text.',
@@ -384,11 +494,13 @@ class VoiceInput extends ChangeNotifier {
             throw const FormatException('Unknown reply frame');
         }
       }
-      if (_run != run) return;
+      if (_replyRun != replyRun) return;
       _streamDone = true;
-      await _drainClips(run);
+      await _drainClips(replyRun);
     } on Object {
-      if (_run == run) _replyFailed('Alfred could not play the reply.');
+      if (_replyRun == replyRun) {
+        _replyFailed('Alfred could not play the reply.');
+      }
     } finally {
       if (identical(_replyAbort, abort)) _replyAbort = null;
     }
@@ -401,15 +513,21 @@ class VoiceInput extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    final SpokenApprovalState? approval = _spokenApproval;
+    if (approval != null && approval.phase != SpokenApprovalPhase.accepted) {
+      _stage = _Stage.waiting;
+      notifyListeners();
+      return;
+    }
     await _openRecording();
   }
 
   /// Plays queued clips in order. Safe to call whenever a clip arrives.
-  Future<void> _drainClips(int run) async {
+  Future<void> _drainClips(int replyRun) async {
     if (_draining) return;
     _draining = true;
     try {
-      while (_run == run && _clips.isNotEmpty) {
+      while (_replyRun == replyRun && _clips.isNotEmpty) {
         final _Clip clip = _clips.removeFirst();
         currentSentence = clip.sentence;
         _stage = _Stage.speaking;
@@ -420,10 +538,10 @@ class VoiceInput extends ChangeNotifier {
         } else {
           await _pause(standInHold(clip.sentence.text));
         }
-        if (_run != run) return;
+        if (_replyRun != replyRun) return;
         lastFinishedIndex = clip.sentence.index;
       }
-      if (_run != run) return;
+      if (_replyRun != replyRun) return;
       if (_streamDone) {
         currentSentence = null;
         await _afterReply();
@@ -432,12 +550,17 @@ class VoiceInput extends ChangeNotifier {
         notifyListeners();
       }
     } on Object {
-      if (_run == run) _replyFailed('Alfred could not play the reply.');
+      if (_replyRun == replyRun) {
+        _replyFailed('Alfred could not play the reply.');
+      }
     } finally {
       _draining = false;
+      final Completer<void>? waiter = _drainWaiter;
+      if (waiter != null && !waiter.isCompleted) waiter.complete();
+      _drainWaiter = null;
     }
     // A clip may have arrived while the last one finished.
-    if (_run == run && _clips.isNotEmpty) await _drainClips(run);
+    if (_replyRun == replyRun && _clips.isNotEmpty) await _drainClips(replyRun);
   }
 
   void stop() {
@@ -453,6 +576,12 @@ class VoiceInput extends ChangeNotifier {
   /// last sentence that played to the end. Does nothing unless a reply is
   /// being spoken, including the gap while its next sentence is synthesized.
   void interrupt() {
+    if (_spokenApproval?.phase == SpokenApprovalPhase.readingPrompt) {
+      _promptInterrupted = true;
+      currentSentence = null;
+      _audio.interrupt();
+      return;
+    }
     final bool betweenSentences =
         _stage == _Stage.waiting &&
         _replyAbort != null &&
@@ -468,12 +597,14 @@ class VoiceInput extends ChangeNotifier {
     currentSentence = null;
     _audio.interrupt();
     if (muted || _approvalHeld) {
-      _run++;
+      _replyRun++;
+      _captureRun++;
       _replyAbort?.complete();
       _replyAbort = null;
       _stage = _Stage.paused;
       notifyListeners();
     } else {
+      _replyRun++;
       unawaited(_openRecording());
     }
   }
@@ -505,24 +636,540 @@ class VoiceInput extends ChangeNotifier {
     if (!handsFree || !active || muted) return;
     muted = true;
     if (microphoneOpen) {
-      _run++;
+      _captureRun++;
       _closeRecording();
       _stage = _Stage.paused;
     }
+    final SpokenApprovalState? approval = _spokenApproval;
+    if (approval != null &&
+        (approval.phase == SpokenApprovalPhase.checking ||
+            approval.phase == SpokenApprovalPhase.readingPrompt ||
+            approval.phase == SpokenApprovalPhase.listeningForDecision ||
+            approval.phase == SpokenApprovalPhase.clarify)) {
+      _approvalRun++;
+      _cancelDecisionWindowTimer();
+      _audio.interrupt();
+      currentSentence = null;
+      _spokenApproval = approval.copyWith(
+        phase: SpokenApprovalPhase.muted,
+        message: 'Voice mode is muted. Unmute or tap below to answer.',
+        captureStopped: true,
+      );
+      _approvalHeld = true;
+      _stage = _Stage.paused;
+      if (_voiceSessionId != null) {
+        unawaited(
+          _profileClient
+              .updateVoiceApprovalState(
+                token,
+                voiceSessionId: _voiceSessionId!,
+                windowId: approval.windowId,
+                muted: true,
+                playbackActive: false,
+              )
+              .catchError((Object _) {}),
+        );
+      }
+    }
     notifyListeners();
+  }
+
+  /// Synchronizes Voice mode with the Thread's pending Approvals.
+  void syncApprovals({
+    required String threadId,
+    required List<Approval> approvals,
+  }) {
+    if (!handsFree || !active) return;
+    if (approvals.isEmpty) {
+      final bool wasSpoken = _spokenApproval != null;
+      if (wasSpoken) {
+        _clearSpokenApproval(notifyDaemon: true);
+      }
+      if (_approvalHeld) {
+        releaseApproval();
+      } else if (wasSpoken) {
+        if (_replyAbort != null && !_draining) {
+          _stage = _Stage.waiting;
+          notifyListeners();
+        } else if (!muted && _replyAbort == null && !_draining) {
+          unawaited(_openRecording());
+        } else {
+          notifyListeners();
+        }
+      }
+      return;
+    }
+
+    if (approvals.length > 1) {
+      final SpokenApprovalState? current = _spokenApproval;
+      if (current != null &&
+          current.phase == SpokenApprovalPhase.multiplePending &&
+          current.pendingCount == approvals.length &&
+          current.approvalId == approvals.first.id) {
+        holdForApproval();
+        return;
+      }
+      _clearSpokenApproval(notifyDaemon: true);
+      _spokenApproval = SpokenApprovalState(
+        approvalId: approvals.first.id,
+        digest: approvals.first.digest,
+        threadId: threadId,
+        toolLabel: approvals.first.toolLabel,
+        phase: SpokenApprovalPhase.multiplePending,
+        pendingCount: approvals.length,
+        message:
+            'Multiple approvals are waiting (${approvals.length}). Tap one below to answer.',
+        captureStopped: true,
+      );
+      holdForApproval();
+      return;
+    }
+
+    final Approval target = approvals.single;
+    if (target.risk == ApprovalRisk.destructive) {
+      final SpokenApprovalState? current = _spokenApproval;
+      if (current != null &&
+          current.phase == SpokenApprovalPhase.passwordRequired &&
+          current.approvalId == target.id &&
+          current.digest == target.digest) {
+        holdForApproval();
+        return;
+      }
+      _clearSpokenApproval(notifyDaemon: true);
+      _cancelOrdinaryDialogueForPassword();
+      _spokenApproval = SpokenApprovalState(
+        approvalId: target.id,
+        digest: target.digest,
+        threadId: threadId,
+        toolLabel: target.toolLabel,
+        phase: SpokenApprovalPhase.passwordRequired,
+        message:
+            'Password required for "${target.toolLabel}". Voice capture stopped; enter your password below.',
+        captureStopped: true,
+      );
+      holdForApproval();
+      return;
+    }
+
+    if (muted) {
+      final SpokenApprovalState? current = _spokenApproval;
+      if (current != null &&
+          current.phase == SpokenApprovalPhase.muted &&
+          current.approvalId == target.id &&
+          current.digest == target.digest) {
+        holdForApproval();
+        return;
+      }
+      _clearSpokenApproval(notifyDaemon: true);
+      _spokenApproval = SpokenApprovalState(
+        approvalId: target.id,
+        digest: target.digest,
+        threadId: threadId,
+        toolLabel: target.toolLabel,
+        phase: SpokenApprovalPhase.muted,
+        message: 'Voice mode is muted. Unmute or tap below to answer.',
+        captureStopped: true,
+      );
+      holdForApproval();
+      return;
+    }
+
+    if (!spokenApprovalEnabled) {
+      holdForApproval();
+      return;
+    }
+
+    final SpokenApprovalState? existing = _spokenApproval;
+    if (existing != null &&
+        existing.approvalId == target.id &&
+        existing.digest == target.digest &&
+        existing.threadId == threadId &&
+        existing.phase != SpokenApprovalPhase.muted) {
+      return;
+    }
+
+    unawaited(_beginSpokenApproval(threadId: threadId, approval: target));
+  }
+
+  Future<void> _beginSpokenApproval({
+    required String threadId,
+    required Approval approval,
+  }) async {
+    final int approvalRun = ++_approvalRun;
+    final String sessionId =
+        _voiceSessionId ??
+        (_voiceSessionId =
+            'vs-${DateTime.now().microsecondsSinceEpoch}-${++_sessionCounter}');
+    if (microphoneOpen) {
+      _captureRun++;
+      _closeRecording();
+      _stage = _Stage.waiting;
+    }
+    _approvalHeld = false;
+    _spokenApproval = SpokenApprovalState(
+      approvalId: approval.id,
+      digest: approval.digest,
+      threadId: threadId,
+      toolLabel: approval.toolLabel,
+      phase: SpokenApprovalPhase.checking,
+    );
+    notifyListeners();
+
+    final String fallbackLanguage =
+        PlatformDispatcher.instance.locale.languageCode == 'it' ? 'it' : 'en';
+    VoiceApprovalPromptResponse? prompt;
+    try {
+      prompt = await _profileClient.requestVoiceApprovalPrompt(
+        token,
+        voiceSessionId: sessionId,
+        threadId: threadId,
+        approvalId: approval.id,
+        digest: approval.digest,
+        language: language.code,
+        fallbackLanguage: fallbackLanguage,
+        muted: muted,
+      );
+    } on Object {
+      prompt = null;
+    }
+
+    if (_disposed || !active || !handsFree || approvalRun != _approvalRun) {
+      return;
+    }
+    if (prompt == null) {
+      _spokenApproval = null;
+      holdForApproval();
+      return;
+    }
+
+    if (!prompt.eligible) {
+      final SpokenApprovalPhase mapped = switch (prompt.status) {
+        VoiceApprovalWindowStatus.passwordRequired =>
+          SpokenApprovalPhase.passwordRequired,
+        VoiceApprovalWindowStatus.ownerOnly => SpokenApprovalPhase.ownerOnly,
+        VoiceApprovalWindowStatus.voiceDisabled =>
+          SpokenApprovalPhase.voiceDisabled,
+        VoiceApprovalWindowStatus.multiplePending =>
+          SpokenApprovalPhase.multiplePending,
+        VoiceApprovalWindowStatus.muted => SpokenApprovalPhase.muted,
+        VoiceApprovalWindowStatus.unavailable ||
+        VoiceApprovalWindowStatus.eligible => SpokenApprovalPhase.unavailable,
+      };
+      if (mapped == SpokenApprovalPhase.passwordRequired) {
+        _cancelOrdinaryDialogueForPassword();
+      }
+      _spokenApproval = SpokenApprovalState(
+        approvalId: approval.id,
+        digest: approval.digest,
+        threadId: threadId,
+        toolLabel: approval.toolLabel,
+        phase: mapped,
+        promptText: prompt.promptText,
+        language: prompt.language,
+        message: prompt.message,
+        captureStopped: !prompt.captureAllowed,
+      );
+      holdForApproval();
+      return;
+    }
+
+    if (muted) {
+      _spokenApproval = SpokenApprovalState(
+        approvalId: approval.id,
+        digest: approval.digest,
+        threadId: threadId,
+        toolLabel: approval.toolLabel,
+        phase: SpokenApprovalPhase.muted,
+        message: 'Voice mode is muted. Unmute or tap below to answer.',
+        captureStopped: true,
+      );
+      holdForApproval();
+      return;
+    }
+
+    if (_draining) {
+      final Completer<void> drain = Completer<void>();
+      _drainWaiter = drain;
+      await drain.future;
+      if (_disposed || !active || !handsFree || approvalRun != _approvalRun) {
+        return;
+      }
+    }
+
+    _promptInterrupted = false;
+    _spokenApproval = SpokenApprovalState(
+      approvalId: approval.id,
+      digest: approval.digest,
+      threadId: threadId,
+      toolLabel: approval.toolLabel,
+      phase: SpokenApprovalPhase.readingPrompt,
+      windowId: prompt.windowId,
+      promptText: prompt.promptText,
+      language: prompt.language,
+      expiresAt: prompt.expiresAt,
+      captureStopped: false,
+    );
+    notifyListeners();
+
+    final bool hasAudio = prompt.sentences.any((s) => s.audio != null);
+    if (hasAudio && prompt.windowId != null) {
+      unawaited(
+        _profileClient
+            .updateVoiceApprovalState(
+              token,
+              voiceSessionId: sessionId,
+              windowId: prompt.windowId,
+              playbackActive: true,
+            )
+            .catchError((Object _) {}),
+      );
+    }
+
+    for (final VoiceApprovalSentence sentence in prompt.sentences) {
+      if (_disposed ||
+          !active ||
+          !handsFree ||
+          muted ||
+          _promptInterrupted ||
+          approvalRun != _approvalRun) {
+        break;
+      }
+      if (sentence.audio != null) {
+        currentSentence = VoiceSentence(
+          index: sentence.index,
+          text: sentence.text,
+          duration: Duration(milliseconds: sentence.durationMs),
+        );
+        _stage = _Stage.speaking;
+        notifyListeners();
+        try {
+          await _audio.play(base64Decode(sentence.audio!));
+        } on Object {
+          break;
+        }
+      }
+    }
+    currentSentence = null;
+
+    if (_disposed || !active || !handsFree || approvalRun != _approvalRun) {
+      return;
+    }
+
+    if (hasAudio && prompt.windowId != null) {
+      try {
+        await _profileClient.updateVoiceApprovalState(
+          token,
+          voiceSessionId: sessionId,
+          windowId: prompt.windowId,
+          playbackActive: false,
+        );
+      } on Object {
+        // Decision endpoint revalidates playback state too.
+      }
+    }
+
+    if (_disposed || !active || !handsFree || approvalRun != _approvalRun) {
+      return;
+    }
+
+    if (muted) {
+      _spokenApproval = _spokenApproval?.copyWith(
+        phase: SpokenApprovalPhase.muted,
+        message: 'Voice mode is muted. Unmute or tap below to answer.',
+        captureStopped: true,
+      );
+      holdForApproval();
+      return;
+    }
+
+    _spokenApproval = _spokenApproval?.copyWith(
+      phase: SpokenApprovalPhase.listeningForDecision,
+      captureStopped: false,
+    );
+    _armDecisionWindowTimer(approvalRun, prompt.expiresAt);
+    await _openRecording(approvalWindowId: prompt.windowId);
+  }
+
+  Future<void> _submitSpokenApprovalDecision(
+    String transcript,
+    String? detectedLanguage,
+  ) async {
+    final SpokenApprovalState? state = _spokenApproval;
+    final String? sessionId = _voiceSessionId;
+    if (state == null || state.windowId == null || sessionId == null) return;
+    final int approvalRun = _approvalRun;
+
+    _captureRun++;
+    _closeRecording();
+    _spokenApproval = state.copyWith(
+      phase: SpokenApprovalPhase.submittingDecision,
+    );
+    _stage = _Stage.waiting;
+    notifyListeners();
+
+    VoiceApprovalDecisionResponse? result;
+    try {
+      result = await _profileClient.submitVoiceApprovalDecision(
+        token,
+        voiceSessionId: sessionId,
+        windowId: state.windowId!,
+        threadId: state.threadId,
+        approvalId: state.approvalId,
+        digest: state.digest,
+        transcript: transcript,
+        isFinal: true,
+        source: 'asr_final',
+        language: detectedLanguage ?? language.code,
+      );
+    } on Object {
+      result = null;
+    }
+
+    if (_disposed || !active || !handsFree || approvalRun != _approvalRun) {
+      return;
+    }
+
+    if (result != null && result.accepted) {
+      _cancelDecisionWindowTimer();
+      _spokenApproval = state.copyWith(
+        phase: SpokenApprovalPhase.accepted,
+        message: result.message,
+      );
+      notifyListeners();
+      return;
+    }
+
+    final bool retryable =
+        result != null &&
+        result.clarify &&
+        !muted &&
+        (state.expiresAt == null ||
+            DateTime.now().toUtc().isBefore(state.expiresAt!)) &&
+        const <String>{
+          'ambiguous_utterance',
+          'unrelated_affirmation',
+          'remember_not_supported',
+          'partial_transcript',
+          'playback_active',
+        }.contains(result.reason);
+
+    if (retryable) {
+      _spokenApproval = state.copyWith(
+        phase: SpokenApprovalPhase.listeningForDecision,
+        message: result.message,
+        captureStopped: false,
+      );
+      await _openRecording(approvalWindowId: state.windowId);
+      return;
+    }
+
+    _cancelDecisionWindowTimer();
+    final SpokenApprovalPhase terminalPhase = switch (result?.reason) {
+      'password_required' => SpokenApprovalPhase.passwordRequired,
+      'owner_only' => SpokenApprovalPhase.ownerOnly,
+      'voice_disabled' => SpokenApprovalPhase.voiceDisabled,
+      'multiple_pending' => SpokenApprovalPhase.multiplePending,
+      'muted' => SpokenApprovalPhase.muted,
+      _ => SpokenApprovalPhase.unavailable,
+    };
+    if (terminalPhase == SpokenApprovalPhase.passwordRequired) {
+      _cancelOrdinaryDialogueForPassword();
+    }
+    _spokenApproval = state.copyWith(
+      phase: terminalPhase,
+      message:
+          result?.message ??
+          'Spoken approval could not be completed. Tap a button below.',
+      captureStopped: true,
+    );
+    holdForApproval();
+  }
+
+  void _armDecisionWindowTimer(int approvalRun, DateTime? expiresAt) {
+    _cancelDecisionWindowTimer();
+    if (expiresAt == null) return;
+    final Duration remaining = expiresAt.difference(DateTime.now().toUtc());
+    void expire() {
+      if (_disposed || !active || approvalRun != _approvalRun) return;
+      final SpokenApprovalState? state = _spokenApproval;
+      if (state == null ||
+          state.phase != SpokenApprovalPhase.listeningForDecision) {
+        return;
+      }
+      _captureRun++;
+      _closeRecording();
+      _spokenApproval = state.copyWith(
+        phase: SpokenApprovalPhase.unavailable,
+        message: 'The spoken decision window expired. Tap a button below.',
+        captureStopped: true,
+      );
+      holdForApproval();
+    }
+
+    if (remaining <= Duration.zero) {
+      expire();
+      return;
+    }
+    _decisionWindowTimer = Timer(remaining, expire);
+  }
+
+  void _cancelDecisionWindowTimer() {
+    _decisionWindowTimer?.cancel();
+    _decisionWindowTimer = null;
+  }
+
+  void _cancelOrdinaryDialogueForPassword() {
+    _replyRun++;
+    _captureRun++;
+    _replyAbort?.complete();
+    _replyAbort = null;
+    _clips.clear();
+    currentSentence = null;
+    _audio.interrupt();
+    _closeRecording();
+  }
+
+  void _clearSpokenApproval({bool notifyDaemon = false}) {
+    _cancelDecisionWindowTimer();
+    final SpokenApprovalState? prev = _spokenApproval;
+    _spokenApproval = null;
+    _approvalRun++;
+    if (prev?.phase == SpokenApprovalPhase.readingPrompt) {
+      _audio.interrupt();
+      currentSentence = null;
+    }
+    if (prev?.phase == SpokenApprovalPhase.listeningForDecision) {
+      _captureRun++;
+      _closeRecording();
+    }
+    if (notifyDaemon && prev?.windowId != null && _voiceSessionId != null) {
+      unawaited(
+        _profileClient
+            .updateVoiceApprovalState(
+              token,
+              voiceSessionId: _voiceSessionId!,
+              windowId: prev!.windowId,
+              cancelled: true,
+            )
+            .catchError((Object _) {}),
+      );
+    }
   }
 
   /// Pauses listening while an Approval waits in the Thread, so nothing is
   /// answered by speech. A reply being fetched or played carries on.
   void holdForApproval() {
-    if (!handsFree || !active || _approvalHeld) return;
+    if (!handsFree || !active) return;
+    final bool changed = !_approvalHeld;
     _approvalHeld = true;
     if (microphoneOpen) {
-      _run++;
+      _captureRun++;
       _closeRecording();
       _stage = _Stage.paused;
+      notifyListeners();
+      return;
     }
-    notifyListeners();
+    if (changed) notifyListeners();
   }
 
   /// Ends [holdForApproval]: listening resumes now, or when the reply that is
@@ -541,6 +1188,24 @@ class VoiceInput extends ChangeNotifier {
   void unmute() {
     if (!muted) return;
     muted = false;
+    if (spokenApprovalEnabled &&
+        _voiceSessionId != null &&
+        _spokenApproval != null) {
+      unawaited(
+        _profileClient
+            .updateVoiceApprovalState(
+              token,
+              voiceSessionId: _voiceSessionId!,
+              muted: false,
+            )
+            .catchError((Object _) {}),
+      );
+    }
+    if (_spokenApproval?.phase == SpokenApprovalPhase.muted) {
+      _approvalHeld = false;
+      notifyListeners();
+      return;
+    }
     if (paused && !_approvalHeld) {
       unawaited(_openRecording());
     } else {
@@ -581,7 +1246,12 @@ class VoiceInput extends ChangeNotifier {
   }
 
   void _end() {
-    _run++;
+    _captureRun++;
+    _replyRun++;
+    _approvalRun++;
+    _cancelDecisionWindowTimer();
+    _spokenApproval = null;
+    _voiceSessionId = null;
     _stage = _Stage.idle;
     handsFree = false;
     muted = false;

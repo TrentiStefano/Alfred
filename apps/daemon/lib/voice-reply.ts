@@ -14,6 +14,52 @@ const LANGUAGE_CONFIRMATION_LETTERS = 20;
 
 type Language = "en" | "it";
 
+/** Synthesizes one sentence into a PCM WAV buffer and validates its duration. */
+export async function synthesizeWav(
+  synthesisUrl: URL,
+  text: string,
+  language: Language,
+  signal: AbortSignal,
+): Promise<{ wav: Buffer; durationMs: number }> {
+  const audio = await fetch(synthesisUrl, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ input: text, language, response_format: "wav" }),
+    redirect: "error",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(SYNTHESIS_TIMEOUT_MS)]),
+  });
+  if (
+    !audio.ok ||
+    audio.body === null ||
+    audio.headers.get("content-type")?.split(";")[0] !== "audio/wav"
+  ) {
+    await audio.body?.cancel();
+    throw new Error("The speech synthesizer did not return audio.");
+  }
+  const reader = audio.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  for (;;) {
+    const next = await reader.read();
+    if (next.done) break;
+    const chunk: unknown = next.value;
+    if (!(chunk instanceof Uint8Array)) {
+      await reader.cancel();
+      throw new Error("The speech synthesizer returned unreadable audio.");
+    }
+    bytes += chunk.byteLength;
+    if (bytes > MAX_AUDIO_BYTES) {
+      await reader.cancel();
+      throw new Error("The speech synthesizer returned too much audio.");
+    }
+    chunks.push(chunk);
+  }
+  const wav = Buffer.concat(chunks);
+  const durationMs = wavDurationMs(wav);
+  if (durationMs === undefined) throw new Error("The speech synthesizer returned bad audio.");
+  return { wav, durationMs };
+}
+
 /** Duration in milliseconds of a PCM WAV file, or undefined when it is not one. */
 export function wavDurationMs(wav: Uint8Array): number | undefined {
   const view = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
@@ -142,45 +188,8 @@ export function createVoiceReply(synthesisUrl: string, profiles: ProfileAccess) 
       res.write(`${JSON.stringify(frame)}\n`);
     };
 
-    const synthesize = async (text: string, voice: Language) => {
-      const audio = await fetch(synthesis, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ input: text, language: voice, response_format: "wav" }),
-        redirect: "error",
-        signal: AbortSignal.any([aborted.signal, AbortSignal.timeout(SYNTHESIS_TIMEOUT_MS)]),
-      });
-      if (
-        !audio.ok ||
-        audio.body === null ||
-        audio.headers.get("content-type")?.split(";")[0] !== "audio/wav"
-      ) {
-        await audio.body?.cancel();
-        throw new Error("The speech synthesizer did not return audio.");
-      }
-      const reader = audio.body.getReader();
-      const chunks: Uint8Array[] = [];
-      let bytes = 0;
-      for (;;) {
-        const next = await reader.read();
-        if (next.done) break;
-        const chunk: unknown = next.value;
-        if (!(chunk instanceof Uint8Array)) {
-          await reader.cancel();
-          throw new Error("The speech synthesizer returned unreadable audio.");
-        }
-        bytes += chunk.byteLength;
-        if (bytes > MAX_AUDIO_BYTES) {
-          await reader.cancel();
-          throw new Error("The speech synthesizer returned too much audio.");
-        }
-        chunks.push(chunk);
-      }
-      const wav = Buffer.concat(chunks);
-      const durationMs = wavDurationMs(wav);
-      if (durationMs === undefined) throw new Error("The speech synthesizer returned bad audio.");
-      return { wav, durationMs };
-    };
+    const synthesize = (text: string, voice: Language) =>
+      synthesizeWav(synthesis, text, voice, aborted.signal);
 
     const emit = async (item: Speakable, voice: Language) => {
       if (!stillSignedIn()) {

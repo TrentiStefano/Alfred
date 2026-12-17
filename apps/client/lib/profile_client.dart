@@ -5,7 +5,8 @@ import 'package:http/http.dart' as http;
 
 import 'agent_appearance.dart';
 import 'triggers.dart';
-import 'ws_protocol.dart' show RuleChange;
+import 'ws_protocol.dart'
+    show RuleChange, VoiceApprovalDecisionResponse, VoiceApprovalPromptResponse;
 
 abstract interface class ProfileSessionStorage {
   Future<String?> read(String key);
@@ -1052,6 +1053,118 @@ class ProfileClient {
       method: 'DELETE',
     ),
   );
+
+  Future<VoiceApprovalPromptResponse?> requestVoiceApprovalPrompt(
+    String token, {
+    required String voiceSessionId,
+    required String threadId,
+    required String approvalId,
+    required String digest,
+    required String language,
+    required String fallbackLanguage,
+    required bool muted,
+  }) async {
+    final Uri uri = baseUri.resolve('/voice/approval/prompt');
+    final http.Response response = await httpClient
+        .post(
+          uri,
+          headers: <String, String>{
+            'authorization': 'Bearer $token',
+            'content-type': 'application/json',
+          },
+          body: jsonEncode(<String, Object>{
+            'voiceSessionId': voiceSessionId,
+            'threadId': threadId,
+            'approvalId': approvalId,
+            'digest': digest,
+            'language': language,
+            'fallbackLanguage': fallbackLanguage,
+            'muted': muted,
+          }),
+        )
+        .timeout(const Duration(seconds: 15));
+    if (response.statusCode == 404) return null;
+    if (response.statusCode != 200) {
+      throw ProfileRequestFailure(
+        response.statusCode,
+        _errorCode(response.body),
+      );
+    }
+    return VoiceApprovalPromptResponse.fromJsonObject(
+      jsonDecode(response.body),
+    );
+  }
+
+  Future<VoiceApprovalDecisionResponse> submitVoiceApprovalDecision(
+    String token, {
+    required String voiceSessionId,
+    required String windowId,
+    required String threadId,
+    required String approvalId,
+    required String digest,
+    required String transcript,
+    required bool isFinal,
+    String source = 'asr_final',
+    String? language,
+  }) async {
+    final Uri uri = baseUri.resolve('/voice/approval/decide');
+    final http.Response response = await httpClient
+        .post(
+          uri,
+          headers: <String, String>{
+            'authorization': 'Bearer $token',
+            'content-type': 'application/json',
+          },
+          body: jsonEncode(<String, Object?>{
+            'voiceSessionId': voiceSessionId,
+            'windowId': windowId,
+            'threadId': threadId,
+            'approvalId': approvalId,
+            'digest': digest,
+            'transcript': transcript,
+            'isFinal': isFinal,
+            'source': source,
+            'language': ?language,
+          }),
+        )
+        .timeout(const Duration(seconds: 10));
+    if (response.statusCode != 200 &&
+        response.statusCode != 403 &&
+        response.statusCode != 409) {
+      throw ProfileRequestFailure(
+        response.statusCode,
+        _errorCode(response.body),
+      );
+    }
+    return VoiceApprovalDecisionResponse.fromJsonObject(
+      jsonDecode(response.body),
+    );
+  }
+
+  Future<void> updateVoiceApprovalState(
+    String token, {
+    required String voiceSessionId,
+    String? windowId,
+    bool? muted,
+    bool? playbackActive,
+    bool? cancelled,
+  }) async {
+    final Uri uri = baseUri.resolve('/voice/approval/state');
+    await httpClient.post(
+      uri,
+      headers: <String, String>{
+        'authorization': 'Bearer $token',
+        'content-type': 'application/json',
+      },
+      body: jsonEncode(<String, Object?>{
+        'voiceSessionId': voiceSessionId,
+        'windowId': ?windowId,
+        'muted': ?muted,
+        'playbackActive': ?playbackActive,
+        'cancelled': ?cancelled,
+      }),
+    );
+  }
 
   Future<Object?> _request(
     String path, {

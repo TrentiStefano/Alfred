@@ -48,6 +48,7 @@ import 'ws_client.dart';
 import 'web_install.dart';
 import 'voice_input.dart';
 import 'voice_mode_screen.dart';
+import 'voice_spoken_approval.dart';
 import 'voice_audio.dart';
 import 'ws_protocol.dart';
 
@@ -1815,7 +1816,10 @@ class _ThreadScreenState extends State<ThreadScreen>
                       onEnd: voice.cancel,
                       approvals: _waitingApprovals().isEmpty
                           ? null
-                          : _approvalCards(_waitingApprovals()),
+                          : VoiceSpokenApprovalSection(
+                              voice: voice,
+                              child: _approvalCards(_waitingApprovals()),
+                            ),
                       activity: thread?.activity == null
                           ? null
                           : _buildActivity(
@@ -2246,16 +2250,13 @@ class _ThreadScreenState extends State<ThreadScreen>
     _syncVoiceApprovals(voice);
   }
 
-  /// Voice mode pauses its microphone while an Approval waits here, and the
-  /// Profile answers by tap. Dictation is left alone.
+  /// Voice mode opens a spoken decision window for one eligible Approval, or
+  /// pauses its microphone while password/multi/muted Approvals wait for tap.
+  /// Dictation is left alone.
   void _syncVoiceApprovals(VoiceInput voice) {
     if (!voice.handsFree) return;
-    final bool waiting = _waitingApprovals().isNotEmpty;
-    if (waiting) {
-      voice.holdForApproval();
-    } else {
-      voice.releaseApproval();
-    }
+    final String threadId = _client.thread?.id ?? kDefaultMainThreadId;
+    voice.syncApprovals(threadId: threadId, approvals: _waitingApprovals());
   }
 
   void _voiceChanged() {

@@ -2783,3 +2783,166 @@ int _expectNonNegativeInt(Object? value, String field) {
   }
   return value;
 }
+
+enum VoiceApprovalWindowStatus {
+  eligible('eligible'),
+  passwordRequired('password_required'),
+  ownerOnly('owner_only'),
+  voiceDisabled('voice_disabled'),
+  multiplePending('multiple_pending'),
+  muted('muted'),
+  unavailable('unavailable');
+
+  const VoiceApprovalWindowStatus(this.wireValue);
+  final String wireValue;
+
+  static VoiceApprovalWindowStatus parse(Object? value) {
+    for (final VoiceApprovalWindowStatus status in values) {
+      if (status.wireValue == value) return status;
+    }
+    throw FormatException('Invalid voice approval status: $value');
+  }
+}
+
+class VoiceApprovalSentence {
+  const VoiceApprovalSentence({
+    required this.index,
+    required this.text,
+    required this.language,
+    required this.durationMs,
+    required this.audio,
+  });
+
+  final int index;
+  final String text;
+  final String language;
+  final int durationMs;
+  final String? audio;
+
+  static VoiceApprovalSentence fromJsonObject(Object? decoded) {
+    final Map<String, Object?> map = _expectObject(
+      decoded,
+      'VoiceApprovalSentence',
+    );
+    return VoiceApprovalSentence(
+      index: _expectNonNegativeInt(map['index'], 'sentence.index'),
+      text: _expectNonEmptyString(map['text'], 'sentence.text'),
+      language: _expectNonEmptyString(map['language'], 'sentence.language'),
+      durationMs: _expectNonNegativeInt(
+        map['durationMs'],
+        'sentence.durationMs',
+      ),
+      audio: map['audio'] as String?,
+    );
+  }
+}
+
+class VoiceApprovalPromptResponse {
+  const VoiceApprovalPromptResponse({
+    required this.eligible,
+    required this.status,
+    required this.captureAllowed,
+    required this.voiceSessionId,
+    required this.approvalId,
+    required this.threadId,
+    required this.digest,
+    required this.language,
+    required this.promptText,
+    this.windowId,
+    this.expiresAt,
+    this.sentences = const <VoiceApprovalSentence>[],
+    this.message,
+  });
+
+  final bool eligible;
+  final VoiceApprovalWindowStatus status;
+  final bool captureAllowed;
+  final String voiceSessionId;
+  final String? windowId;
+  final String approvalId;
+  final String threadId;
+  final String digest;
+  final String language;
+  final String promptText;
+  final DateTime? expiresAt;
+  final List<VoiceApprovalSentence> sentences;
+  final String? message;
+
+  static VoiceApprovalPromptResponse fromJsonObject(Object? decoded) {
+    final Map<String, Object?> map = _expectObject(
+      decoded,
+      'VoiceApprovalPromptResponse',
+    );
+    final Object? rawSentences = map['sentences'];
+    final List<VoiceApprovalSentence> sentences = rawSentences is List<Object?>
+        ? rawSentences
+              .map(VoiceApprovalSentence.fromJsonObject)
+              .toList(growable: false)
+        : const <VoiceApprovalSentence>[];
+    final String? rawExpiresAt = map['expiresAt'] as String?;
+    return VoiceApprovalPromptResponse(
+      eligible: map['eligible']! as bool,
+      status: VoiceApprovalWindowStatus.parse(map['status']),
+      captureAllowed: map['captureAllowed']! as bool,
+      voiceSessionId: _expectNonEmptyString(
+        map['voiceSessionId'],
+        'prompt.voiceSessionId',
+      ),
+      windowId: _expectOptionalNonEmptyString(
+        map['windowId'],
+        'prompt.windowId',
+      ),
+      approvalId: _expectNonEmptyString(map['approvalId'], 'prompt.approvalId'),
+      threadId: _expectNonEmptyString(map['threadId'], 'prompt.threadId'),
+      digest: _expectDigest(map['digest'], 'prompt.digest'),
+      language: _expectNonEmptyString(map['language'], 'prompt.language'),
+      promptText: _expectNonEmptyString(map['promptText'], 'prompt.promptText'),
+      expiresAt: rawExpiresAt == null ? null : DateTime.parse(rawExpiresAt),
+      sentences: sentences,
+      message: _expectOptionalNonEmptyString(map['message'], 'prompt.message'),
+    );
+  }
+}
+
+class VoiceApprovalDecisionResponse {
+  const VoiceApprovalDecisionResponse({
+    required this.accepted,
+    required this.approvalId,
+    required this.message,
+    this.decision,
+    this.status,
+    this.reason,
+    this.clarify = false,
+  });
+
+  final bool accepted;
+  final ApprovalDecision? decision;
+  final String approvalId;
+  final ApprovalStatus? status;
+  final String? reason;
+  final String message;
+  final bool clarify;
+
+  static VoiceApprovalDecisionResponse fromJsonObject(Object? decoded) {
+    final Map<String, Object?> map = _expectObject(
+      decoded,
+      'VoiceApprovalDecisionResponse',
+    );
+    return VoiceApprovalDecisionResponse(
+      accepted: map['accepted']! as bool,
+      decision: map['decision'] == null
+          ? null
+          : ApprovalDecision.parse(map['decision']),
+      approvalId: _expectNonEmptyString(
+        map['approvalId'],
+        'decision.approvalId',
+      ),
+      status: map['status'] == null
+          ? null
+          : ApprovalStatus.parse(map['status']),
+      reason: _expectOptionalNonEmptyString(map['reason'], 'decision.reason'),
+      message: _expectNonEmptyString(map['message'], 'decision.message'),
+      clarify: map['clarify'] as bool? ?? false,
+    );
+  }
+}

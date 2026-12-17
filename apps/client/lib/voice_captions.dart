@@ -166,7 +166,10 @@ class _VoiceCaptionsState extends State<VoiceCaptions>
           _sentence(context, current, current: true),
         ],
       );
-    } else if (voice.preview.isNotEmpty && !voice.paused && !voice.thinking) {
+    } else if (voice.preview.isNotEmpty &&
+        !voice.paused &&
+        !voice.thinking &&
+        !(voice.spokenApproval?.captureStopped ?? false)) {
       child = Text(
         voice.preview,
         key: const ValueKey<String>('voice-caption-live'),

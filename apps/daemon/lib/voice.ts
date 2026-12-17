@@ -3,6 +3,7 @@ import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import type { ProfileStore } from "./profiles.ts";
 import { localServiceUrl } from "./local-service-url.ts";
+import type { VoiceApprovalController } from "./voice-approval.ts";
 import { rawDataToUtf8 } from "./ws-data.ts";
 
 const MAX_AUDIO_BYTES = 16_000 * 2 * 120;
@@ -14,7 +15,13 @@ export interface VoiceOptions {
   synthesisUrl?: string;
 }
 
-type Start = { token: string; language: "auto" | "en" | "it"; mode: "voice" | "dictation" };
+type Start = {
+  token: string;
+  language: "auto" | "en" | "it";
+  mode: "voice" | "dictation";
+  voiceSessionId?: string;
+  approvalWindowId?: string;
+};
 
 function jsonObject(data: RawData): Record<string, unknown> {
   const json: unknown = JSON.parse(rawDataToUtf8(data));
@@ -23,21 +30,41 @@ function jsonObject(data: RawData): Record<string, unknown> {
     : {};
 }
 
+function optionalBoundedId(value: unknown): { ok: true; value?: string } | { ok: false } {
+  if (value === undefined) return { ok: true };
+  if (typeof value !== "string" || value.length === 0 || value.length > 200) return { ok: false };
+  return { ok: true, value };
+}
+
 function startOptions(message: Record<string, unknown>): Start | undefined {
-  const { type, token, language, mode } = message;
+  const { type, token, language, mode, voiceSessionId, approvalWindowId } = message;
+  const sessionId = optionalBoundedId(voiceSessionId);
+  const windowId = optionalBoundedId(approvalWindowId);
   if (
     type !== "start" ||
     typeof token !== "string" ||
     token.length > 512 ||
     (language !== "auto" && language !== "en" && language !== "it") ||
-    (mode !== "voice" && mode !== "dictation")
+    (mode !== "voice" && mode !== "dictation") ||
+    !sessionId.ok ||
+    !windowId.ok
   ) {
     return undefined;
   }
-  return { token, language, mode };
+  return {
+    token,
+    language,
+    mode,
+    ...(sessionId.value === undefined ? {} : { voiceSessionId: sessionId.value }),
+    ...(windowId.value === undefined ? {} : { approvalWindowId: windowId.value }),
+  };
 }
 
-export function createVoiceEndpoint(options: VoiceOptions, profiles: ProfileStore) {
+export function createVoiceEndpoint(
+  options: VoiceOptions,
+  profiles: ProfileStore,
+  voiceApproval?: VoiceApprovalController,
+) {
   const recognition = localServiceUrl(options.recognitionUrl, "ws:", "The speech recognizer");
 
   const server = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
@@ -48,6 +75,7 @@ export function createVoiceEndpoint(options: VoiceOptions, profiles: ProfileStor
     let profileId: string | undefined;
     let accessToken: string | undefined;
     let mode: Start["mode"];
+    let approvalWindowId: string | undefined;
     let samplesBytes = 0;
     let phase: "authenticate" | "connect" | "record" | "commit" | "closed" = "authenticate";
     const phrases: string[] = [];
@@ -55,12 +83,14 @@ export function createVoiceEndpoint(options: VoiceOptions, profiles: ProfileStor
     let detectedLanguage: "it" | "en" | undefined;
     let deadline: ReturnType<typeof setTimeout>;
     let sessionCheck: ReturnType<typeof setInterval> | undefined;
+    let stopApprovalCapture: (() => void) | undefined;
 
     function send(event: {
       type: string;
       text?: string;
       message?: string;
       language?: "it" | "en";
+      approvalWindowId?: string;
     }) {
       if (client.readyState === WebSocket.OPEN) client.send(JSON.stringify(event));
     }
@@ -69,6 +99,8 @@ export function createVoiceEndpoint(options: VoiceOptions, profiles: ProfileStor
       phase = "closed";
       clearTimeout(deadline);
       clearInterval(sessionCheck);
+      stopApprovalCapture?.();
+      stopApprovalCapture = undefined;
       recognizer?.terminate();
       if (profileId !== undefined) capturing.delete(profileId);
       client.close(code, reason);
@@ -103,6 +135,7 @@ export function createVoiceEndpoint(options: VoiceOptions, profiles: ProfileStor
         ...(mode === "voice" && detectedLanguage !== undefined
           ? { language: detectedLanguage }
           : {}),
+        ...(mode === "voice" && approvalWindowId !== undefined ? { approvalWindowId } : {}),
       });
       close(1000, "complete");
     }
@@ -167,6 +200,17 @@ export function createVoiceEndpoint(options: VoiceOptions, profiles: ProfileStor
         fail("Sign in to use voice.");
         return;
       }
+      if (start.mode === "voice" && voiceApproval !== undefined) {
+        const check = voiceApproval.canStartCapture({
+          profileId: account.id,
+          ...(start.voiceSessionId === undefined ? {} : { voiceSessionId: start.voiceSessionId }),
+          ...(start.approvalWindowId === undefined ? {} : { windowId: start.approvalWindowId }),
+        });
+        if (!check.allowed) {
+          fail(check.message);
+          return;
+        }
+      }
       if (capturing.has(account.id)) {
         fail("A recording is already active for this Profile.");
         return;
@@ -175,7 +219,13 @@ export function createVoiceEndpoint(options: VoiceOptions, profiles: ProfileStor
       profileId = account.id;
       accessToken = start.token;
       mode = start.mode;
+      approvalWindowId = start.approvalWindowId;
       if (start.language !== "auto") detectedLanguage = start.language;
+      if (start.voiceSessionId !== undefined && voiceApproval !== undefined) {
+        stopApprovalCapture = voiceApproval.onStopCapture(start.voiceSessionId, () => {
+          fail("Voice capture stopped for an approval check.");
+        });
+      }
       phase = "connect";
       recognizer = new WebSocket(recognition, {
         handshakeTimeout: RECOGNIZER_TIMEOUT,
