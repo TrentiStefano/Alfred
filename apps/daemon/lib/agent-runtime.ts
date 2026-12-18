@@ -95,6 +95,32 @@ export interface RecordInterruptionInput {
   sentence?: string;
 }
 
+/** One durable voice exchange (spoken turn + completed or partial interrupted reply). */
+export interface RecordSpokenExchangeInput {
+  threadId: string;
+  /** Stable idempotent request id so retries/reconnects never duplicate turns. */
+  requestId: string;
+  /** Spoken Profile utterance text, when not already admitted via normal submit. */
+  ownerText?: string;
+  /** Agent/spontaneous reply text (complete answer, or heard prefix if interrupted incomplete). */
+  agentText?: string;
+  /** True when storing only a partial spontaneous reply after mid-speech interruption. */
+  partial?: boolean;
+  /** True when playback reports were late or missing so exact heard offset is uncertain. */
+  uncertain?: boolean;
+  /** Confirmed last heard position inside the reply when interrupted. */
+  interruption?: {
+    afterSentence: number;
+    offset: number;
+    sentence?: string;
+  };
+}
+
+export interface RecordSpokenExchangeResult {
+  requestId: string;
+  deduplicated: boolean;
+}
+
 export interface AgentRuntime {
   getSnapshot(threadId?: string): Promise<ThreadSnapshot>;
   subscribeThread(
@@ -109,6 +135,8 @@ export interface AgentRuntime {
    * Profile's next turn carries a note telling the Agent where they stopped listening.
    */
   recordInterruption?(input: RecordInterruptionInput): Promise<{ deduplicated: boolean }>;
+  /** Persist a completed or partial interrupted voice exchange idempotently in the same Thread. */
+  recordSpokenExchange?(input: RecordSpokenExchangeInput): Promise<RecordSpokenExchangeResult>;
   /** Resolves after the Thread has no active or queued Agent work. */
   waitForIdle?(): Promise<void>;
   /** Wake a parked Tool call after its Approval was answered or expired; the gate reads the outcome. */
@@ -195,6 +223,7 @@ export function createStubAgentRuntime(options: StubAgentRuntimeOptions = {}): A
   const now = options.now ?? (() => new Date());
 
   const messages: ThreadMessage[] = [];
+  const interruptions: Interruption[] = [];
   const submissionsByRequest = new Map<string, string>();
   const listeners = new Set<(delta: ThreadDeltaEvent) => void>();
   let seq = 0;
@@ -202,12 +231,15 @@ export function createStubAgentRuntime(options: StubAgentRuntimeOptions = {}): A
   let messageCounter = 0;
 
   function currentSnapshot(): ThreadSnapshot {
-    return cloneSnapshot({
-      id: mainThreadId,
-      agentName,
-      status: "idle",
-      messages,
-    });
+    return {
+      ...cloneSnapshot({
+        id: mainThreadId,
+        agentName,
+        status: "idle",
+        messages,
+      }),
+      ...(interruptions.length > 0 ? { interruptions: interruptions.map((i) => ({ ...i })) } : {}),
+    };
   }
 
   function emitDelta(event: DeltaEvent): void {
@@ -339,6 +371,103 @@ export function createStubAgentRuntime(options: StubAgentRuntimeOptions = {}): A
         submissionId,
         deduplicated: false,
       });
+    },
+    recordInterruption(input: RecordInterruptionInput): Promise<{ deduplicated: boolean }> {
+      if (input.threadId !== mainThreadId) {
+        return Promise.reject(
+          new AgentRuntimeError("invalid_state", "Invalid Thread for interruption", {
+            threadId: input.threadId,
+          }),
+        );
+      }
+      if (interruptions.some((item) => item.requestId === input.interruption.requestId)) {
+        return Promise.resolve({ deduplicated: true });
+      }
+      interruptions.push({ ...input.interruption });
+      emitDelta({ kind: "interrupted", interruption: { ...input.interruption } });
+      return Promise.resolve({ deduplicated: false });
+    },
+    recordSpokenExchange(input: RecordSpokenExchangeInput): Promise<RecordSpokenExchangeResult> {
+      if (input.threadId !== mainThreadId) {
+        return Promise.reject(
+          new AgentRuntimeError("invalid_state", "Invalid Thread for spoken exchange", {
+            threadId: input.threadId,
+          }),
+        );
+      }
+      const key = `spoken:${input.threadId}:${input.requestId}`;
+      if (submissionsByRequest.has(key)) {
+        return Promise.resolve({ requestId: input.requestId, deduplicated: true });
+      }
+      submissionCounter += 1;
+      submissionsByRequest.set(key, `spoken-${String(submissionCounter)}`);
+      const timestamp = now().toISOString();
+      if (input.ownerText !== undefined && input.ownerText.trim().length > 0) {
+        messageCounter += 1;
+        const ownerMsgId = `msg-${String(messageCounter)}`;
+        messages.push({
+          id: ownerMsgId,
+          role: "owner",
+          text: input.ownerText,
+          status: "complete",
+          requestId: input.requestId,
+          createdAt: timestamp,
+        });
+        emitDelta({
+          kind: "turn_start",
+          messageId: ownerMsgId,
+          role: "owner",
+          text: input.ownerText,
+          requestId: input.requestId,
+          createdAt: timestamp,
+        });
+        emitDelta({ kind: "turn_finish", messageId: ownerMsgId, status: "complete" });
+      }
+      if (input.agentText !== undefined) {
+        messageCounter += 1;
+        const agentMsgId = `msg-${String(messageCounter)}`;
+        const status = input.partial ? "interrupted" : "complete";
+        messages.push({
+          id: agentMsgId,
+          role: "agent",
+          text: input.agentText,
+          status,
+          createdAt: timestamp,
+        });
+        emitDelta({
+          kind: "turn_start",
+          messageId: agentMsgId,
+          role: "agent",
+          createdAt: timestamp,
+        });
+        if (input.agentText.length > 0) {
+          emitDelta({ kind: "text_delta", messageId: agentMsgId, delta: input.agentText });
+        }
+        if (status === "interrupted") {
+          emitDelta({
+            kind: "turn_error",
+            messageId: agentMsgId,
+            status: "interrupted",
+            message: input.agentText.length > 0 ? input.agentText : "Response interrupted.",
+          });
+        } else {
+          emitDelta({ kind: "turn_finish", messageId: agentMsgId, status: "complete" });
+        }
+      }
+      if (input.interruption !== undefined) {
+        const entry: Interruption = {
+          requestId: input.requestId,
+          afterSentence: input.interruption.afterSentence,
+          offset: input.interruption.offset,
+          ...(input.partial ? { partial: true } : {}),
+          ...(input.uncertain ? { uncertain: true } : {}),
+        };
+        if (!interruptions.some((item) => item.requestId === entry.requestId)) {
+          interruptions.push(entry);
+          emitDelta({ kind: "interrupted", interruption: entry });
+        }
+      }
+      return Promise.resolve({ requestId: input.requestId, deduplicated: false });
     },
     waitForIdle: async () => {},
   };

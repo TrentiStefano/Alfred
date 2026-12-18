@@ -8,6 +8,7 @@ import {
   type Provider,
 } from "@earendil-works/pi-ai";
 import {
+  AssistantEntry,
   Harness,
   LiveDoc,
   ToolResultEntry,
@@ -55,6 +56,8 @@ import {
   type DelegatedQuestion,
   type FollowUpRunInput,
   type RecordInterruptionInput,
+  type RecordSpokenExchangeInput,
+  type RecordSpokenExchangeResult,
   type SubmitInput,
   type SubmitResult,
   type SurfaceActionInput,
@@ -1695,6 +1698,99 @@ export async function createPiDurableAgentRuntime(
         });
         return { deduplicated: false };
       }, BACKGROUND_CONTEXT);
+    },
+
+    async recordSpokenExchange(
+      input: RecordSpokenExchangeInput,
+    ): Promise<RecordSpokenExchangeResult> {
+      if (input.threadId !== mainThreadId) {
+        await viewFor(input.threadId);
+        throw new AgentRuntimeError(
+          "invalid_state",
+          "Only interactive Agent Threads record spoken exchanges.",
+          { threadId: input.threadId, requestId: input.requestId },
+        );
+      }
+      const key = `spoken:${input.requestId}`;
+      const admitWrite = async (
+        requestId: string,
+        buildEntry: () => {
+          kind: string;
+          data?: Exclude<EntryRecord["data"], undefined>;
+          model?: Exclude<EntryRecord["model"], undefined>;
+        },
+      ): Promise<boolean> => {
+        return conversation.commit(async (tx) => {
+          const existing = await tx.submissionByRequest(conversation.id, requestId);
+          if (existing !== undefined) return true;
+          await conversation.admit(tx, {
+            type: "write",
+            requestId,
+            entry: buildEntry(),
+          });
+          return false;
+        }, BACKGROUND_CONTEXT);
+      };
+
+      const timestamp = Date.now();
+      let deduplicated = true;
+      if (input.ownerText !== undefined && input.ownerText.trim().length > 0) {
+        const text = input.ownerText.trim();
+        const wasDup = await admitWrite(`${key}:owner`, () => ({
+          kind: ALFRED_OWNER_ENTRY_KIND,
+          data: { requestId: input.requestId, text },
+          model: [{ role: "user", content: text, timestamp }],
+        }));
+        if (!wasDup) deduplicated = false;
+      }
+      if (input.agentText !== undefined) {
+        const zeroCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
+        const agentText = input.agentText;
+        const wasDup = await admitWrite(`${key}:agent`, () => ({
+          kind: AssistantEntry.kind,
+          data: {
+            requestId: input.requestId,
+            ...(input.partial ? { partial: true } : {}),
+            ...(input.uncertain ? { uncertain: true } : {}),
+          },
+          model: [
+            {
+              role: "assistant",
+              content: [{ type: "text", text: agentText }],
+              api: "alfred-voice",
+              provider: "alfred-voice",
+              model: "local-voice",
+              usage: {
+                input: 0,
+                output: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                totalTokens: 0,
+                cost: zeroCost,
+              },
+              stopReason: input.partial ? "aborted" : "stop",
+              timestamp,
+            },
+          ],
+        }));
+        if (!wasDup) deduplicated = false;
+      }
+      if (input.interruption !== undefined) {
+        const interruption = input.interruption;
+        const wasDup = await admitWrite(`interrupt:${input.requestId}`, () => ({
+          kind: ALFRED_INTERRUPTION_ENTRY_KIND,
+          data: {
+            requestId: input.requestId,
+            afterSentence: interruption.afterSentence,
+            offset: interruption.offset,
+            ...(interruption.sentence === undefined ? {} : { sentence: interruption.sentence }),
+            ...(input.partial ? { partial: true } : {}),
+            ...(input.uncertain ? { uncertain: true } : {}),
+          },
+        }));
+        if (!wasDup) deduplicated = false;
+      }
+      return { requestId: input.requestId, deduplicated };
     },
 
     async delegate(request: DelegatedQuestion): Promise<{ settled: Promise<DelegatedAnswer> }> {

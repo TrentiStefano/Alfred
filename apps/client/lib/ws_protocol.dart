@@ -1754,16 +1754,26 @@ class Interruption {
     required this.requestId,
     required this.afterSentence,
     required this.offset,
+    this.partial = false,
+    this.uncertain = false,
   });
 
   final String requestId;
   final int afterSentence;
   final int offset;
+  final bool partial;
+  final bool uncertain;
 
   static Interruption fromJsonObject(Object? decoded, String context) {
     final Map<String, Object?> map = _expectStrictObject(
       decoded,
-      allowedKeys: const <String>{'requestId', 'afterSentence', 'offset'},
+      allowedKeys: const <String>{
+        'requestId',
+        'afterSentence',
+        'offset',
+        'partial',
+        'uncertain',
+      },
       context: context,
     );
     final Object? after = map['afterSentence'];
@@ -1774,6 +1784,9 @@ class Interruption {
       requestId: _expectNonEmptyString(map['requestId'], '$context.requestId'),
       afterSentence: after,
       offset: _expectNonNegativeInt(map['offset'], '$context.offset'),
+      partial: _expectOptionalBool(map['partial'], '$context.partial') ?? false,
+      uncertain:
+          _expectOptionalBool(map['uncertain'], '$context.uncertain') ?? false,
     );
   }
 
@@ -1782,6 +1795,8 @@ class Interruption {
       'requestId': requestId,
       'afterSentence': afterSentence,
       'offset': offset,
+      if (partial) 'partial': true,
+      if (uncertain) 'uncertain': true,
     };
   }
 }
@@ -3304,6 +3319,16 @@ int? _expectOptionalPositiveInt(Object? value, String field) {
 int _expectNonNegativeInt(Object? value, String field) {
   if (value is! int || value < 0) {
     throw FormatException('$field must be a non-negative integer.');
+  }
+  return value;
+}
+
+bool? _expectOptionalBool(Object? value, String field) {
+  if (value == null) {
+    return null;
+  }
+  if (value is! bool) {
+    throw FormatException('$field must be a boolean.');
   }
   return value;
 }

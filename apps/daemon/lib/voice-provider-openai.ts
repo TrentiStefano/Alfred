@@ -120,6 +120,7 @@ export function createOpenAiRealtimeVoiceAdapter(
 
       let closed = false;
       let interimInput = "";
+      let activeResponseText: string[] = [];
       let pendingVerbatim: PendingVerbatim | undefined;
 
       const rejectPending = (message: string) => {
@@ -253,8 +254,17 @@ export function createOpenAiRealtimeVoiceAdapter(
               break;
             }
             case "response.audio_transcript.delta": {
-              if (typeof payload.delta === "string" && pendingVerbatim !== undefined) {
-                pendingVerbatim.transcriptParts.push(payload.delta);
+              if (typeof payload.delta === "string") {
+                if (pendingVerbatim !== undefined) {
+                  pendingVerbatim.transcriptParts.push(payload.delta);
+                } else {
+                  activeResponseText.push(payload.delta);
+                  emit({
+                    type: "response_delta",
+                    text: payload.delta,
+                    ...(typeof payload.item_id === "string" ? { turnId: payload.item_id } : {}),
+                  });
+                }
               }
               break;
             }
@@ -274,9 +284,20 @@ export function createOpenAiRealtimeVoiceAdapter(
               break;
             }
             case "response.cancelled": {
+              const cancelledText = activeResponseText.join("");
+              activeResponseText = [];
+              if (pendingVerbatim === undefined) {
+                emit({
+                  type: "response_done",
+                  text: cancelledText,
+                  completed: false,
+                  ...(typeof payload.item_id === "string" ? { turnId: payload.item_id } : {}),
+                });
+              }
               emit({
                 type: "interrupted",
                 ...(typeof payload.reason === "string" ? { reason: payload.reason } : {}),
+                ...(typeof payload.item_id === "string" ? { turnId: payload.item_id } : {}),
               });
               rejectPending("Speech was interrupted.");
               break;
@@ -295,6 +316,18 @@ export function createOpenAiRealtimeVoiceAdapter(
                   text: reply,
                   audioBase64: wav === null ? null : wav.toString("base64"),
                   durationMs,
+                });
+              } else if (type === "response.done") {
+                const full =
+                  typeof payload.transcript === "string"
+                    ? payload.transcript
+                    : activeResponseText.join("");
+                activeResponseText = [];
+                emit({
+                  type: "response_done",
+                  text: full,
+                  completed: true,
+                  ...(typeof payload.item_id === "string" ? { turnId: payload.item_id } : {}),
                 });
               }
               break;
@@ -374,6 +407,10 @@ export function createOpenAiRealtimeVoiceAdapter(
             requireCapability("contextRefresh");
             const parts = [
               `Active Agent: ${context.agentName} (${context.agentId}).`,
+              ...(context.language ? [`Preferred language: ${context.language}.`] : []),
+              ...(context.capabilitySummary
+                ? [`Permissions & capabilities: ${context.capabilitySummary}`]
+                : []),
               ...(context.instructions ? [context.instructions] : []),
               ...(context.threadSummary ? [`Thread context: ${context.threadSummary}`] : []),
               ...(context.surfaceSummary ? [`Visible Surface: ${context.surfaceSummary}`] : []),

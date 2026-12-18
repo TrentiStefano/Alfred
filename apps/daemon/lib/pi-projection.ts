@@ -121,6 +121,8 @@ export function interruptionOf(data: EntryRecord["data"]): InterruptionRecord | 
     requestId: data.requestId,
     afterSentence: data.afterSentence,
     offset: data.offset,
+    ...(typeof data.partial === "boolean" ? { partial: data.partial } : {}),
+    ...(typeof data.uncertain === "boolean" ? { uncertain: data.uncertain } : {}),
   });
   if (!parsed.success) return undefined;
   const sentence = data.sentence;
@@ -133,7 +135,10 @@ export function interruptionNote(interruption: InterruptionRecord): string {
     interruption.sentence === undefined
       ? "before the first sentence finished"
       : `after the sentence "${interruption.sentence}"`;
-  return `[Note: the Profile interrupted your last spoken reply and stopped listening ${where}. They did not hear the rest of it.]`;
+  const uncertainNote = interruption.uncertain
+    ? " Because playback confirmation was late or missing, the exact portion heard is uncertain."
+    : "";
+  return `[Note: the Profile interrupted your last spoken reply and stopped listening ${where}. They did not hear the rest of it.${uncertainNote}]`;
 }
 
 export type TerminalStatus = "complete" | "error" | "interrupted";
