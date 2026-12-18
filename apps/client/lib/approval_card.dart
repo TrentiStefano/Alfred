@@ -9,19 +9,62 @@ import 'attachment_opener.dart';
 import 'attachments.dart';
 import 'ws_protocol.dart';
 
+/// Human-readable label for an [EffectiveRuleSource].
+String effectiveRuleSourceLabel(EffectiveRuleSource source) => switch (source) {
+  EffectiveRuleSource.ownerBaseline => 'Owner baseline',
+  EffectiveRuleSource.profileRisk => 'Stricter Profile risk level',
+  EffectiveRuleSource.ownerExplicit => 'Owner explicit rule',
+  EffectiveRuleSource.alwaysAsk => 'Always ask',
+  EffectiveRuleSource.scopedStanding => 'Scoped Standing Approval',
+  EffectiveRuleSource.broaderStanding => 'Broader Standing Approval',
+};
+
+/// Human-readable summary of what an [EffectiveRuleSummary] does.
+String effectiveRuleDescription(EffectiveRuleSummary rule) =>
+    switch (rule.effect) {
+      EffectiveRuleEffect.allow => 'Runs without asking (${rule.risk})',
+      EffectiveRuleEffect.askOwner =>
+        rule.passwordRequired
+            ? 'Asks Owner (${rule.risk}, password required)'
+            : 'Asks Owner (${rule.risk})',
+      EffectiveRuleEffect.ask =>
+        rule.passwordRequired
+            ? 'Asks you (${rule.risk}, password required)'
+            : 'Asks you (${rule.risk})',
+    };
+
+/// Formats a scalar or JSON value cleanly for scope summaries.
+String formatScopeValue(Object? value) =>
+    value is String ? value : jsonEncode(value);
+
+/// Formats the target identifier and material conditions of [scope].
+List<String> formatActionScopeDetails(ActionPreferenceScope scope) => <String>[
+  'Agent: ${scope.agentName}',
+  'Source: ${scope.source?.name ?? 'Built-in'}',
+  'Action: ${scope.toolLabel}',
+  if (scope.target case final ActionTarget target)
+    'Target: ${target.key} = ${formatScopeValue(target.value)}'
+  else
+    'Target: No target identifier',
+  if (scope.conditions.isNotEmpty)
+    'Conditions: ${scope.conditions.entries.map((MapEntry<String, Object?> e) => '${e.key}=${formatScopeValue(e.value)}').join(', ')}',
+];
+
 /// A Thread's waiting Tool call: what will run, with Approve and Reject.
 ///
 /// The Profile answers exactly what is shown; there is no way to edit the
 /// call. Reject can carry a note that the Agent receives. Approving a
 /// destructive call asks for the Profile's password first. Where the rules
-/// allow it, the Profile can also approve and grant its Standing Approval for
-/// the Tool in one step.
-class ApprovalCard extends StatelessWidget {
+/// allow it, the Profile can also approve and remember the scoped action or
+/// set Always ask / Use default in one step.
+class ApprovalCard extends StatefulWidget {
   const ApprovalCard({
     super.key,
     required this.approval,
     required this.answering,
     required this.onAnswer,
+    this.onAnswerWithPreference,
+    this.policyOverride,
     this.canAllowFromNowOn = false,
     this.agent,
     this.attachmentClient,
@@ -50,9 +93,22 @@ class ApprovalCard extends StatelessWidget {
   })
   onAnswer;
 
-  /// Whether to offer "Approve and allow from now on": only for a `write` call
-  /// from the answering Profile's own Agent, where the Owner allows Standing
-  /// Approval for the Tool. The daemon checks the same rules.
+  /// Optional preference-aware answer callback used when [ApprovalPolicy] is
+  /// shown on the card.
+  final void Function(
+    ApprovalDecision decision, {
+    String? note,
+    String? password,
+    ApprovalDecisionPreference? preference,
+  })?
+  onAnswerWithPreference;
+
+  /// Optional live-refreshed [ApprovalPolicy] overriding [Approval.policy].
+  final ApprovalPolicy? policyOverride;
+
+  /// Whether to offer "Approve and allow from now on" when no [ApprovalPolicy]
+  /// is attached: only for a `write` call from the answering Profile's own
+  /// Agent, where the Owner allows Standing Approval for the Tool.
   final bool canAllowFromNowOn;
 
   /// What a screen reader announces for the card, ahead of its buttons.
@@ -80,32 +136,94 @@ class ApprovalCard extends StatelessWidget {
     ApprovalRisk.destructive => 'Destructive: hard to undo',
   };
 
+  @override
+  State<ApprovalCard> createState() => _ApprovalCardState();
+}
+
+class _ApprovalCardState extends State<ApprovalCard> {
+  ActionPreferenceChoice? _selectedChoice;
+
+  @override
+  void didUpdateWidget(covariant ApprovalCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.approval.id != widget.approval.id) {
+      _selectedChoice = null;
+    }
+  }
+
+  ApprovalPolicy? get _policy =>
+      widget.policyOverride ?? widget.approval.policy;
+
+  void _submitDecision(
+    ApprovalDecision decision, {
+    String? note,
+    String? password,
+    ApprovalDecisionPreference? preference,
+  }) {
+    if (widget.onAnswerWithPreference case final cb?) {
+      cb(decision, note: note, password: password, preference: preference);
+      return;
+    }
+    widget.onAnswer(decision, note: note, password: password);
+  }
+
+  ApprovalDecisionPreference? get _selectedPreference => _selectedChoice == null
+      ? null
+      : ApprovalDecisionPreference(choice: _selectedChoice!);
+
   Future<void> _reject(BuildContext context) async {
     final String? note = await showDialog<String>(
       context: context,
-      builder: (BuildContext context) =>
-          _RejectDialog(agentName: agent?.name ?? approval.agentName),
+      builder: (BuildContext context) => _RejectDialog(
+        agentName: widget.agent?.name ?? widget.approval.agentName,
+      ),
     );
-    if (note != null) onAnswer(ApprovalDecision.reject, note: note);
+    if (note != null) {
+      _submitDecision(
+        ApprovalDecision.reject,
+        note: note,
+        preference: _selectedPreference,
+      );
+    }
   }
 
   Future<void> _approve(BuildContext context) async {
-    if (approval.risk != ApprovalRisk.destructive) {
-      onAnswer(ApprovalDecision.approve);
+    if (widget.approval.risk != ApprovalRisk.destructive) {
+      _submitDecision(
+        ApprovalDecision.approve,
+        preference: _selectedPreference,
+      );
       return;
     }
     final String? password = await showDialog<String>(
       context: context,
       builder: (BuildContext context) =>
-          _PasswordDialog(toolLabel: approval.toolLabel),
+          _PasswordDialog(toolLabel: widget.approval.toolLabel),
     );
     if (password != null && password.isNotEmpty) {
-      onAnswer(ApprovalDecision.approve, password: password);
+      _submitDecision(
+        ApprovalDecision.approve,
+        password: password,
+        preference: _selectedPreference,
+      );
     }
+  }
+
+  void _approveAndRemember() {
+    _submitDecision(
+      ApprovalDecision.approve,
+      preference: const ApprovalDecisionPreference(
+        choice: ActionPreferenceChoice.remember,
+        unattended: false,
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    final Approval approval = widget.approval;
+    final AgentAppearance? agent = widget.agent;
+    final ApprovalPolicy? policy = _policy;
     final ColorScheme colors = Theme.of(context).colorScheme;
     final TextTheme text = Theme.of(context).textTheme;
     final bool destructive = approval.risk == ApprovalRisk.destructive;
@@ -131,7 +249,11 @@ class ApprovalCard extends StatelessWidget {
             // buttons, rather than fragments of the layout.
             Semantics(
               container: true,
-              label: spokenSummary(approval, arguments, agent: agent),
+              label: ApprovalCard.spokenSummary(
+                approval,
+                arguments,
+                agent: agent,
+              ),
               child: ExcludeSemantics(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -165,7 +287,7 @@ class ApprovalCard extends StatelessWidget {
                         ],
                         Expanded(
                           child: Text(
-                            '${_asker(approval, agent)} wants to: '
+                            '${ApprovalCard._asker(approval, agent)} wants to: '
                             '${approval.toolLabel}',
                           ),
                         ),
@@ -173,7 +295,7 @@ class ApprovalCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      'Risk level: ${riskLabel(approval.risk)}',
+                      'Risk level: ${ApprovalCard.riskLabel(approval.risk)}',
                       style: text.bodySmall?.copyWith(
                         color: destructive
                             ? colors.error
@@ -201,13 +323,24 @@ class ApprovalCard extends StatelessWidget {
                 ),
               ),
             ),
-            if (attachmentClient case final AttachmentClient attachments
+            if (widget.attachmentClient case final AttachmentClient attachments
                 when approval.attachments.isNotEmpty) ...<Widget>[
               const SizedBox(height: 12),
               MessageAttachments(
                 client: attachments,
                 attachments: approval.attachments,
-                opener: attachmentOpener,
+                opener: widget.attachmentOpener,
+              ),
+            ],
+            if (policy != null) ...<Widget>[
+              const SizedBox(height: 12),
+              _PolicyPanel(
+                approvalId: approval.id,
+                policy: policy,
+                selectedChoice: _selectedChoice,
+                answering: widget.answering,
+                onSelectChoice: (ActionPreferenceChoice? choice) =>
+                    setState(() => _selectedChoice = choice),
               ),
             ],
             const SizedBox(height: 12),
@@ -218,29 +351,161 @@ class ApprovalCard extends StatelessWidget {
               children: <Widget>[
                 OutlinedButton(
                   style: OutlinedButton.styleFrom(shape: capsuleShape),
-                  onPressed: answering ? null : () => _reject(context),
+                  onPressed: widget.answering ? null : () => _reject(context),
                   child: const Text('Reject'),
                 ),
-                if (canAllowFromNowOn && !destructive)
+                if (policy == null && widget.canAllowFromNowOn && !destructive)
                   OutlinedButton(
                     style: OutlinedButton.styleFrom(shape: capsuleShape),
-                    onPressed: answering
+                    onPressed: widget.answering
                         ? null
-                        : () => onAnswer(
+                        : () => widget.onAnswer(
                             ApprovalDecision.approve,
                             allowFromNowOn: true,
                           ),
                     child: const Text('Approve and allow from now on'),
                   ),
+                if (policy != null && policy.canRemember && !destructive)
+                  OutlinedButton(
+                    key: ValueKey<String>('approve-remember-${approval.id}'),
+                    style: OutlinedButton.styleFrom(shape: capsuleShape),
+                    onPressed: widget.answering ? null : _approveAndRemember,
+                    child: const Text('Approve and remember'),
+                  ),
                 FilledButton(
                   style: FilledButton.styleFrom(shape: capsuleShape),
-                  onPressed: answering ? null : () => _approve(context),
-                  child: const Text('Approve'),
+                  onPressed: widget.answering ? null : () => _approve(context),
+                  child: Text(policy == null ? 'Approve' : 'Approve once'),
                 ),
               ],
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _PolicyPanel extends StatelessWidget {
+  const _PolicyPanel({
+    required this.approvalId,
+    required this.policy,
+    required this.selectedChoice,
+    required this.answering,
+    required this.onSelectChoice,
+  });
+
+  final String approvalId;
+  final ApprovalPolicy policy;
+  final ActionPreferenceChoice? selectedChoice;
+  final bool answering;
+  final ValueChanged<ActionPreferenceChoice?> onSelectChoice;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    final TextTheme text = Theme.of(context).textTheme;
+    final List<String> scopeLines = formatActionScopeDetails(policy.scope);
+    return Container(
+      key: ValueKey<String>('approval-policy-$approvalId'),
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: AlfredDecorations.innerBlock(colors),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            'Effective rule: ${effectiveRuleDescription(policy.effectiveRule)} · '
+            '${effectiveRuleSourceLabel(policy.effectiveRule.source)}',
+            style: text.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Remember scope: ${scopeLines.join(' · ')} · '
+            'Excludes Triggers and Follow-ups by default',
+            style: text.bodySmall?.copyWith(color: colors.onSurfaceVariant),
+          ),
+          if (policy.preference
+              case final ActionPreferenceMode mode) ...<Widget>[
+            const SizedBox(height: 4),
+            Text(
+              'Saved preference: ${mode == ActionPreferenceMode.alwaysAsk ? 'Always ask' : 'Remembered'}',
+              style: text.bodySmall,
+            ),
+            Text(
+              'Default if reset: ${effectiveRuleDescription(policy.defaultRule)} · '
+              '${effectiveRuleSourceLabel(policy.defaultRule.source)}',
+              style: text.bodySmall?.copyWith(color: colors.onSurfaceVariant),
+            ),
+          ],
+          if (!policy.canRemember &&
+              policy.rememberUnavailableReason != null) ...<Widget>[
+            const SizedBox(height: 4),
+            Text(
+              policy.rememberUnavailableReason!,
+              style: text.bodySmall?.copyWith(color: colors.onSurfaceVariant),
+            ),
+          ],
+          if (policy.canAlwaysAsk || policy.preference != null) ...<Widget>[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: <Widget>[
+                ChoiceChip(
+                  key: ValueKey<String>('pref-once-$approvalId'),
+                  label: const Text('This time only'),
+                  selected: selectedChoice == null,
+                  onSelected: answering
+                      ? null
+                      : (bool selected) {
+                          if (selected) onSelectChoice(null);
+                        },
+                ),
+                if (policy.canAlwaysAsk)
+                  ChoiceChip(
+                    key: ValueKey<String>('pref-always-ask-$approvalId'),
+                    label: const Text('Always ask'),
+                    selected:
+                        selectedChoice == ActionPreferenceChoice.alwaysAsk,
+                    onSelected: answering
+                        ? null
+                        : (bool selected) => onSelectChoice(
+                            selected ? ActionPreferenceChoice.alwaysAsk : null,
+                          ),
+                  ),
+                if (policy.preference != null)
+                  ChoiceChip(
+                    key: ValueKey<String>('pref-use-default-$approvalId'),
+                    label: const Text('Use default'),
+                    selected:
+                        selectedChoice == ActionPreferenceChoice.useDefault,
+                    onSelected: answering
+                        ? null
+                        : (bool selected) => onSelectChoice(
+                            selected ? ActionPreferenceChoice.useDefault : null,
+                          ),
+                  ),
+              ],
+            ),
+          ],
+          if (selectedChoice == ActionPreferenceChoice.useDefault) ...<Widget>[
+            const SizedBox(height: 6),
+            Text(
+              'Next rule after Use default: '
+              '${effectiveRuleDescription(policy.defaultRule)} · '
+              '${effectiveRuleSourceLabel(policy.defaultRule.source)}',
+              style: text.bodySmall?.copyWith(color: colors.primary),
+            ),
+          ],
+          if (selectedChoice == ActionPreferenceChoice.alwaysAsk) ...<Widget>[
+            const SizedBox(height: 6),
+            Text(
+              'Future matching calls will ask you even if a broader Standing Approval exists.',
+              style: text.bodySmall?.copyWith(color: colors.primary),
+            ),
+          ],
+        ],
       ),
     );
   }
