@@ -6,7 +6,11 @@ import 'package:http/http.dart' as http;
 import 'agent_appearance.dart';
 import 'triggers.dart';
 import 'ws_protocol.dart'
-    show RuleChange, VoiceApprovalDecisionResponse, VoiceApprovalPromptResponse;
+    show
+        ActionPreference,
+        RuleChange,
+        VoiceApprovalDecisionResponse,
+        VoiceApprovalPromptResponse;
 
 abstract interface class ProfileSessionStorage {
   Future<String?> read(String key);
@@ -252,13 +256,20 @@ class ProfileRisk {
 
 /// What the Permissions page shows the signed-in Profile.
 class PermissionsPage {
-  const PermissionsPage(this.tools, {required this.regrantNotice});
+  const PermissionsPage(
+    this.tools, {
+    required this.regrantNotice,
+    this.preferences = const <ActionPreference>[],
+  });
 
   final List<ToolRules> tools;
 
   /// Whether to tell the Profile, once, that its per-list Shopping List
   /// Standing Approval was removed and it may grant one again here.
   final bool regrantNotice;
+
+  /// Saved individual action preferences visible to the signed-in Profile.
+  final List<ActionPreference> preferences;
 }
 
 /// One Connector on the Owner's Connectors page. Never carries a secret.
@@ -734,12 +745,29 @@ class ProfileClient {
       '/auth/permissions',
       token: token,
     ) as Map<String, Object?>;
+    final List<Object?>? rawPrefs = result['preferences'] as List<Object?>?;
     return PermissionsPage(
       (result['tools']! as List<Object?>)
           .map(ToolRules.fromJson)
           .toList(growable: false),
       regrantNotice: result['regrantNotice'] as bool? ?? false,
+      preferences:
+          rawPrefs
+              ?.map(ActionPreference.fromJsonObject)
+              .toList(growable: false) ??
+          const <ActionPreference>[],
     );
+  }
+
+  /// Saved individual action preferences visible to the signed-in Profile.
+  Future<List<ActionPreference>> loadActionPreferences(String token) async {
+    final Map<String, Object?> result = await _request(
+      '/auth/permissions/preferences',
+      token: token,
+    ) as Map<String, Object?>;
+    return (result['preferences']! as List<Object?>)
+        .map(ActionPreference.fromJsonObject)
+        .toList(growable: false);
   }
 
   /// Dismisses the one-time Shopping List "grant again" notice for good.
@@ -756,13 +784,24 @@ class ProfileClient {
   Future<ToolRules> changeRule(
     String token,
     Map<String, Object?> change,
-  ) async {
+  ) async => (await changeRuleDetailed(token, change)).tool;
+
+  /// Changes one Approval rule and returns the updated Tool rules plus any
+  /// updated individual action preferences when returned by the daemon.
+  Future<({ToolRules tool, List<ActionPreference>? preferences})>
+  changeRuleDetailed(String token, Map<String, Object?> change) async {
     final Map<String, Object?> result = await _request(
       '/auth/permissions/rules',
       token: token,
       body: change,
     ) as Map<String, Object?>;
-    return ToolRules.fromJson(result['tool']);
+    final List<Object?>? rawPrefs = result['preferences'] as List<Object?>?;
+    return (
+      tool: ToolRules.fromJson(result['tool']),
+      preferences: rawPrefs
+          ?.map(ActionPreference.fromJsonObject)
+          .toList(growable: false),
+    );
   }
 
   /// Sets each unclassified Tool of the Connector named [connector] to its

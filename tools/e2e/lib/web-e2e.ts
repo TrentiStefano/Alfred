@@ -363,7 +363,7 @@ async function runViewportScenario(
     await page.getByText("Approvals inbox", { exact: true }).waitFor({ timeout: 10_000 });
     process.stdout.write(`  · [${profile.name}] inbox opened\n`);
     await page.getByText(/wants to: Save a note/).waitFor({ timeout: 10_000 });
-    await page.getByRole("button", { name: "Approve", exact: true }).click();
+    await page.getByRole("button", { name: "Approve once", exact: true }).click();
     await page
       .getByText("Nothing is waiting for your Approval.")
       .waitFor({ state: "visible", timeout: 10_000 });

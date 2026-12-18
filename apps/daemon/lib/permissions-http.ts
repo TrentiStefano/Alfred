@@ -2,6 +2,7 @@ import type { IncomingMessage } from "node:http";
 import {
   AcceptSuggestionsRequestSchema,
   RuleChangeRequestSchema,
+  type ActionPreference,
   type ToolRules,
 } from "@alfred/protocol";
 import { RuleChangeRefusal, type StoredToolRules } from "./approval-rules.ts";
@@ -14,7 +15,9 @@ type Reply = (status: number, payload: unknown) => void;
  * The Permissions page's routes. Being signed in is enough authority; the rules decide what each
  * Profile may change.
  * - `GET /auth/permissions`: every Tool with the rules in force for the viewer and the viewer's
- *   Agents that have it, and whether to show its one-time Shopping List grant-again notice.
+ *   Agents that have it, whether to show its one-time Shopping List grant-again notice, and saved
+ *   individual action preferences.
+ * - `GET /auth/permissions/preferences`: saved individual action preferences visible to the viewer.
  * - `POST /auth/permissions/regrant-notice`: dismiss that notice for good.
  * - `POST /auth/permissions/rules`: change one rule; answers with that Tool's rules.
  * - `POST /auth/permissions/accept-suggestions`: the Owner sets each unclassified Tool of a Connector
@@ -39,6 +42,25 @@ export function permissionsHttp(profiles: Pick<ProfileAccess, "store" | "agentsO
     return { ...rules, agents };
   }
 
+  function withAgentNames(
+    viewerId: string,
+    viewerUsername: string | undefined,
+    preferences: ActionPreference[],
+  ): ActionPreference[] {
+    if (viewerUsername === undefined) return preferences;
+    const names = new Map(
+      profiles
+        .agentsOf(viewerId)
+        .map((agent) => [agent.id, store.agentAppearance(viewerId, agent.id)?.name ?? agent.name]),
+    );
+    return preferences.map((pref) => {
+      if (pref.profile !== viewerUsername) return pref;
+      const agentName = names.get(pref.scope.agentId);
+      if (agentName === undefined || agentName === pref.scope.agentName) return pref;
+      return { ...pref, scope: { ...pref.scope, agentName } };
+    });
+  }
+
   return async (req: IncomingMessage, path: string, reply: Reply): Promise<void> => {
     const bearer = bearerToken(req);
     const identity = store.identity(bearer);
@@ -47,11 +69,28 @@ export function permissionsHttp(profiles: Pick<ProfileAccess, "store" | "agentsO
       return;
     }
     if (path === "/auth/permissions" && req.method === "GET") {
+      const profile = store.profile(bearer);
       reply(200, {
         tools: store.approvals
           .toolRules(identity.id)
           .map((rules) => withAgents(identity.id, rules)),
         regrantNotice: store.regrantNoticePending(identity.id),
+        preferences: withAgentNames(
+          identity.id,
+          profile?.username,
+          store.approvals.actionPreferences(identity),
+        ),
+      });
+      return;
+    }
+    if (path === "/auth/permissions/preferences" && req.method === "GET") {
+      const profile = store.profile(bearer);
+      reply(200, {
+        preferences: withAgentNames(
+          identity.id,
+          profile?.username,
+          store.approvals.actionPreferences(identity),
+        ),
       });
       return;
     }
@@ -79,7 +118,22 @@ export function permissionsHttp(profiles: Pick<ProfileAccess, "store" | "agentsO
       try {
         const request = RuleChangeRequestSchema.safeParse(body);
         if (!request.success) throw new RuleChangeRefusal("invalid_rule_change");
-        reply(200, { tool: withAgents(actor.id, store.approvals.change(actor, request.data)) });
+        const updated = withAgents(actor.id, store.approvals.change(actor, request.data));
+        const isPref =
+          request.data.kind === "action_preference" ||
+          request.data.kind === "action_preference_unattended";
+        reply(200, {
+          tool: updated,
+          ...(isPref
+            ? {
+                preferences: withAgentNames(
+                  actor.id,
+                  store.profile(bearer)?.username,
+                  store.approvals.actionPreferences(actor),
+                ),
+              }
+            : {}),
+        });
       } catch (error) {
         if (!(error instanceof RuleChangeRefusal)) throw error;
         reply(error.status, { error: error.code });

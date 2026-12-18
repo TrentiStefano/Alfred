@@ -50,6 +50,17 @@
       "digest": "3f1c9a2be4d07a6655c1d0b8e9f2a7c4d3b1e0f9a8c7b6d5e4f3a2b1c0d9e8f7",
       "allowFromNowOn": true
     },
+    "approvalDecisionWithPreference": {
+      "type": "approval_decision",
+      "requestId": "req-apv-5",
+      "approvalId": "apv-004",
+      "decision": "approve",
+      "digest": "3f1c9a2be4d07a6655c1d0b8e9f2a7c4d3b1e0f9a8c7b6d5e4f3a2b1c0d9e8f7",
+      "preference": {
+        "choice": "remember",
+        "unattended": false
+      }
+    },
     "helloDirectThread": {
       "type": "hello",
       "protocolVersion": 1,
@@ -502,6 +513,98 @@
         "profile": "example-member",
         "from": true,
         "to": false
+      }
+    },
+    "rulesChangedActionPreference": {
+      "type": "rules_changed",
+      "protocolVersion": 1,
+      "change": {
+        "id": 13,
+        "at": "2026-12-01T09:36:00.000Z",
+        "actor": "example-member",
+        "tool": "paperless_update_document",
+        "kind": "action_preference",
+        "profile": "example-member",
+        "from": null,
+        "to": "remember",
+        "scope": {
+          "agentId": "main",
+          "agentName": "Alfred",
+          "source": {
+            "kind": "connector",
+            "name": "Paperless"
+          },
+          "tool": "paperless_update_document",
+          "toolLabel": "Paperless · Update document",
+          "target": {
+            "key": "document_id",
+            "value": 42
+          },
+          "conditions": {
+            "method": "add_tag"
+          }
+        }
+      }
+    },
+    "deltaApprovalWithPolicy": {
+      "type": "delta",
+      "protocolVersion": 1,
+      "threadId": "main",
+      "seq": 14,
+      "event": {
+        "kind": "approval",
+        "approval": {
+          "id": "apv-012",
+          "agentName": "Alfred",
+          "agentId": "main",
+          "threadId": "main",
+          "tool": "paperless_update_document",
+          "toolLabel": "Paperless · Update document",
+          "risk": "write",
+          "arguments": {
+            "document_id": 42,
+            "method": "add_tag"
+          },
+          "digest": "3f1c9a2be4d07a6655c1d0b8e9f2a7c4d3b1e0f9a8c7b6d5e4f3a2b1c0d9e8f7",
+          "status": "pending",
+          "createdAt": "2026-12-06T12:00:00.000Z",
+          "expiresAt": "2026-12-13T12:00:00.000Z",
+          "policy": {
+            "effectiveRule": {
+              "effect": "ask",
+              "risk": "write",
+              "source": "always_ask",
+              "passwordRequired": false
+            },
+            "defaultRule": {
+              "effect": "allow",
+              "risk": "write",
+              "source": "broader_standing",
+              "passwordRequired": false
+            },
+            "preference": "always_ask",
+            "preferenceId": "apref-1",
+            "scope": {
+              "agentId": "main",
+              "agentName": "Alfred",
+              "source": {
+                "kind": "connector",
+                "name": "Paperless"
+              },
+              "tool": "paperless_update_document",
+              "toolLabel": "Paperless · Update document",
+              "target": {
+                "key": "document_id",
+                "value": 42
+              },
+              "conditions": {
+                "method": "add_tag"
+              }
+            },
+            "canRemember": true,
+            "canAlwaysAsk": true
+          }
+        }
       }
     },
     "snapshotDirectThread": {

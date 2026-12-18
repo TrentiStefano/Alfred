@@ -213,6 +213,8 @@ class _ThreadScreenState extends State<ThreadScreen>
   /// Tools whose `write` calls the signed-in Profile may approve and allow
   /// from now on, as of the rules last read. Read again on every rule change.
   Set<String> _standingOffers = const <String>{};
+  Map<String, ToolRules> _toolRulesByName = const <String, ToolRules>{};
+  List<ActionPreference> _actionPreferences = const <ActionPreference>[];
   int? _rulesRevision;
   int? _themeRevision;
   int _rulesRequest = 0;
@@ -384,9 +386,8 @@ class _ThreadScreenState extends State<ThreadScreen>
     unawaited(_loadModules());
   }
 
-  /// Reads which Tools offer "Approve and allow from now on": those where the
-  /// Owner allows Standing Approval without Owner explicit Approval, and the
-  /// Profile's own calls are `write`.
+  /// Reads which Tools offer "Approve and allow from now on" and refreshes
+  /// live Tool rules + individual action preferences on every rule change.
   Future<void> _loadStandingOffers() async {
     final ProfileClient? profiles = _profiles;
     final String? token = widget.sessionToken;
@@ -394,11 +395,15 @@ class _ThreadScreenState extends State<ThreadScreen>
     final int request = ++_rulesRequest;
     _rulesRevision = _client.rulesRevision;
     try {
-      final List<ToolRules> tools = await profiles.loadPermissions(token);
+      final PermissionsPage page = await profiles.loadPermissionsPage(token);
       if (!mounted || request != _rulesRequest) return;
       setState(() {
+        _toolRulesByName = <String, ToolRules>{
+          for (final ToolRules tool in page.tools) tool.tool: tool,
+        };
+        _actionPreferences = page.preferences;
         _standingOffers = <String>{
-          for (final ToolRules tool in tools)
+          for (final ToolRules tool in page.tools)
             // Under Owner explicit Approval every call asks the Owner, so
             // a Standing Approval would never apply.
             if (tool.governed &&
@@ -411,8 +416,135 @@ class _ThreadScreenState extends State<ThreadScreen>
     } catch (_) {
       // Without the rules the card offers only Approve and Reject.
       if (!mounted || request != _rulesRequest) return;
-      setState(() => _standingOffers = const <String>{});
+      setState(() {
+        _standingOffers = const <String>{};
+        _toolRulesByName = const <String, ToolRules>{};
+        _actionPreferences = const <ActionPreference>[];
+      });
     }
+  }
+
+  /// Refreshes [approval.policy] against live rules loaded from `/auth/permissions`.
+  ApprovalPolicy? _policyOf(Approval approval) {
+    final ApprovalPolicy? base = approval.policy;
+    if (base == null) return null;
+    final ToolRules? tool = _toolRulesByName[approval.tool];
+    if (tool == null) return base;
+    if (approval.requestedBy != null || !tool.governed) return base;
+    final bool destructive =
+        approval.risk == ApprovalRisk.destructive ||
+        tool.effectiveRisk == 'destructive';
+    final bool canRemember =
+        !destructive &&
+        tool.effectiveRisk == 'write' &&
+        tool.standingAllowed &&
+        !tool.ownerExplicit;
+    final String? rememberReason = canRemember
+        ? null
+        : destructive
+        ? 'Destructive calls always ask and cannot be remembered.'
+        : tool.ownerExplicit
+        ? 'Every call to this Tool asks the Owner.'
+        : !tool.standingAllowed
+        ? "The Owner hasn't allowed Standing Approval for this Tool."
+        : base.rememberUnavailableReason;
+    final ActionPreference? matchingPref = _actionPreferences
+        .where(
+          (ActionPreference p) =>
+              !p.expired &&
+              p.scope.tool == base.scope.tool &&
+              p.scope.agentId == base.scope.agentId &&
+              p.scope.target?.key == base.scope.target?.key &&
+              _sameJson(p.scope.target?.value, base.scope.target?.value) &&
+              _sameJson(p.scope.conditions, base.scope.conditions),
+        )
+        .firstOrNull;
+    final EffectiveRuleSummary defaultRule = tool.ownerExplicit
+        ? EffectiveRuleSummary(
+            effect: EffectiveRuleEffect.askOwner,
+            risk: tool.effectiveRisk,
+            source: EffectiveRuleSource.ownerExplicit,
+            passwordRequired: destructive,
+          )
+        : destructive
+        ? EffectiveRuleSummary(
+            effect: EffectiveRuleEffect.ask,
+            risk: 'destructive',
+            source:
+                tool.ownRisk == 'destructive' &&
+                    (tool.baseline ?? tool.builtInRisk) != 'destructive'
+                ? EffectiveRuleSource.profileRisk
+                : EffectiveRuleSource.ownerBaseline,
+            passwordRequired: true,
+          )
+        : tool.standingAllowed && tool.standingApproval
+        ? const EffectiveRuleSummary(
+            effect: EffectiveRuleEffect.allow,
+            risk: 'write',
+            source: EffectiveRuleSource.broaderStanding,
+            passwordRequired: false,
+          )
+        : EffectiveRuleSummary(
+            effect: EffectiveRuleEffect.ask,
+            risk: tool.effectiveRisk,
+            source:
+                tool.ownRisk == 'write' &&
+                    (tool.baseline ?? tool.builtInRisk) == 'read'
+                ? EffectiveRuleSource.profileRisk
+                : EffectiveRuleSource.ownerBaseline,
+            passwordRequired: false,
+          );
+    final EffectiveRuleSummary effectiveRule =
+        matchingPref?.mode == ActionPreferenceMode.alwaysAsk &&
+            !destructive &&
+            !tool.ownerExplicit
+        ? const EffectiveRuleSummary(
+            effect: EffectiveRuleEffect.ask,
+            risk: 'write',
+            source: EffectiveRuleSource.alwaysAsk,
+            passwordRequired: false,
+          )
+        : matchingPref?.mode == ActionPreferenceMode.remember &&
+              !destructive &&
+              !tool.ownerExplicit &&
+              tool.standingAllowed
+        ? const EffectiveRuleSummary(
+            effect: EffectiveRuleEffect.allow,
+            risk: 'write',
+            source: EffectiveRuleSource.scopedStanding,
+            passwordRequired: false,
+          )
+        : defaultRule;
+    return ApprovalPolicy(
+      effectiveRule: effectiveRule,
+      defaultRule: defaultRule,
+      preference: matchingPref?.mode,
+      preferenceId: matchingPref?.id,
+      scope: base.scope,
+      canRemember: canRemember,
+      rememberUnavailableReason: rememberReason,
+      canAlwaysAsk: base.canAlwaysAsk,
+      alwaysAskUnavailableReason: base.alwaysAskUnavailableReason,
+    );
+  }
+
+  static bool _sameJson(Object? a, Object? b) {
+    if (identical(a, b) || a == b) return true;
+    if (a is List<Object?> && b is List<Object?>) {
+      if (a.length != b.length) return false;
+      for (int i = 0; i < a.length; i += 1) {
+        if (!_sameJson(a[i], b[i])) return false;
+      }
+      return true;
+    }
+    if (a is Map<String, Object?> && b is Map<String, Object?>) {
+      if (a.length != b.length) return false;
+      for (final String key in a.keys) {
+        if (!b.containsKey(key) || !_sameJson(a[key], b[key])) return false;
+      }
+      return true;
+    }
+    return false;
   }
 
   /// How the Agent that asked for [approval] looks to the Profile: one of its
@@ -744,6 +876,7 @@ class _ThreadScreenState extends State<ThreadScreen>
     onBack: onBack,
     onShowAll: onShowAll,
     canAllowFromNowOn: _canAllowFromNowOn,
+    policyOf: _policyOf,
     agentOf: _agentOf,
     attachmentClient: _attachments?.client,
     attachmentOpener: widget.attachmentOpener ?? openAttachmentFile,
@@ -992,6 +1125,83 @@ class _ThreadScreenState extends State<ThreadScreen>
         dataModel: dataModel,
       );
     };
+  }
+
+  void Function(String actionName, Map<String, Object?> dataModel)
+  _shoppingDraftActionHandler(AdaptedShoppingDraft adapted) {
+    return (String actionName, Map<String, Object?> dataModel) {
+      final ShoppingDraftActionBinding? binding = adapted.actions[actionName];
+      if (binding == null) return;
+      unawaited(
+        _sendShoppingListAction(
+          draftId: adapted.draftId,
+          surfaceId: adapted.originalSurfaceId,
+          componentId: binding.componentId,
+          name: binding.name,
+          listId: binding.listId,
+          items: binding.itemsFrom(dataModel),
+        ),
+      );
+    };
+  }
+
+  List<VoiceSurfaceEntry> _voiceSurfaces(
+    ThreadSnapshot? thread, {
+    required bool readOnly,
+  }) {
+    const int maxRecentSurfaces = 10;
+    final List<VoiceSurfaceEntry> entries = <VoiceSurfaceEntry>[];
+    final Set<String> seenIds = <String>{};
+
+    for (int i = _shoppingDrafts.length - 1; i >= 0; i--) {
+      if (entries.length >= maxRecentSurfaces) break;
+      final Map<String, Object?> draft = _shoppingDrafts[i];
+      if (draft['surface'] is! Map) continue;
+      final AdaptedShoppingDraft adapted = adaptShoppingDraftSurface(draft);
+      if (adapted.draftId.isEmpty) continue;
+      final String controllerKey = 'shopping:${adapted.draftId}';
+      if (!seenIds.add(controllerKey)) continue;
+      final A2uiSurfaceController controller = _ensureSurfaceController(
+        controllerKey,
+        adapted.surface,
+      );
+      entries.add(
+        VoiceSurfaceEntry(
+          id: controllerKey,
+          title: _voiceSurfaceTitle(
+            controller.surface,
+            controller.dataModel,
+            fallback: 'Shopping List',
+          ),
+          controller: controller,
+          onAction: readOnly ? null : _shoppingDraftActionHandler(adapted),
+        ),
+      );
+    }
+
+    final List<ThreadMessage> messages =
+        thread?.messages ?? const <ThreadMessage>[];
+    for (int i = messages.length - 1; i >= 0; i--) {
+      if (entries.length >= maxRecentSurfaces) break;
+      final Map<String, Object?>? surface = messages[i].surface;
+      final String? surfaceId = surface?['surfaceId'] as String?;
+      if (surface == null || surfaceId == null) continue;
+      if (!seenIds.add(surfaceId)) continue;
+      final A2uiSurfaceController controller = _ensureSurfaceController(
+        surfaceId,
+        surface,
+      );
+      entries.add(
+        VoiceSurfaceEntry(
+          id: surfaceId,
+          title: _voiceSurfaceTitle(controller.surface, controller.dataModel),
+          controller: controller,
+          onAction: readOnly ? null : _surfaceActionHandler(surfaceId),
+        ),
+      );
+    }
+
+    return entries;
   }
 
   void _openExpandedSurface(
@@ -1814,6 +2024,7 @@ class _ThreadScreenState extends State<ThreadScreen>
                       voice: voice,
                       agent: agent,
                       onEnd: voice.cancel,
+                      surfaces: _voiceSurfaces(thread, readOnly: readOnly),
                       approvals: _waitingApprovals().isEmpty
                           ? null
                           : VoiceSpokenApprovalSection(
@@ -2043,21 +2254,7 @@ class _ThreadScreenState extends State<ThreadScreen>
             key: ValueKey<String>('a2ui-$keyId'),
             surface: adapted.surface,
             controller: controller,
-            onAction: (String actionName, Map<String, Object?> dataModel) {
-              final ShoppingDraftActionBinding? binding =
-                  adapted.actions[actionName];
-              if (binding == null) return;
-              unawaited(
-                _sendShoppingListAction(
-                  draftId: adapted.draftId,
-                  surfaceId: adapted.originalSurfaceId,
-                  componentId: binding.componentId,
-                  name: binding.name,
-                  listId: binding.listId,
-                  items: binding.itemsFrom(dataModel),
-                ),
-              );
-            },
+            onAction: readOnly ? null : _shoppingDraftActionHandler(adapted),
           );
         }
         final ThreadMessage message = messages[index];
@@ -2170,6 +2367,7 @@ class _ThreadScreenState extends State<ThreadScreen>
             approval: approval,
             answering: _client.isAnswering(approval.id),
             canAllowFromNowOn: _canAllowFromNowOn(approval),
+            policyOverride: _policyOf(approval),
             agent: _agentOf(approval),
             attachmentClient: _attachments?.client,
             attachmentOpener: widget.attachmentOpener ?? openAttachmentFile,
@@ -2185,6 +2383,19 @@ class _ThreadScreenState extends State<ThreadScreen>
                   note: note,
                   password: password,
                   allowFromNowOn: allowFromNowOn,
+                ),
+            onAnswerWithPreference:
+                (
+                  ApprovalDecision decision, {
+                  String? note,
+                  String? password,
+                  ApprovalDecisionPreference? preference,
+                }) => _client.answerApproval(
+                  approval,
+                  decision,
+                  note: note,
+                  password: password,
+                  preference: preference,
                 ),
           ),
         ),
@@ -2803,6 +3014,39 @@ String _surfaceCanvasTitle(Map<String, Object?> surface) {
     }
   }
   return 'Canvas';
+}
+
+String _voiceSurfaceTitle(
+  Map<String, Object?> surface,
+  Map<String, Object?> dataModel, {
+  String fallback = 'Surface',
+}) {
+  final String canvasTitle = _surfaceCanvasTitle(surface);
+  if (canvasTitle != 'Canvas') return canvasTitle;
+  final List<Object?> raw =
+      (surface['components'] as List<Object?>?) ?? const <Object?>[];
+  for (final Object? item in raw) {
+    if (item is Map && item['component'] == 'Card') {
+      final Object? title = item['title'];
+      if (title is String && title.trim().isNotEmpty) return title.trim();
+    }
+  }
+  for (final Object? item in raw) {
+    if (item is Map && item['component'] == 'Text') {
+      final Object? rawText = item['text'];
+      if (rawText is String && rawText.trim().isNotEmpty) {
+        return rawText.trim();
+      }
+      if (rawText is Map && rawText['path'] is String) {
+        final Object? val = A2uiSurfaceController.readPath(
+          dataModel,
+          rawText['path']! as String,
+        );
+        if (val is String && val.trim().isNotEmpty) return val.trim();
+      }
+    }
+  }
+  return fallback;
 }
 
 class _ExpandedSurfacePanel extends StatelessWidget {

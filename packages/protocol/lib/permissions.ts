@@ -14,6 +14,79 @@ export const ToolSourceSchema = z.strictObject({
 });
 export type ToolSource = z.infer<typeof ToolSourceSchema>;
 
+/** A stable target identifier extracted from a Tool call's arguments. */
+export const ActionTargetSchema = z.strictObject({
+  key: z.string().min(1),
+  value: z.json(),
+});
+export type ActionTarget = z.infer<typeof ActionTargetSchema>;
+
+/**
+ * Tight scope of an individual action preference:
+ * [Agent, Connector or Module, Tool, stable target identifier, material argument conditions].
+ */
+export const ActionPreferenceScopeSchema = z.strictObject({
+  agentId: AgentIdSchema,
+  agentName: z.string().min(1),
+  source: ToolSourceSchema.exactOptional(),
+  tool: ToolNameSchema,
+  toolLabel: z.string().min(1),
+  target: ActionTargetSchema.nullable(),
+  conditions: z.record(z.string(), z.json()),
+});
+export type ActionPreferenceScope = z.infer<typeof ActionPreferenceScopeSchema>;
+
+/** Stored individual action preference mode: scoped Standing Approval or Always ask. */
+export const ActionPreferenceModeSchema = z.enum(["remember", "always_ask"]);
+export type ActionPreferenceMode = z.infer<typeof ActionPreferenceModeSchema>;
+
+/** Preference choice when deciding or managing an individual action. */
+export const ActionPreferenceChoiceSchema = z.enum(["remember", "always_ask", "use_default"]);
+export type ActionPreferenceChoice = z.infer<typeof ActionPreferenceChoiceSchema>;
+
+/** Why the effective rule for a Tool or scoped action applies. */
+export const EffectiveRuleSourceSchema = z.enum([
+  "owner_baseline",
+  "profile_risk",
+  "owner_explicit",
+  "always_ask",
+  "scoped_standing",
+  "broader_standing",
+]);
+export type EffectiveRuleSource = z.infer<typeof EffectiveRuleSourceSchema>;
+
+/** What the effective rule does for matching calls. */
+export const EffectiveRuleEffectSchema = z.enum(["allow", "ask", "ask_owner"]);
+export type EffectiveRuleEffect = z.infer<typeof EffectiveRuleEffectSchema>;
+
+/** Effective rule summary and whether a password is required. */
+export const EffectiveRuleSummarySchema = z.strictObject({
+  effect: EffectiveRuleEffectSchema,
+  risk: RiskLevelSchema,
+  source: EffectiveRuleSourceSchema,
+  passwordRequired: z.boolean(),
+});
+export type EffectiveRuleSummary = z.infer<typeof EffectiveRuleSummarySchema>;
+
+/** One saved individual action preference for a Profile. */
+export const ActionPreferenceSchema = z.strictObject({
+  id: z.string().min(1),
+  profile: z.string().min(1),
+  /** Whether this preference belongs to the signed-in Profile viewing it. */
+  own: z.boolean().exactOptional(),
+  scopeKey: z.string().regex(/^[0-9a-f]{64}$/),
+  scope: ActionPreferenceScopeSchema,
+  mode: ActionPreferenceModeSchema,
+  unattended: z.boolean(),
+  expiresAt: z.iso.datetime().nullable(),
+  expired: z.boolean(),
+  createdAt: z.iso.datetime(),
+  updatedAt: z.iso.datetime(),
+  effectiveRule: EffectiveRuleSummarySchema,
+  defaultRule: EffectiveRuleSummarySchema,
+});
+export type ActionPreference = z.infer<typeof ActionPreferenceSchema>;
+
 /**
  * One Tool on the Permissions page, with the rules in force for the Profile viewing it. A Tool the
  * daemon doesn't install now, such as one of a disabled Connector, shows as not `available`; one
@@ -83,8 +156,16 @@ export const PermissionsSchema = z.strictObject({
    * with `POST /auth/permissions/regrant-notice`.
    */
   regrantNotice: z.boolean(),
+  /** Saved individual action preferences visible to the signed-in Profile. */
+  preferences: z.array(ActionPreferenceSchema).exactOptional(),
 });
 export type Permissions = z.infer<typeof PermissionsSchema>;
+
+/** `GET /auth/permissions/preferences`: saved individual action preferences. */
+export const ActionPreferencesSchema = z.strictObject({
+  preferences: z.array(ActionPreferenceSchema),
+});
+export type ActionPreferences = z.infer<typeof ActionPreferencesSchema>;
 
 /** The kinds of rule a change can touch. */
 export const RuleKindSchema = z.enum([
@@ -94,6 +175,8 @@ export const RuleKindSchema = z.enum([
   "standing_allowed",
   "standing_approval",
   "standing_unattended",
+  "action_preference",
+  "action_preference_unattended",
   /** The Shopping List's former "automatic" mode, dropped by Alfred when it moved onto these rules. */
   "shopping_list_automatic",
 ]);
@@ -143,6 +226,24 @@ export const RuleChangeRequestSchema = z.discriminatedUnion("kind", [
     tool: ToolNameSchema,
     allowed: z.boolean(),
   }),
+  z.strictObject({
+    kind: z.literal("action_preference"),
+    tool: ToolNameSchema,
+    preferenceId: z.string().min(1).exactOptional(),
+    agentId: AgentIdSchema.exactOptional(),
+    target: ActionTargetSchema.nullable().exactOptional(),
+    conditions: z.record(z.string(), z.json()).exactOptional(),
+    profile: z.string().min(1).exactOptional(),
+    choice: ActionPreferenceChoiceSchema,
+    unattended: z.boolean().exactOptional(),
+    expiresAt: z.iso.datetime().nullable().exactOptional(),
+  }),
+  z.strictObject({
+    kind: z.literal("action_preference_unattended"),
+    tool: ToolNameSchema,
+    preferenceId: z.string().min(1),
+    allowed: z.boolean(),
+  }),
 ]);
 export type RuleChangeRequest = z.infer<typeof RuleChangeRequestSchema>;
 
@@ -173,8 +274,13 @@ export const RuleChangeRefusalCodeSchema = z.enum([
 ]);
 export type RuleChangeRefusalCode = z.infer<typeof RuleChangeRefusalCodeSchema>;
 
-/** A rule's value: a Risk level, a switch, or `null` for the default (built-in or unset). */
-export const RuleValueSchema = z.union([RiskLevelSchema, z.boolean(), z.null()]);
+/** A rule's value: a Risk level, an action preference mode, a switch, or `null` for the default. */
+export const RuleValueSchema = z.union([
+  RiskLevelSchema,
+  ActionPreferenceModeSchema,
+  z.boolean(),
+  z.null(),
+]);
 export type RuleValue = z.infer<typeof RuleValueSchema>;
 
 /** One entry of the append-only rule-change history. */
@@ -189,6 +295,8 @@ export const RuleChangeSchema = z.strictObject({
   profile: z.string().min(1).nullable(),
   from: RuleValueSchema,
   to: RuleValueSchema,
+  /** Scope of an `action_preference` or `action_preference_unattended` change. */
+  scope: ActionPreferenceScopeSchema.exactOptional(),
 });
 export type RuleChange = z.infer<typeof RuleChangeSchema>;
 

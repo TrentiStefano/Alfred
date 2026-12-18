@@ -183,6 +183,12 @@ describe("WebSocket wire protocol contract", () => {
     expect(parseClientMessage(validFixture.client.approvalDecisionAllowFromNowOn)).toEqual(
       validFixture.client.approvalDecisionAllowFromNowOn,
     );
+    expect(parseClientMessage(validFixture.client.approvalDecisionWithPreference)).toEqual(
+      validFixture.client.approvalDecisionWithPreference,
+    );
+    expect(parseDaemonMessage(validFixture.daemon.deltaApprovalWithPolicy)).toEqual(
+      validFixture.daemon.deltaApprovalWithPolicy,
+    );
     expect(parseDaemonMessage(validFixture.daemon.errorStandingUnavailable)).toEqual(
       validFixture.daemon.errorStandingUnavailable,
     );
@@ -370,6 +376,9 @@ describe("WebSocket wire protocol contract", () => {
     );
     expect(parseDaemonMessage(validFixture.daemon.rulesChangedStandingApproval)).toEqual(
       validFixture.daemon.rulesChangedStandingApproval,
+    );
+    expect(parseDaemonMessage(validFixture.daemon.rulesChangedActionPreference)).toEqual(
+      validFixture.daemon.rulesChangedActionPreference,
     );
   });
 

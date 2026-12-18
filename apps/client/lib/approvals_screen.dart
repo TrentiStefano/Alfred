@@ -20,6 +20,7 @@ class ApprovalsScreen extends StatelessWidget {
     required this.onShowAll,
     this.focusId,
     this.canAllowFromNowOn = _never,
+    this.policyOf = _defaultPolicy,
     this.agentOf = _unknown,
     this.attachmentClient,
     this.attachmentOpener = openAttachmentFile,
@@ -30,6 +31,7 @@ class ApprovalsScreen extends StatelessWidget {
   final AttachmentOpener attachmentOpener;
 
   static bool _never(Approval _) => false;
+  static ApprovalPolicy? _defaultPolicy(Approval approval) => approval.policy;
   static AgentAppearance? _unknown(Approval _) => null;
 
   /// How the Agent that asked for [Approval] looks to the Profile, if known.
@@ -42,6 +44,9 @@ class ApprovalsScreen extends StatelessWidget {
 
   /// Whether to offer "Approve and allow from now on" on [Approval]'s card.
   final bool Function(Approval approval) canAllowFromNowOn;
+
+  /// Live-updated [ApprovalPolicy] for [Approval] when available.
+  final ApprovalPolicy? Function(Approval approval) policyOf;
 
   @override
   Widget build(BuildContext context) {
@@ -104,6 +109,7 @@ class ApprovalsScreen extends StatelessWidget {
                         approval: approval,
                         answering: client.isAnswering(approval.id),
                         canAllowFromNowOn: canAllowFromNowOn(approval),
+                        policyOverride: policyOf(approval),
                         agent: agentOf(approval),
                         attachmentClient: attachmentClient,
                         attachmentOpener: attachmentOpener,
@@ -119,6 +125,19 @@ class ApprovalsScreen extends StatelessWidget {
                               note: note,
                               password: password,
                               allowFromNowOn: allowFromNowOn,
+                            ),
+                        onAnswerWithPreference:
+                            (
+                              ApprovalDecision decision, {
+                              String? note,
+                              String? password,
+                              ApprovalDecisionPreference? preference,
+                            }) => client.answerApproval(
+                              approval,
+                              decision,
+                              note: note,
+                              password: password,
+                              preference: preference,
                             ),
                       ),
                     ),

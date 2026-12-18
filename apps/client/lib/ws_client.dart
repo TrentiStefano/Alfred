@@ -800,12 +800,14 @@ class AlfredWsClient extends ChangeNotifier {
   /// `approval` delta, or refuses with an error carrying the same requestId.
   /// Approving a destructive call also sends the Profile's [password].
   /// [allowFromNowOn] also grants the Profile's Standing Approval for the Tool.
+  /// [preference] applies a scoped individual action preference atomically.
   void answerApproval(
     Approval approval,
     ApprovalDecision decision, {
     String? note,
     String? password,
     bool allowFromNowOn = false,
+    ApprovalDecisionPreference? preference,
   }) {
     final WebSocketChannel? channel = _channel;
     if (_disposed || channel == null || !_handshaked) return;
@@ -820,6 +822,7 @@ class AlfredWsClient extends ChangeNotifier {
       note: trimmedNote == null || trimmedNote.isEmpty ? null : trimmedNote,
       password: password == null || password.isEmpty ? null : password,
       allowFromNowOn: allowFromNowOn ? true : null,
+      preference: preference,
     );
     _answering[requestId] = approval.id;
     _approvalErrorMessage = null;

@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type {
   Approval,
   ApprovalDecision,
+  ApprovalDecisionPreference,
   ApprovalRisk,
   ApprovalStatus,
   AttachmentRef,
@@ -163,30 +164,6 @@ interface Row {
   source_ref: string | null;
 }
 
-function toApproval(row: Row): Approval {
-  const delegatedFrom = delegatedFromOf(row.agent_id, row.thread_id);
-  return {
-    id: row.id,
-    agentName: row.saved_agent_name ?? row.agent_name,
-    agentId: row.agent_id,
-    threadId: row.thread_id,
-    ...(delegatedFrom !== undefined ? { delegatedFrom } : {}),
-    tool: row.tool,
-    toolLabel: row.tool_label,
-    risk: row.risk,
-    arguments: JSON.parse(row.arguments) as Record<string, Json>,
-    ...(row.attachments !== null
-      ? { attachments: JSON.parse(row.attachments) as AttachmentRef[] }
-      : {}),
-    digest: row.digest,
-    status: row.status,
-    ...(row.note !== null ? { note: row.note } : {}),
-    createdAt: row.created_at,
-    expiresAt: row.expires_at,
-    ...(row.requested_by !== null ? { requestedBy: row.requested_by } : {}),
-  };
-}
-
 /**
  * Applies an answer to the thing an Approval stands for, inside the answer's transaction:
  * - `"applied"`: done as answered.
@@ -284,7 +261,8 @@ export function createApprovalStore(
     );
     CREATE INDEX IF NOT EXISTS approvals_waiting ON approvals (profile_id, thread_id, status);
   `);
-  const { grantStandingWithin, announceRecorded, ...rules } = createApprovalRules(db, now, catalog);
+  const { grantStandingWithin, applyActionPreferenceWithin, announceRecorded, ...rules } =
+    createApprovalRules(db, now, catalog);
   const columns = new Set(
     (db.prepare("PRAGMA table_info(approvals)").all() as unknown as { name: string }[]).map(
       (column) => column.name,
@@ -329,6 +307,43 @@ export function createApprovalStore(
     db.prepare(`${SELECT} WHERE a.id = ?`).get(id) as unknown as Row | undefined;
   const byCallKey = (callKey: string) =>
     db.prepare(`${SELECT} WHERE a.call_key = ?`).get(callKey) as unknown as Row | undefined;
+
+  function toApproval(row: Row): Approval {
+    const delegatedFrom = delegatedFromOf(row.agent_id, row.thread_id);
+    const args = JSON.parse(row.arguments) as Record<string, Json>;
+    const agentName = row.saved_agent_name ?? row.agent_name;
+    const policy = rules.policyForApproval({
+      profileId: row.profile_id,
+      deciderId: row.decider_id,
+      agentId: row.agent_id,
+      agentName,
+      tool: row.tool,
+      toolLabel: row.tool_label,
+      declared: row.risk,
+      arguments: args,
+    });
+    return {
+      id: row.id,
+      agentName,
+      agentId: row.agent_id,
+      threadId: row.thread_id,
+      ...(delegatedFrom !== undefined ? { delegatedFrom } : {}),
+      tool: row.tool,
+      toolLabel: row.tool_label,
+      risk: row.risk,
+      arguments: args,
+      ...(row.attachments !== null
+        ? { attachments: JSON.parse(row.attachments) as AttachmentRef[] }
+        : {}),
+      digest: row.digest,
+      status: row.status,
+      ...(row.note !== null ? { note: row.note } : {}),
+      createdAt: row.created_at,
+      expiresAt: row.expires_at,
+      ...(row.requested_by !== null ? { requestedBy: row.requested_by } : {}),
+      policy,
+    };
+  }
 
   function insert(
     record: ShownCall &
@@ -422,6 +437,44 @@ export function createApprovalStore(
       } catch {
         // A view that fails to update catches up from its next snapshot.
       }
+    }
+  }
+
+  /**
+   * Applies an individual action preference inside `claim`'s transaction.
+   * Refuses if the Approval was routed from another Profile, or if `remember` is requested on
+   * a rejection or a `destructive` call or when the rules forbid Standing Approval.
+   */
+  function applyPreference(
+    row: Row,
+    deciderId: string,
+    decision: ApprovalDecision,
+    preference: ApprovalDecisionPreference,
+  ): number[] {
+    if (row.profile_id !== deciderId) {
+      throw new ApprovalRefusal("approval_standing_unavailable");
+    }
+    if (preference.choice === "remember" && (decision !== "approve" || row.risk !== "write")) {
+      throw new ApprovalRefusal("approval_standing_unavailable");
+    }
+    try {
+      return applyActionPreferenceWithin({
+        profileId: deciderId,
+        agentId: row.agent_id,
+        agentName: row.saved_agent_name ?? row.agent_name,
+        tool: row.tool,
+        toolLabel: row.tool_label,
+        declared: row.risk,
+        arguments: JSON.parse(row.arguments) as Record<string, Json>,
+        choice: preference.choice,
+        ...(preference.unattended === undefined ? {} : { unattended: preference.unattended }),
+        ...(preference.expiresAt === undefined ? {} : { expiresAt: preference.expiresAt }),
+      });
+    } catch (error) {
+      if (error instanceof RuleChangeRefusal) {
+        throw new ApprovalRefusal("approval_standing_unavailable");
+      }
+      throw error;
     }
   }
 
@@ -761,12 +814,13 @@ export function createApprovalStore(
         decision: ApprovalDecision;
         note?: string;
         allowFromNowOn?: boolean;
+        preference?: ApprovalDecisionPreference;
       },
       checks: { passwordVerified: boolean },
     ): ClaimedAnswer & { source: ApprovalSource } {
       db.exec("BEGIN IMMEDIATE");
       let claimed: ClaimedAnswer & { source: ApprovalSource };
-      let granted: number | undefined;
+      const grantedIds: number[] = [];
       try {
         const row = byId(answer.approvalId);
         if (row?.decider_id !== deciderId || row.status !== "pending" || isDue(row)) {
@@ -780,8 +834,15 @@ export function createApprovalStore(
         ) {
           throw new ApprovalRefusal("approval_password_required");
         }
+        if (answer.allowFromNowOn === true && answer.preference !== undefined) {
+          throw new ApprovalRefusal("approval_standing_unavailable");
+        }
         if (answer.allowFromNowOn === true) {
-          granted = grantStanding(row, deciderId, answer.decision);
+          const granted = grantStanding(row, deciderId, answer.decision);
+          if (granted !== undefined) grantedIds.push(granted);
+        }
+        if (answer.preference !== undefined) {
+          grantedIds.push(...applyPreference(row, deciderId, answer.decision, answer.preference));
         }
         const settler = row.source_ref === null ? undefined : settlers.get(row.source);
         const outcome =
@@ -807,7 +868,7 @@ export function createApprovalStore(
         throw error;
       }
       announce(claimed.approval, deciderId);
-      announceRecorded(granted);
+      for (const id of grantedIds) announceRecorded(id);
       return claimed;
     },
   };

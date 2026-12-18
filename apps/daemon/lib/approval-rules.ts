@@ -1,17 +1,153 @@
+import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { RiskLevel } from "@alfred/plugin-sdk";
-import type {
-  ApprovalRisk,
-  RuleChange,
-  RuleChangeRefusalCode,
-  RuleChangeRequest,
-  RuleKind,
-  RuleValue,
-  StandingCall,
-  ToolRules,
+import {
+  DEFAULT_MAIN_AGENT_NAME,
+  type ActionPreference,
+  type ActionPreferenceChoice,
+  type ActionPreferenceMode,
+  type ActionPreferenceScope,
+  type ActionTarget,
+  type ApprovalPolicy,
+  type ApprovalRisk,
+  type EffectiveRuleSource,
+  type EffectiveRuleSummary,
+  type RuleChange,
+  type RuleChangeRefusalCode,
+  type RuleChangeRequest,
+  type RuleKind,
+  type RuleValue,
+  type StandingCall,
+  type ToolRules,
+  type ToolSource,
 } from "@alfred/protocol";
 import type { ToolCatalog } from "./tool-catalog.ts";
-import { OWNER_ID, type AgentOrigin } from "./agent-config.ts";
+import { MAIN_AGENT_ID, OWNER_ID, type AgentOrigin } from "./agent-config.ts";
+
+export type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
+
+/** Keys checked in priority order to extract a call's stable target identifier. */
+const TARGET_ID_KEYS = [
+  "entity_id",
+  "entityId",
+  "document_id",
+  "documentId",
+  "event_id",
+  "eventId",
+  "todo_id",
+  "todoId",
+  "contact_id",
+  "contactId",
+  "calendar_id",
+  "calendarId",
+  "list_id",
+  "listId",
+  "trigger_id",
+  "triggerId",
+  "attachment_id",
+  "attachmentId",
+  "target_id",
+  "targetId",
+  "resource_id",
+  "resourceId",
+  "object_id",
+  "objectId",
+  "id",
+  "uid",
+  "href",
+  "uri",
+  "url",
+  "path",
+  "file_path",
+  "filePath",
+  "documents",
+  "target",
+  "resource",
+  "list",
+  "calendar",
+  "addressbook",
+  "device",
+] as const;
+
+export function canonicalJson(value: unknown): Json {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+    return value;
+  }
+  if (Array.isArray(value)) return value.map(canonicalJson);
+  if (typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    return Object.fromEntries(
+      Object.keys(record)
+        .sort()
+        .filter((key) => record[key] !== undefined)
+        .map((key) => [key, canonicalJson(record[key])]),
+    );
+  }
+  if (typeof value === "bigint") return value.toString();
+  return null;
+}
+
+function isNonEmptyTarget(value: Json): boolean {
+  if (value === null || value === "") return false;
+  if (Array.isArray(value)) return value.length > 0;
+  return true;
+}
+
+/**
+ * Extracts a stable target identifier and material argument conditions from a call's arguments.
+ * Never widens scope: every non-target argument remains in `conditions`.
+ */
+export function extractTargetAndConditions(args: Record<string, unknown>): {
+  target: ActionTarget | null;
+  conditions: Record<string, Json>;
+} {
+  const normalized = canonicalJson(args);
+  const record =
+    normalized !== null && typeof normalized === "object" && !Array.isArray(normalized)
+      ? normalized
+      : {};
+  let targetKey: string | undefined;
+  for (const candidate of TARGET_ID_KEYS) {
+    if (Object.hasOwn(record, candidate)) {
+      const value = record[candidate];
+      if (value !== undefined && isNonEmptyTarget(value)) {
+        targetKey = candidate;
+        break;
+      }
+    }
+  }
+  const target: ActionTarget | null =
+    targetKey === undefined ? null : { key: targetKey, value: record[targetKey] ?? null };
+  const conditions: Record<string, Json> = {};
+  for (const key of Object.keys(record).sort()) {
+    if (key === targetKey) continue;
+    const value = record[key];
+    if (value !== undefined) conditions[key] = value;
+  }
+  return { target, conditions };
+}
+
+export function scopeKeyOf(scope: {
+  agentId: string;
+  tool: string;
+  target: ActionTarget | null;
+  conditions: Record<string, Json>;
+}): string {
+  const payload = canonicalJson({
+    agentId: scope.agentId,
+    tool: scope.tool,
+    target: scope.target,
+    conditions: scope.conditions,
+  });
+  return createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+}
+
+/** Optional call context used by `route` to match scoped individual action preferences. */
+export interface ApprovalRouteContext {
+  agentId?: string;
+  arguments?: Record<string, unknown>;
+}
 
 /**
  * What a Tool call needs before it runs, decided when the call reaches its gate: nothing, or an
@@ -99,6 +235,39 @@ interface HistoryRow {
   from_value: string;
   to_value: string;
   target_id: string | null;
+  scope_json: string | null;
+}
+
+interface ActionPreferenceRow {
+  id: string;
+  profile_id: string;
+  agent_id: string;
+  source_kind: "module" | "connector" | null;
+  source_name: string | null;
+  tool: string;
+  scope_key: string;
+  target_key: string | null;
+  target_value: string | null;
+  conditions: string;
+  preference: ActionPreferenceMode;
+  unattended: number;
+  expires_at: string | null;
+  grant_change_id: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ActionPreferenceDecisionInput {
+  profileId: string;
+  agentId: string;
+  agentName: string;
+  tool: string;
+  toolLabel: string;
+  declared: RiskLevel;
+  arguments: Record<string, unknown>;
+  choice: ActionPreferenceChoice;
+  unattended?: boolean | undefined;
+  expiresAt?: string | null | undefined;
 }
 
 /**
@@ -145,8 +314,30 @@ export function createApprovalRules(
       kind TEXT NOT NULL,
       profile_id TEXT,
       from_value TEXT NOT NULL,
-      to_value TEXT NOT NULL
+      to_value TEXT NOT NULL,
+      scope_json TEXT
     );
+    CREATE TABLE IF NOT EXISTS action_preferences (
+      id TEXT PRIMARY KEY,
+      profile_id TEXT NOT NULL,
+      agent_id TEXT NOT NULL,
+      source_kind TEXT,
+      source_name TEXT,
+      tool TEXT NOT NULL,
+      scope_key TEXT NOT NULL,
+      target_key TEXT,
+      target_value TEXT,
+      conditions TEXT NOT NULL,
+      preference TEXT NOT NULL CHECK (preference IN ('remember', 'always_ask')),
+      unattended INTEGER NOT NULL DEFAULT 0,
+      expires_at TEXT,
+      grant_change_id INTEGER,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE (profile_id, scope_key)
+    );
+    CREATE INDEX IF NOT EXISTS action_preferences_lookup
+      ON action_preferences (profile_id, tool, agent_id);
   `);
   const standingColumns = new Set(
     (
@@ -157,6 +348,16 @@ export function createApprovalRules(
   );
   if (!standingColumns.has("unattended")) {
     db.exec("ALTER TABLE tool_standing_approvals ADD COLUMN unattended INTEGER NOT NULL DEFAULT 0");
+  }
+  const historyColumns = new Set(
+    (
+      db.prepare("PRAGMA table_info(rule_changes)").all() as unknown as {
+        name: string;
+      }[]
+    ).map((column) => column.name),
+  );
+  if (!historyColumns.has("scope_json")) {
+    db.exec("ALTER TABLE rule_changes ADD COLUMN scope_json TEXT");
   }
 
   const listeners = new Set<RuleListener>();
@@ -250,6 +451,7 @@ export function createApprovalRules(
       .prepare(
         `SELECT tool FROM tool_risk_levels UNION SELECT tool FROM tool_owner_explicit
          UNION SELECT tool FROM tool_standing_approvals UNION SELECT tool FROM tool_standing_allowed
+         UNION SELECT tool FROM action_preferences
          ORDER BY tool`,
       )
       .all() as unknown as { tool: string }[];
@@ -312,12 +514,14 @@ export function createApprovalRules(
   const historySelect = `
     SELECT c.id, c.at, CASE WHEN c.actor_id IS NULL THEN NULL ELSE COALESCE(a.username, c.actor_id) END AS actor,
       c.tool, c.kind, CASE WHEN c.profile_id IS NULL THEN NULL ELSE COALESCE(p.username, c.profile_id) END AS profile,
-      c.from_value, c.to_value, c.profile_id AS target_id
+      c.from_value, c.to_value, c.profile_id AS target_id, c.scope_json
     FROM rule_changes c
     LEFT JOIN profiles a ON a.id = c.actor_id
     LEFT JOIN profiles p ON p.id = c.profile_id`;
 
   function toChange(row: HistoryRow): RuleChange {
+    const scope =
+      row.scope_json === null ? undefined : (JSON.parse(row.scope_json) as ActionPreferenceScope);
     return {
       id: row.id,
       at: row.at,
@@ -327,6 +531,7 @@ export function createApprovalRules(
       profile: row.profile,
       from: JSON.parse(row.from_value) as RuleValue,
       to: JSON.parse(row.to_value) as RuleValue,
+      ...(scope === undefined ? {} : { scope }),
     };
   }
 
@@ -338,11 +543,12 @@ export function createApprovalRules(
     profileId: string | null,
     from: RuleValue,
     to: RuleValue,
+    scope?: ActionPreferenceScope,
   ): number {
     const inserted = db
       .prepare(
-        `INSERT INTO rule_changes (at, actor_id, tool, kind, profile_id, from_value, to_value)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO rule_changes (at, actor_id, tool, kind, profile_id, from_value, to_value, scope_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         new Date(now()).toISOString(),
@@ -352,8 +558,408 @@ export function createApprovalRules(
         profileId,
         JSON.stringify(from),
         JSON.stringify(to),
+        scope === undefined ? null : JSON.stringify(scope),
       );
     return Number(inserted.lastInsertRowid);
+  }
+
+  function usernameOf(profileId: string): string {
+    const row = db.prepare("SELECT username FROM profiles WHERE id = ?").get(profileId) as
+      { username: string } | undefined;
+    return row?.username ?? profileId;
+  }
+
+  function agentNameOf(profileId: string, agentId: string): string {
+    const row = db
+      .prepare("SELECT name FROM agent_appearances WHERE profile_id = ? AND agent_id = ?")
+      .get(profileId, agentId) as { name: string } | undefined;
+    if (row !== undefined) return row.name;
+    return agentId === MAIN_AGENT_ID ? DEFAULT_MAIN_AGENT_NAME : agentId;
+  }
+
+  function isPreferenceExpired(row: Pick<ActionPreferenceRow, "expires_at">): boolean {
+    return row.expires_at !== null && Date.parse(row.expires_at) <= now();
+  }
+
+  function sourceOfTool(tool: string, fallback?: ToolSource): ToolSource | undefined {
+    return catalog.get(tool)?.source ?? fallback;
+  }
+
+  function scopeOfRow(row: ActionPreferenceRow): ActionPreferenceScope {
+    const entry = catalog.get(row.tool);
+    const source =
+      entry?.source ??
+      (row.source_kind !== null && row.source_name !== null
+        ? { kind: row.source_kind, name: row.source_name }
+        : undefined);
+    const target: ActionTarget | null =
+      row.target_key === null || row.target_value === null
+        ? null
+        : { key: row.target_key, value: JSON.parse(row.target_value) as Json };
+    return {
+      agentId: row.agent_id,
+      agentName: agentNameOf(row.profile_id, row.agent_id),
+      ...(source === undefined ? {} : { source }),
+      tool: row.tool,
+      toolLabel: entry?.label ?? row.tool,
+      target,
+      conditions: JSON.parse(row.conditions) as Record<string, Json>,
+    };
+  }
+
+  function buildScope(params: {
+    profileId: string;
+    agentId: string;
+    agentName?: string;
+    tool: string;
+    toolLabel?: string;
+    target: ActionTarget | null;
+    conditions: Record<string, Json>;
+    fallbackSource?: ToolSource;
+  }): ActionPreferenceScope {
+    const entry = catalog.get(params.tool);
+    const source = sourceOfTool(params.tool, params.fallbackSource);
+    return {
+      agentId: params.agentId,
+      agentName: params.agentName ?? agentNameOf(params.profileId, params.agentId),
+      ...(source === undefined ? {} : { source }),
+      tool: params.tool,
+      toolLabel: params.toolLabel ?? entry?.label ?? params.tool,
+      target: params.target,
+      conditions: params.conditions,
+    };
+  }
+
+  function findExactPreference(
+    profileId: string,
+    scopeKey: string,
+  ): ActionPreferenceRow | undefined {
+    return db
+      .prepare("SELECT * FROM action_preferences WHERE profile_id = ? AND scope_key = ?")
+      .get(profileId, scopeKey) as unknown as ActionPreferenceRow | undefined;
+  }
+
+  function findPreferenceById(id: string): ActionPreferenceRow | undefined {
+    return db.prepare("SELECT * FROM action_preferences WHERE id = ?").get(id) as unknown as
+      ActionPreferenceRow | undefined;
+  }
+
+  function matchesAlwaysAskRow(row: ActionPreferenceRow, args: Record<string, unknown>): boolean {
+    if (isPreferenceExpired(row)) return false;
+    if (row.target_key !== null) {
+      if (!Object.hasOwn(args, row.target_key)) return false;
+      if (JSON.stringify(canonicalJson(args[row.target_key])) !== row.target_value) return false;
+    }
+    const conditions = JSON.parse(row.conditions) as Record<string, Json>;
+    for (const [key, expected] of Object.entries(conditions)) {
+      if (!Object.hasOwn(args, key)) return false;
+      if (JSON.stringify(canonicalJson(args[key])) !== JSON.stringify(expected)) return false;
+    }
+    return true;
+  }
+
+  function findMatchingAlwaysAsk(
+    profileId: string,
+    tool: string,
+    agentId: string,
+    args: Record<string, unknown>,
+  ): ActionPreferenceRow | undefined {
+    const rows = db
+      .prepare(
+        `SELECT * FROM action_preferences
+         WHERE profile_id = ? AND tool = ? AND agent_id = ? AND preference = 'always_ask'
+         ORDER BY updated_at DESC, id DESC`,
+      )
+      .all(profileId, tool, agentId) as unknown as ActionPreferenceRow[];
+    return rows.find((row) => matchesAlwaysAskRow(row, args));
+  }
+
+  function findMatchingScopedStanding(
+    profileId: string,
+    tool: string,
+    agentId: string,
+    args: Record<string, unknown>,
+    unattended: boolean,
+  ): ActionPreferenceRow | undefined {
+    const { target, conditions } = extractTargetAndConditions(args);
+    const key = scopeKeyOf({ agentId, tool, target, conditions });
+    const row = db
+      .prepare(
+        "SELECT * FROM action_preferences WHERE profile_id = ? AND scope_key = ? AND preference = 'remember'",
+      )
+      .get(profileId, key) as unknown as ActionPreferenceRow | undefined;
+    if (row === undefined || isPreferenceExpired(row)) return undefined;
+    if (unattended && row.unattended !== 1) return undefined;
+    return row;
+  }
+
+  function computeDefaultRule(
+    profileId: string,
+    tool: string,
+    declared: RiskLevel,
+    unattended: boolean,
+  ): EffectiveRuleSummary {
+    const risk = effectiveRisk(profileId, tool, declared);
+    const base = baseline(tool) ?? declared;
+    const own = ownRisk(tool, profileId);
+    const raisedByProfile = own !== null && RISK_ORDER[own] > RISK_ORDER[base];
+    const riskSource: EffectiveRuleSource = raisedByProfile ? "profile_risk" : "owner_baseline";
+    if (risk === "read") {
+      return { effect: "allow", risk, source: riskSource, passwordRequired: false };
+    }
+    if (ownerExplicit(tool)) {
+      return {
+        effect: "ask_owner",
+        risk,
+        source: "owner_explicit",
+        passwordRequired: risk === "destructive",
+      };
+    }
+    if (risk === "destructive") {
+      return { effect: "ask", risk, source: riskSource, passwordRequired: true };
+    }
+    if (
+      standingAllowed(tool) &&
+      hasStanding(profileId, tool) &&
+      (!unattended || hasStandingUnattended(profileId, tool))
+    ) {
+      return { effect: "allow", risk, source: "broader_standing", passwordRequired: false };
+    }
+    return { effect: "ask", risk, source: riskSource, passwordRequired: false };
+  }
+
+  function computeEffectiveRuleFromMatches(
+    profileId: string,
+    tool: string,
+    declared: RiskLevel,
+    unattended: boolean,
+    alwaysAskMatch: ActionPreferenceRow | undefined,
+    scopedStandingMatch: ActionPreferenceRow | undefined,
+  ): EffectiveRuleSummary {
+    const baseRule = computeDefaultRule(profileId, tool, declared, unattended);
+    if (baseRule.risk !== "write" || baseRule.effect === "ask_owner") return baseRule;
+    if (alwaysAskMatch !== undefined) {
+      return { effect: "ask", risk: "write", source: "always_ask", passwordRequired: false };
+    }
+    if (scopedStandingMatch !== undefined && standingAllowed(tool)) {
+      return { effect: "allow", risk: "write", source: "scoped_standing", passwordRequired: false };
+    }
+    return baseRule;
+  }
+
+  function toActionPreference(row: ActionPreferenceRow, viewerId: string): ActionPreference {
+    const declared = declaredRisk(row.tool);
+    const expired = isPreferenceExpired(row);
+    const defaultRule = computeDefaultRule(row.profile_id, row.tool, declared, false);
+    const effectiveRule = computeEffectiveRuleFromMatches(
+      row.profile_id,
+      row.tool,
+      declared,
+      false,
+      row.preference === "always_ask" && !expired ? row : undefined,
+      row.preference === "remember" && !expired ? row : undefined,
+    );
+    return {
+      id: row.id,
+      profile: usernameOf(row.profile_id),
+      own: row.profile_id === viewerId,
+      scopeKey: row.scope_key,
+      scope: scopeOfRow(row),
+      mode: row.preference,
+      unattended: row.unattended === 1,
+      expiresAt: row.expires_at,
+      expired,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      effectiveRule,
+      defaultRule,
+    };
+  }
+
+  function validatePreferenceRemember(
+    profileId: string,
+    tool: string,
+    declared: RiskLevel,
+    expiresAt: string | null | undefined,
+  ): void {
+    if (ownerExplicit(tool)) throw new RuleChangeRefusal("rule_not_allowed");
+    if (!standingAllowed(tool)) throw new RuleChangeRefusal("rule_not_allowed");
+    const risk = effectiveRisk(profileId, tool, declared);
+    if (risk === "destructive") throw new RuleChangeRefusal("rule_destructive_standing");
+    refuseForRead(risk);
+    if (expiresAt !== undefined && expiresAt !== null) {
+      const ts = Date.parse(expiresAt);
+      if (Number.isNaN(ts) || ts <= now()) {
+        throw new RuleChangeRefusal("invalid_rule_change");
+      }
+    }
+  }
+
+  /**
+   * Upserts or removes an individual action preference inside the caller's transaction.
+   * Returns every recorded `rule_changes` id (up to two when `remember` also sets `unattended`).
+   */
+  function writeActionPreference(params: {
+    actor: RuleActor;
+    profileId: string;
+    scope: ActionPreferenceScope;
+    declared: RiskLevel;
+    choice: ActionPreferenceChoice;
+    unattended?: boolean | undefined;
+    expiresAt?: string | null | undefined;
+    existingRow?: ActionPreferenceRow | undefined;
+  }): { recorded: number[]; preferenceId?: string } {
+    const scopeKey = scopeKeyOf({
+      agentId: params.scope.agentId,
+      tool: params.scope.tool,
+      target: params.scope.target,
+      conditions: params.scope.conditions,
+    });
+    const existing = params.existingRow ?? findExactPreference(params.profileId, scopeKey);
+    const actorId = params.actor === "alfred" ? undefined : params.actor.id;
+
+    if (params.choice === "use_default") {
+      if (existing === undefined) return { recorded: [] };
+      if (actorId !== undefined && actorId !== params.profileId) {
+        ownerOnly(params.actor);
+        if (existing.preference !== "remember") {
+          throw new RuleChangeRefusal("rule_not_allowed");
+        }
+      }
+      db.prepare("DELETE FROM action_preferences WHERE id = ?").run(existing.id);
+      const recorded = [
+        record(
+          params.actor,
+          params.scope.tool,
+          "action_preference",
+          params.profileId,
+          existing.preference,
+          null,
+          params.scope,
+        ),
+      ];
+      return { recorded };
+    }
+
+    if (actorId !== undefined && actorId !== params.profileId) {
+      throw new RuleChangeRefusal("rule_not_allowed");
+    }
+
+    const risk = effectiveRisk(params.profileId, params.scope.tool, params.declared);
+    refuseForRead(risk);
+
+    if (params.choice === "remember") {
+      validatePreferenceRemember(
+        params.profileId,
+        params.scope.tool,
+        params.declared,
+        params.expiresAt,
+      );
+    }
+
+    const nowIso = new Date(now()).toISOString();
+    const targetMode: ActionPreferenceMode = params.choice;
+    const nextUnattended = targetMode === "remember" && params.unattended === true ? 1 : 0;
+    const nextExpiresAt =
+      targetMode === "remember" ? (params.expiresAt ?? existing?.expires_at ?? null) : null;
+    const prevMode: RuleValue = existing?.preference ?? null;
+    const prevUnattended = existing?.unattended === 1;
+    const sameMode = existing?.preference === targetMode;
+    const sameExpires = (existing?.expires_at ?? null) === nextExpiresAt;
+    const sameUnattended = prevUnattended === (nextUnattended === 1);
+    if (sameMode && sameExpires && sameUnattended) {
+      return { recorded: [], preferenceId: existing.id };
+    }
+
+    const prefId = existing?.id ?? `apref-${randomUUID()}`;
+    const recorded: number[] = [];
+    let grantChangeId: number | null =
+      targetMode === "remember" ? (existing?.grant_change_id ?? null) : null;
+
+    if (!sameMode || targetMode === "remember") {
+      const changeId = record(
+        params.actor,
+        params.scope.tool,
+        "action_preference",
+        params.profileId,
+        prevMode,
+        targetMode,
+        params.scope,
+      );
+      recorded.push(changeId);
+      if (targetMode === "remember") grantChangeId = changeId;
+    }
+
+    if (targetMode === "remember" && nextUnattended === 1 && !prevUnattended) {
+      recorded.push(
+        record(
+          params.actor,
+          params.scope.tool,
+          "action_preference_unattended",
+          params.profileId,
+          false,
+          true,
+          params.scope,
+        ),
+      );
+    }
+
+    const targetKey = params.scope.target?.key ?? null;
+    const targetValue =
+      params.scope.target === null
+        ? null
+        : JSON.stringify(canonicalJson(params.scope.target.value));
+    const conditionsJson = JSON.stringify(canonicalJson(params.scope.conditions));
+    const source = params.scope.source;
+
+    if (existing === undefined) {
+      db.prepare(
+        `INSERT INTO action_preferences
+           (id, profile_id, agent_id, source_kind, source_name, tool, scope_key,
+            target_key, target_value, conditions, preference, unattended, expires_at,
+            grant_change_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        prefId,
+        params.profileId,
+        params.scope.agentId,
+        source?.kind ?? null,
+        source?.name ?? null,
+        params.scope.tool,
+        scopeKey,
+        targetKey,
+        targetValue,
+        conditionsJson,
+        targetMode,
+        nextUnattended,
+        nextExpiresAt,
+        grantChangeId,
+        nowIso,
+        nowIso,
+      );
+    } else {
+      db.prepare(
+        `UPDATE action_preferences
+         SET source_kind = COALESCE(?, source_kind),
+             source_name = COALESCE(?, source_name),
+             preference = ?,
+             unattended = ?,
+             expires_at = ?,
+             grant_change_id = ?,
+             updated_at = ?
+         WHERE id = ?`,
+      ).run(
+        source?.kind ?? null,
+        source?.name ?? null,
+        targetMode,
+        nextUnattended,
+        nextExpiresAt,
+        grantChangeId,
+        nowIso,
+        prefId,
+      );
+    }
+    return { recorded, preferenceId: prefId };
   }
 
   /** Applies `request` and returns the history row, or `undefined` when nothing changed. */
@@ -445,6 +1051,94 @@ export function createApprovalRules(
         ).run(request.allowed ? 1 : 0, actor.id, request.tool);
         return record(actor, request.tool, "standing_unattended", actor.id, from, request.allowed);
       }
+      case "action_preference": {
+        let existingRow: ActionPreferenceRow | undefined;
+        let profileId: string;
+        let scope: ActionPreferenceScope;
+        if (request.preferenceId !== undefined) {
+          existingRow = findPreferenceById(request.preferenceId);
+          if (existingRow === undefined || existingRow.tool !== request.tool) {
+            throw new RuleChangeRefusal("invalid_rule_change");
+          }
+          profileId = existingRow.profile_id;
+          scope = scopeOfRow(existingRow);
+        } else {
+          if (request.agentId === undefined) throw new RuleChangeRefusal("invalid_rule_change");
+          const targetId =
+            request.profile === undefined
+              ? actor === "alfred"
+                ? undefined
+                : actor.id
+              : profileIdOf(request.profile);
+          if (targetId === undefined) throw new RuleChangeRefusal("invalid_rule_change");
+          profileId = targetId;
+          const normalizedTarget: ActionTarget | null =
+            request.target === undefined || request.target === null
+              ? null
+              : {
+                  key: request.target.key,
+                  value: canonicalJson(request.target.value),
+                };
+          const normalizedConditions = canonicalJson(request.conditions ?? {}) as Record<
+            string,
+            Json
+          >;
+          scope = buildScope({
+            profileId,
+            agentId: request.agentId,
+            tool: request.tool,
+            target: normalizedTarget,
+            conditions: normalizedConditions,
+          });
+        }
+        const { recorded } = writeActionPreference({
+          actor,
+          profileId,
+          scope,
+          declared: declaredRisk(request.tool),
+          choice: request.choice,
+          unattended: request.unattended,
+          expiresAt: request.expiresAt,
+          existingRow,
+        });
+        return recorded.at(-1);
+      }
+      case "action_preference_unattended": {
+        if (actor === "alfred") throw new RuleChangeRefusal("rule_not_allowed");
+        const existing = findPreferenceById(request.preferenceId);
+        if (
+          existing === undefined ||
+          existing.tool !== request.tool ||
+          existing.profile_id !== actor.id ||
+          existing.preference !== "remember"
+        ) {
+          throw new RuleChangeRefusal("invalid_rule_change");
+        }
+        const from = existing.unattended === 1;
+        if (from === request.allowed) return undefined;
+        if (request.allowed) {
+          validatePreferenceRemember(
+            actor.id,
+            request.tool,
+            declaredRisk(request.tool),
+            existing.expires_at,
+          );
+        }
+        db.prepare("UPDATE action_preferences SET unattended = ?, updated_at = ? WHERE id = ?").run(
+          request.allowed ? 1 : 0,
+          new Date(now()).toISOString(),
+          existing.id,
+        );
+        return record(
+          actor,
+          request.tool,
+          "action_preference_unattended",
+          actor.id,
+          from,
+          request.allowed,
+          scopeOfRow(existing),
+        );
+      }
     }
   }
 
@@ -527,6 +1221,11 @@ export function createApprovalRules(
    * force when each call runs. Returns the Tool's rules as `actor` now sees them.
    */
   function change(actor: RuleActor, request: RuleChangeRequest): StoredToolRules {
+    const beforeId = (
+      db.prepare("SELECT COALESCE(MAX(id), 0) AS maxId FROM rule_changes").get() as {
+        maxId: number;
+      }
+    ).maxId;
     db.exec("BEGIN IMMEDIATE");
     let recorded: number | undefined;
     try {
@@ -536,7 +1235,12 @@ export function createApprovalRules(
       db.exec("ROLLBACK");
       throw error;
     }
-    announceRecorded(recorded);
+    if (recorded !== undefined) {
+      const rows = db
+        .prepare(`${historySelect} WHERE c.id > ? ORDER BY c.id`)
+        .all(beforeId) as unknown as HistoryRow[];
+      for (const row of rows) announce(toChange(row), row.target_id);
+    }
     return rulesOf(request.tool, actor === "alfred" ? OWNER_ID : actor.id);
   }
 
@@ -657,16 +1361,200 @@ export function createApprovalRules(
     },
 
     /**
-     * Decides, when the call runs, whether `profileId`'s call to `tool` needs an Approval and from
-     * whom. The Owner's explicit rule always asks the Owner. A Standing Approval covers a `write`
-     * call only while the Owner allows Standing Approval for the Tool, and in unattended runs
-     * (Triggers and Follow-ups) only when the Profile enabled that option. A `destructive` call
-     * always asks, and no Standing Approval covers it.
+     * Applies an individual action preference inside the caller's transaction (`claim`).
+     * Returns the recorded `rule_changes` ids to announce once the transaction commits.
      */
-    route(profileId: string, tool: string, declared: RiskLevel, unattended = false): ApprovalRoute {
+    applyActionPreferenceWithin: (input: ActionPreferenceDecisionInput): number[] => {
+      if (!known(input.tool)) throw new RuleChangeRefusal("rule_unknown_tool");
+      if (catalog.get(input.tool) !== undefined && !catalog.isGoverned(input.tool)) {
+        throw new RuleChangeRefusal("rule_not_governed");
+      }
+      const { target, conditions } = extractTargetAndConditions(input.arguments);
+      const scope = buildScope({
+        profileId: input.profileId,
+        agentId: input.agentId,
+        agentName: input.agentName,
+        tool: input.tool,
+        toolLabel: input.toolLabel,
+        target,
+        conditions,
+      });
+      return writeActionPreference({
+        actor: { id: input.profileId, owner: input.profileId === OWNER_ID },
+        profileId: input.profileId,
+        scope,
+        declared: input.declared,
+        choice: input.choice,
+        unattended: input.unattended,
+        expiresAt: input.expiresAt,
+      }).recorded;
+    },
+
+    /**
+     * Computes the live policy, scope, and permitted preference choices for an Approval card.
+     */
+    policyForApproval(params: {
+      profileId: string;
+      deciderId: string;
+      agentId: string;
+      agentName: string;
+      tool: string;
+      toolLabel: string;
+      declared: RiskLevel;
+      arguments: Record<string, unknown>;
+    }): ApprovalPolicy {
+      const { target, conditions } = extractTargetAndConditions(params.arguments);
+      const scope = buildScope({
+        profileId: params.profileId,
+        agentId: params.agentId,
+        agentName: params.agentName,
+        tool: params.tool,
+        toolLabel: params.toolLabel,
+        target,
+        conditions,
+      });
+      const exactKey = scopeKeyOf({
+        agentId: params.agentId,
+        tool: params.tool,
+        target,
+        conditions,
+      });
+      const exactPref = findExactPreference(params.profileId, exactKey);
+      const activeExact =
+        exactPref !== undefined && !isPreferenceExpired(exactPref) ? exactPref : undefined;
+      const alwaysAskMatch = findMatchingAlwaysAsk(
+        params.profileId,
+        params.tool,
+        params.agentId,
+        params.arguments,
+      );
+      const scopedStandingMatch = findMatchingScopedStanding(
+        params.profileId,
+        params.tool,
+        params.agentId,
+        params.arguments,
+        false,
+      );
+      const defaultRule = computeDefaultRule(params.profileId, params.tool, params.declared, false);
+      const effectiveRule = computeEffectiveRuleFromMatches(
+        params.profileId,
+        params.tool,
+        params.declared,
+        false,
+        alwaysAskMatch,
+        scopedStandingMatch,
+      );
+      const entry = catalog.get(params.tool);
+      const governed = entry === undefined || catalog.isGoverned(params.tool);
+      const routed = params.profileId !== params.deciderId;
+      const risk = effectiveRisk(params.profileId, params.tool, params.declared);
+
+      let canRemember = true;
+      let rememberUnavailableReason: string | undefined;
+      let canAlwaysAsk = true;
+      let alwaysAskUnavailableReason: string | undefined;
+
+      if (routed) {
+        canRemember = false;
+        rememberUnavailableReason = "Approvals routed from another Profile cannot be remembered.";
+        canAlwaysAsk = false;
+        alwaysAskUnavailableReason =
+          "Approvals routed from another Profile keep that Profile's own preferences.";
+      } else if (!governed) {
+        canRemember = false;
+        rememberUnavailableReason = "The Approval rules never route this Tool's calls.";
+        canAlwaysAsk = false;
+        alwaysAskUnavailableReason = "The Approval rules never route this Tool's calls.";
+      } else if (risk === "read") {
+        canRemember = false;
+        rememberUnavailableReason = "Read Tools never ask.";
+        canAlwaysAsk = false;
+        alwaysAskUnavailableReason = "Read Tools never ask.";
+      } else {
+        if (risk === "destructive") {
+          canRemember = false;
+          rememberUnavailableReason = "Destructive calls always ask and cannot be remembered.";
+        } else if (ownerExplicit(params.tool)) {
+          canRemember = false;
+          rememberUnavailableReason = "Every call to this Tool asks the Owner.";
+        } else if (!standingAllowed(params.tool)) {
+          canRemember = false;
+          rememberUnavailableReason = "The Owner hasn't allowed Standing Approval for this Tool.";
+        }
+      }
+
+      return {
+        effectiveRule,
+        defaultRule,
+        preference: activeExact?.preference ?? null,
+        ...(activeExact === undefined ? {} : { preferenceId: activeExact.id }),
+        scope,
+        canRemember,
+        ...(rememberUnavailableReason === undefined ? {} : { rememberUnavailableReason }),
+        canAlwaysAsk,
+        ...(alwaysAskUnavailableReason === undefined ? {} : { alwaysAskUnavailableReason }),
+      };
+    },
+
+    /** Saved individual action preferences visible to `viewer`. */
+    actionPreferences(viewer: { id: string; owner: boolean }): ActionPreference[] {
+      const rows = (viewer.owner
+        ? db
+            .prepare(
+              `SELECT * FROM action_preferences
+               WHERE profile_id = ? OR preference = 'remember'
+               ORDER BY updated_at DESC, id DESC`,
+            )
+            .all(viewer.id)
+        : db
+            .prepare(
+              `SELECT * FROM action_preferences
+               WHERE profile_id = ?
+               ORDER BY updated_at DESC, id DESC`,
+            )
+            .all(viewer.id)) as unknown as ActionPreferenceRow[];
+      return rows.map((row) => toActionPreference(row, viewer.id));
+    },
+
+    /**
+     * Decides, when the call runs, whether `profileId`'s call to `tool` needs an Approval and from
+     * whom. The Owner's explicit rule always asks the Owner. `Always ask` preferences override
+     * broader Standing Approvals. A scoped or broader Standing Approval covers a `write` call only
+     * while the Owner allows Standing Approval for the Tool, and in unattended runs (Triggers and
+     * Follow-ups) only when explicitly enabled. A `destructive` call always asks, and no Standing
+     * Approval covers it.
+     */
+    route(
+      profileId: string,
+      tool: string,
+      declared: RiskLevel,
+      unattended = false,
+      context?: ApprovalRouteContext,
+    ): ApprovalRoute {
       const risk = effectiveRisk(profileId, tool, declared);
       if (risk === "read") return { ask: false };
       if (ownerExplicit(tool)) return { ask: true, risk, deciderId: OWNER_ID };
+      if (risk === "write" && context?.agentId !== undefined && context.arguments !== undefined) {
+        if (
+          findMatchingAlwaysAsk(profileId, tool, context.agentId, context.arguments) !== undefined
+        ) {
+          return { ask: true, risk, deciderId: profileId };
+        }
+        if (standingAllowed(tool)) {
+          const scoped = findMatchingScopedStanding(
+            profileId,
+            tool,
+            context.agentId,
+            context.arguments,
+            unattended,
+          );
+          if (scoped !== undefined) {
+            return scoped.grant_change_id === null
+              ? { ask: false }
+              : { ask: false, standing: scoped.grant_change_id };
+          }
+        }
+      }
       if (
         risk === "write" &&
         standingAllowed(tool) &&

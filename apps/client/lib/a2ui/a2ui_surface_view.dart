@@ -30,6 +30,7 @@ class A2uiSurfaceController extends ChangeNotifier {
   late String _lastSurfaceJson;
   final Map<String, int> tabIndices = <String, int>{};
   final Map<String, Set<int>> expandedAccordionItems = <String, Set<int>>{};
+  final Map<String, A2uiTableState> tableStates = <String, A2uiTableState>{};
 
   Map<String, Object?> get surface => _surface;
   Map<String, Object?> get dataModel => _dataModel;
@@ -46,6 +47,7 @@ class A2uiSurfaceController extends ChangeNotifier {
     if (oldId != nextId) {
       tabIndices.clear();
       expandedAccordionItems.clear();
+      tableStates.clear();
       _surface = nextSurface;
       _dataModel = deepCopyMap(incoming);
       _lastServerDataModel = deepCopyMap(incoming);
@@ -88,6 +90,12 @@ class A2uiSurfaceController extends ChangeNotifier {
     if (!expanded.remove(index)) {
       expanded.add(index);
     }
+    notifyListeners();
+  }
+
+  void setTableState(String componentId, A2uiTableState state) {
+    if (tableStates[componentId] == state) return;
+    tableStates[componentId] = state;
     notifyListeners();
   }
 
@@ -848,6 +856,9 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
           filterable: comp['filterable'] as bool? ?? false,
           filterPlaceholder: comp['filterPlaceholder'] as String?,
           emptyText: comp['emptyText'] as String?,
+          tableState: _controller.tableStates[id] ?? const A2uiTableState(),
+          onTableStateChanged: (A2uiTableState next) =>
+              _controller.setTableState(id, next),
         );
 
       case 'Chart':

@@ -850,10 +850,13 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
         }
         // The shared rules decide whether the batch asks, whom, and at which Risk level. A batch the
         // Profile asked to review always asks the Profile, as a `write` call unless rules say more.
+        const listName = this.shoppingListName(listId) ?? "Shopping List";
         const route = this.approvals.route(
           profileId,
           SHOPPING_BATCH_TOOL.name,
           SHOPPING_BATCH_TOOL.risk,
+          false,
+          { agentId: origin.agentId, arguments: { list: listName, items } },
         );
         const ask: { risk: ApprovalRisk; deciderId: string } | undefined = route.ask
           ? route
