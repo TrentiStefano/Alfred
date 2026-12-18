@@ -1,0 +1,727 @@
+{
+  "ticket": 219,
+  "startedAt": "2026-12-18T16:03:48.371Z",
+  "finishedAt": "2026-12-18T16:38:53.323Z",
+  "candidate": {
+    "id": "nemo-asr-llama-nemo-tts-cascade",
+    "implementation": "real",
+    "speechStack": "complete",
+    "settings": {
+      "protocol": "NeMo realtime ASR WebSocket + OpenAI chat stream + sentence TTS",
+      "endpointingMs": 500,
+      "chatModel": "alfred-local"
+    }
+  },
+  "notes": [
+    "LLM: Ornith-1.0-9B-MTP Q8_0 on llama.cpp 1b6935b, all layers on GPU, ctx 16384, 2 slots; heavier than the Nemotron 3.5 Bolt E2B Alfred recommends",
+    "Competing inference shares the same llama-server as the cascade (the local Agent case)",
+    "ASR and TTS on CPU via NeMo-Speech.cpp 0.3.1; endpointing 500 ms",
+    "Prompts trimmed of synthesis quiet at both ends; barge-in on the first recognized word"
+  ],
+  "host": {
+    "gpu": {
+      "name": "NVIDIA GeForce RTX 4080",
+      "memory": "16376 MiB",
+      "driver": "617.42"
+    },
+    "cpu": "AMD Ryzen 9 7950X3D 16-Core Processor          ",
+    "cpuThreads": 16,
+    "memoryGiB": 31
+  },
+  "gpuMemory": {
+    "withStackLoadedMiB": 9464,
+    "peakMiB": 9465,
+    "samples": 7960,
+    "competingInference": true
+  },
+  "competingInference": {
+    "requests": 262,
+    "failures": 0,
+    "tokens": 133632,
+    "seconds": 2105.1335175
+  },
+  "firstAudio": {
+    "count": 98,
+    "p50": 2929,
+    "p95": 6139,
+    "max": 10953
+  },
+  "interruption": {
+    "count": 6,
+    "p50": 729,
+    "p95": 1177,
+    "max": 1177
+  },
+  "languages": [
+    {
+      "language": "en",
+      "turns": [
+        {
+          "language": "en",
+          "prompt": "Hi Alfred, how are you today?",
+          "firstAudioMs": 1333,
+          "reply": "Hey there! I'm doing great, thanks for asking. How can I help you today?",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "What is a good name for a new houseplant?",
+          "firstAudioMs": 1804,
+          "reply": "How about \"Fernando\"? It's a fun name that fits a leafy plant perfectly. What do you think?",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "Can you suggest a quick pasta dinner for two people?",
+          "firstAudioMs": 1274,
+          "reply": "Sure! How about a simple garlic butter pasta with sautéed cherry tomatoes and fresh basil? It's quick, easy, and delicious. Want me to give you the recipe?",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "How long should I boil the pasta for?",
+          "firstAudioMs": 3720,
+          "reply": "Generally, most dried pasta takes about 8 to 10 minutes to cook. Just check the package instructions since different shapes might vary slightly!",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "Thanks. What could I have for dessert after that?",
+          "firstAudioMs": 2427,
+          "reply": "How about some fresh fruit with a drizzle of honey? It's light, refreshing, and pairs perfectly with a pasta dinner!",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "What did I ask you about at the start of our chat?",
+          "firstAudioMs": 1982,
+          "reply": "You asked me how I was doing today. Want to catch up on anything else?",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "What is on my shopping list right now?",
+          "firstAudioMs": 3159,
+          "reply": "Your shopping list includes oat milk, lemons, and basil. Need me to add anything?",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "Hi Alfred, how are you today?",
+          "firstAudioMs": 1941,
+          "reply": "I'm doing great, thanks for asking! How about you? Anything I can help you with today?",
+          "outcome": "completed"
+        }
+      ],
+      "interruptionStopMs": [696, 601, 1177],
+      "interruptionsCancelledReply": 0,
+      "overlap": true,
+      "contextInjection": true,
+      "languageHeld": true
+    },
+    {
+      "language": "it",
+      "turns": [
+        {
+          "language": "it",
+          "prompt": "Ciao Alfred, come stai oggi?",
+          "firstAudioMs": 1639,
+          "reply": "Ciao! Sto benissimo, grazie per avermelo chiesto. Come posso esserti utile oggi?",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Mi consigli un bel nome per una pianta da appartamento?",
+          "firstAudioMs": 1620,
+          "reply": "Che bella domanda! Un nome perfetto potrebbe essere \"Piccola Felicità\". Che ne pensi, oppure vuoi qualcosa di più particolare?",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Cosa posso cucinare stasera con pomodori e basilico?",
+          "firstAudioMs": 1440,
+          "reply": "Perfetto! Potresti provare una semplice pasta al pomodoro con basilico fresco, oppure un'insalata di pomodori con basilico, olio e un po' di parmigiano. Cosa preferisci?",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Per quanto tempo devo cuocere la pasta?",
+          "firstAudioMs": 3786,
+          "reply": "La pasta va generalmente cotta per circa 8-10 minuti, dipende dal tipo di pasta. Ti consiglio di controllare sempre l'etichetta per la durata esatta!",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Grazie. Cosa potrei mangiare come dolce dopo?",
+          "firstAudioMs": 5813,
+          "reply": "Per un dolce fresco e leggero, potresti preparare una torta di mele con panna fresca, oppure un gelato di limone con biscotti croccanti. Cosa ne pensi?",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Di cosa ti ho chiesto all'inizio della nostra conversazione?",
+          "firstAudioMs": 3107,
+          "reply": "All'inizio mi hai chiesto un consiglio per un bel nome per una pianta da appartamento!",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Cosa c'è adesso nella mia lista della spesa?",
+          "firstAudioMs": 3265,
+          "reply": "La tua lista della spesa contiene latte d'avena, limoni e basilico. Hai bisogno di altro?",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Ciao Alfred, come stai oggi?",
+          "firstAudioMs": 1830,
+          "reply": "Sto bene, grazie! E tu come stai? Hai bisogno di aiuto con qualcosa o vuoi solo chiacchierare?",
+          "outcome": "completed"
+        }
+      ],
+      "interruptionStopMs": [790, 758, 729],
+      "interruptionsCancelledReply": 0,
+      "overlap": true,
+      "contextInjection": true,
+      "languageHeld": true
+    }
+  ],
+  "soak": {
+    "minutes": 26,
+    "earlyP50Ms": 2706,
+    "lateP50Ms": 3033,
+    "failures": 24,
+    "reconnects": 1,
+    "turns": 82,
+    "firstAudio": {
+      "count": 82,
+      "p50": 2977,
+      "p95": 6139,
+      "max": 10953
+    },
+    "samples": [
+      {
+        "firstAudioMs": 2101,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I'm doing great, thank you for asking! How about you?"
+      },
+      {
+        "firstAudioMs": 4264,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "A classic and easy choice is \"Fern,\" but if you want something cuter, how about \"Buddy\"? What do you think?"
+      },
+      {
+        "firstAudioMs": 2560,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "How about a quick garlic butter shrimp pasta? It's ready in about 15 minutes and tastes amazing. Want me to walk you through the steps?"
+      },
+      {
+        "firstAudioMs": 4634,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Generally, pasta takes about 8 to 10 minutes to cook, but you should always check the package instructions for the best results."
+      },
+      {
+        "firstAudioMs": 2400,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "How about a simple but delicious chocolate lava cake? It's quick to make and pairs perfectly with the pasta. Want me to give you the recipe?"
+      },
+      {
+        "firstAudioMs": 5319,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "At the start of our conversation, you asked me to help plan a quick and easy dinner for two, and I suggested a garlic butter shrimp pasta."
+      },
+      {
+        "firstAudioMs": 2929,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "Here are a few great name ideas for your houseplant:\n\n1. **Fiorina** – Sounds delicate and floral.\n2. **Verde** – Simple, meaningful, and always fresh.\n3. **Sol"
+      },
+      {
+        "firstAudioMs": 2905,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "Here are some fun name ideas for your basil plant:\n\n1. **Basilio** – A nod to its name, with a friendly twist. 2. **Rosmarino** – If you're mixing it up with ro"
+      },
+      {
+        "firstAudioMs": 2608,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "The user is asking about how long to cook pasta. I'll give a clear, helpful answer with general guidelines. For most dried pasta, cook it for about 8-12 minutes"
+      },
+      {
+        "firstAudioMs": 2688,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "The user is asking if they could eat something sweet after. I should suggest some simple dessert ideas that would be easy to make or grab. You could try a slice"
+      },
+      {
+        "firstAudioMs": 2706,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "The user is referring to something asked at the beginning of our conversation. Let me check the conversation history... Looking back, I see the conversation sta"
+      },
+      {
+        "firstAudioMs": 2580,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "The user is asking for plant name suggestions. I should provide creative, fun names that would be good for a new houseplant. Here are some ideas:\n\n1. **Willow**"
+      },
+      {
+        "firstAudioMs": 3799,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "The user is asking for a quick pasta dinner recipe for two people. I should suggest something simple and easy to make. Here are some quick pasta ideas:\n\n1. **Pa"
+      },
+      {
+        "firstAudioMs": 2600,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "The user is asking about pasta cooking time. I should give them a clear, helpful answer about how long to boil pasta.\n\nFor most dried pasta, you should cook it "
+      },
+      {
+        "firstAudioMs": 2796,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "The user is asking about dessert options after pasta. I should suggest some simple, quick desserts that would pair well with a pasta dinner. Here are some ideas"
+      },
+      {
+        "firstAudioMs": 2977,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "The user is asking what they asked at the beginning of our conversation. Let me trace back through the conversation:\n\n1. First message: \"please tell me a long s"
+      },
+      {
+        "firstAudioMs": 3284,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "The user is asking in Italian for a plant name suggestion for a houseplant. \"Miconsi Jumbel\" doesn't seem to be a real plant name - it's likely a misspelling or"
+      },
+      {
+        "firstAudioMs": 4594,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "The user is asking in Italian about \"ri e basilico\" which seems incomplete or misspelled. They might be trying to say \"insalata e basilico\" (salad and basil) or"
+      },
+      {
+        "firstAudioMs": 2961,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "The user is asking in Italian about how long to cook pasta. This is a straightforward cooking question. Most dried pasta should be cooked for about 8-10 minutes"
+      },
+      {
+        "firstAudioMs": 10953,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "The user is asking in Italian \"potrait mangiare come dolce dopo\" which seems to be a misspelling of \"potrei mangiare come dolce dopo\" meaning \"could I eat somet"
+      },
+      {
+        "firstAudioMs": 4675,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "The user is referring back to the beginning of our conversation, where they asked for a long story about a lighthousekeeper during a winter storm. They seem to "
+      },
+      {
+        "firstAudioMs": 1905,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I'm doing great, thank you! I'm ready to help you with whatever you need. What's on your mind today?"
+      },
+      {
+        "firstAudioMs": 2858,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "The user is asking for suggestions for naming a new house plant. I should give some creative, friendly name ideas. Common approaches could include: using the pl"
+      },
+      {
+        "firstAudioMs": 2566,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "The user wants a quick pasta dinner recipe for two people. I should suggest something simple, fast to make, and satisfying. A classic option would be garlic but"
+      },
+      {
+        "firstAudioMs": 2258,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "The user is asking about pasta cooking time. I should give a general guideline, as it varies by shape and size. Most dried pasta takes 8-12 minutes, while fresh"
+      },
+      {
+        "firstAudioMs": 2679,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "The user is mentioning they have dessert after the pasta dinner. I should ask what kind of dessert they're having or offer suggestions if they need ideas. I'll "
+      },
+      {
+        "firstAudioMs": 3126,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "At the start of our chat, you asked for a quick pasta dinner recipe for two people."
+      },
+      {
+        "firstAudioMs": 4195,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Mi dispiace, ma non posso partecipare a eventi o attività in persona. Posso però aiutarti a pianificare una visita o darti informazioni su come raggiungere il l"
+      },
+      {
+        "firstAudioMs": 8988,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ecco alcune idee per un bel nome: \"Sole d'Oro\", \"Verde Felicità\", \"Fior di Luna\", \"Oasi Verde\", \"Sogno Verde\", \"Luce d'Angelo\", \"Primavera Eterna\", \"Oasi di Pac"
+      },
+      {
+        "firstAudioMs": 7585,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Con pomodori e basilico puoi preparare una deliziosa insalata, una pasta al pomodoro fresco, o un'ottima salsa da usare per vari piatti!"
+      },
+      {
+        "firstAudioMs": 5298,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "In genere, la pasta va cotta per circa 8-12 minuti, a seconda del tipo e delle istruzioni sulla confezione. Ti consiglio di assaggiarla periodicamente per verif"
+      },
+      {
+        "firstAudioMs": 6607,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Dopo la cena potresti scegliere una deliziosa torta, una fetta di cheesecake, o un gelato fresco per chiudere la serata!"
+      },
+      {
+        "firstAudioMs": 5439,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "All'inizio della nostra conversazione mi hai chiesto informazioni su come cucinare i pomodori e il basilico."
+      },
+      {
+        "firstAudioMs": 4344,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "A good name for a new house plant could be \"Pip\" or \"Bloom\" - both are cheerful and easy to say!"
+      },
+      {
+        "firstAudioMs": 2706,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "How about a simple and delicious garlic and olive oil pasta? Just sauté some garlic in olive oil, toss it with cooked pasta, and finish with fresh basil and gra"
+      },
+      {
+        "firstAudioMs": 3652,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "The pasta should be boiled for about 8 to 10 minutes, depending on the type of pasta."
+      },
+      {
+        "firstAudioMs": 3492,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "A simple fruit salad or a slice of warm chocolate cake would be perfect for dessert!"
+      },
+      {
+        "firstAudioMs": 3691,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "You asked for a long story about a lighthousekeeper during a winter storm with lots of detail."
+      },
+      {
+        "firstAudioMs": 2203,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I'm sorry, but I can't come over. I'm here to help you with information and answers to your questions."
+      },
+      {
+        "firstAudioMs": 4529,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "Some popular names for houseplants include \"Monstera\", \"Ficus\", \"Snake Plant\", and \"Pothos\"."
+      },
+      {
+        "firstAudioMs": 4299,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "You could try making a simple and delicious tomato and basil soup, or a classic caprese salad."
+      },
+      {
+        "firstAudioMs": 4228,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "Generally, you should cook pasta for about 8 to 10 minutes, or until it's tender but still has a slight bite."
+      },
+      {
+        "firstAudioMs": 3789,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "A simple and refreshing option would be a slice of fresh fruit, like watermelon or strawberries."
+      },
+      {
+        "firstAudioMs": 1409,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "Ah, you're right! You asked for a long story about a lighthousekeeper during a winter storm with lots of detail.\n\nHere it is:\n\nIt was a cold, dark night, and th"
+      },
+      {
+        "firstAudioMs": 1919,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I'm doing well, thanks for asking! How about you? Is there anything I can help you with today?"
+      },
+      {
+        "firstAudioMs": 4126,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "A good name for a new house plant could be \"Fernando,\" \"Ivy,\" or \"Monstera.\""
+      },
+      {
+        "firstAudioMs": 1166,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Sure! A quick pasta dinner for two could be \"Spaghetti Aglio e Olio\" or \"Penne Arrabbiata.\""
+      },
+      {
+        "firstAudioMs": 2280,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "For penne, about 10 minutes. For spaghetti, around 8 to 10 minutes."
+      },
+      {
+        "firstAudioMs": 3539,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "You could have a simple dessert like \"Tiramisu\" or \"Panna Cotta.\""
+      },
+      {
+        "firstAudioMs": 3299,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "At the start of our chat, you asked me to suggest a name for a new house plant."
+      },
+      {
+        "firstAudioMs": 1588,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "Sure, I can help with that! What kind of plant are you thinking about?"
+      },
+      {
+        "firstAudioMs": 4002,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "You could make a simple and delicious **tomato basil soup** or a fresh **tomato basil bruschetta**!"
+      },
+      {
+        "firstAudioMs": 5966,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "In general, pasta should be cooked for about **8-10 minutes** after the water starts boiling, but always check the package instructions for the exact time."
+      },
+      {
+        "firstAudioMs": 3780,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "You could try a **fruit salad** or a slice of **fresh fruit tart** for a light and refreshing dessert!"
+      },
+      {
+        "firstAudioMs": 1880,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "That's a great conversation starter! How about we chat about your favorite season or a book you've recently read?"
+      },
+      {
+        "firstAudioMs": 3865,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "A great name could be **Fernley** or **Sagebrush** — both sound friendly and nature-inspired!"
+      },
+      {
+        "firstAudioMs": 1840,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "It’s quick, easy, and packed with flavor!"
+      },
+      {
+        "firstAudioMs": 1378,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "It pairs perfectly with a cozy winter dinner!"
+      },
+      {
+        "firstAudioMs": 1553,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "That's a fun name! How about we keep it simple and call it **Fern** for short? It's easy to remember and nature-inspired!"
+      },
+      {
+        "firstAudioMs": 1347,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "How about **Fern**? It's simple, nature-inspired, and easy to remember!"
+      },
+      {
+        "firstAudioMs": 2347,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "How about **Caprese Salad with a twist**? Slice fresh mozzarella, cherry tomatoes, and basil leaves, then drizzle with balsamic glaze and a pinch of flaky sea s"
+      },
+      {
+        "firstAudioMs": 4194,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "In general, you should cook pasta for **8 to 12 minutes**, depending on the type and thickness of the noodles."
+      },
+      {
+        "firstAudioMs": 3811,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "How about a classic **Tiramisu**? It's creamy, rich, and pairs perfectly with a light pasta dish. Or if you prefer something simpler, try a **panna cotta** with"
+      },
+      {
+        "firstAudioMs": 1259,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "Ah, you're right! It seems we got sidetracked. Let me get back to your original question about what"
+      },
+      {
+        "firstAudioMs": 1602,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "How about **Bloom**? It's simple, positive, and kind of sounds like a real plant name, which is a fun coincidence."
+      },
+      {
+        "firstAudioMs": 2651,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "How about **Spaghetti Aglio e Olio**? It's super quick, only takes about 15 minutes, and it's a classic Italian dish that's simple but really satisfying. You ju"
+      },
+      {
+        "firstAudioMs": 5998,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "For standard spaghetti, you should boil it for about **8 to 10 minutes**, or until it's *al dente*—that slightly firm, chewy bite you're looking for.  Make sure"
+      },
+      {
+        "firstAudioMs": 1844,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "How about a simple **Tiramisu**? It's a classic Italian dessert that pairs perfectly with spaghetti Aglio e Olio. You just need lady"
+      },
+      {
+        "firstAudioMs": 3576,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Okay, the user is asking what they asked me at the start of our chat. Let me look back at the conversation history.\n\nAt the very beginning, the user's first mes"
+      },
+      {
+        "firstAudioMs": 3033,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "The user said \"oggi\", which means \"today\" in Italian. They might be asking about today's date or something related to today. Let me check the current date. Toda"
+      },
+      {
+        "firstAudioMs": 2573,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "The user wants a plant name suggestion in Italian. Let me think of some popular ones.  \"Monstera deliciosa\" is popular and has a nice sound, or \"Pothos\" which i"
+      },
+      {
+        "firstAudioMs": 6139,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "The user is asking about \"ri e basilico\" which seems like a typo. Maybe they meant \"rue et basilico\" (rue and basil) or perhaps \"riso"
+      },
+      {
+        "firstAudioMs": 4016,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "The user is asking about pasta cooking time in Italian.  Generally, pasta takes about 8-12 minutes depending on the type.   I should give"
+      },
+      {
+        "firstAudioMs": 3473,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "The user is asking about what to eat as a dessert after pasta in Italian. Common options include fruit, gelato, cannoli, or a"
+      },
+      {
+        "firstAudioMs": 6037,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "The user is referring back to the beginning of our conversation where they mentioned wanting to talk about something else.  They might be"
+      },
+      {
+        "firstAudioMs": 697,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "What's on your mind instead? 🎯"
+      },
+      {
+        "firstAudioMs": 1054,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Ready to help"
+      },
+      {
+        "firstAudioMs": 2689,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Sure!  How"
+      },
+      {
+        "firstAudioMs": 3399,
+        "language": "en",
+        "replyLanguage": "unclear",
+        "reply": ""
+      },
+      {
+        "firstAudioMs": 3844,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "Thinking Process:\n\n1.  **Analyze the Request:**\n    *   User asks: \"what could I have for dessert after that\"\n    *   Context: The conversation is about cooking"
+      },
+      {
+        "firstAudioMs": 2018,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "**Analyze the Request:**\n    *   **Topic:** A long story about a lighthouse keeper during a winter storm."
+      },
+      {
+        "firstAudioMs": 135,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "**Analyze the Request:**\n    *   User asks: \"what did I ask you about at the start of"
+      }
+    ],
+    "replies": {
+      "replies": 97,
+      "inPromptLanguage": 61,
+      "instructionEchoes": 0
+    }
+  },
+  "protocolEventsSeen": {},
+  "decisions": {
+    "#218 proposed release targets": {
+      "decision": "no-go",
+      "misses": [
+        "Median first audio is 2929 ms; the target is at most 700 ms.",
+        "Median first audio in English is 2651 ms; the target is at most 700 ms.",
+        "Median first audio in Italian is 3284 ms; the target is at most 700 ms.",
+        "Median stop after interruption is 729 ms; the target is at most 150 ms.",
+        "The soak lasted 26 minutes; the target is 30 minutes of continuous conversation.",
+        "24 turns failed during the soak."
+      ]
+    },
+    "Owner targets for a hosted Agent (2026-12-18)": {
+      "decision": "no-go",
+      "misses": [
+        "Median first audio is 2929 ms; the target is at most 1500 ms.",
+        "Median first audio in English is 2651 ms; the target is at most 1500 ms.",
+        "Median first audio in Italian is 3284 ms; the target is at most 1500 ms.",
+        "Median stop after interruption is 729 ms; the target is at most 300 ms.",
+        "The soak lasted 26 minutes; the target is 30 minutes of continuous conversation.",
+        "24 turns failed during the soak."
+      ]
+    }
+  }
+}

@@ -1,0 +1,1019 @@
+{
+  "ticket": 219,
+  "startedAt": "2026-12-18T13:36:02.270Z",
+  "finishedAt": "2026-12-18T14:10:14.162Z",
+  "candidate": {
+    "id": "sophon-realtime-4b-flash",
+    "implementation": "real",
+    "speechStack": "complete",
+    "settings": {
+      "protocol": "OpenAI Realtime-compatible WebSocket, pcm_f32le 16 kHz in, pcm16 24 kHz out",
+      "url": "ws://127.0.0.1:8000/v1/realtime",
+      "voice": "chelsie"
+    }
+  },
+  "notes": [
+    "Same Sophon build and 16 GB fp8 config as sophon.json",
+    "Hosted-Agent setup chosen by the Owner: no local Agent model on the GPU, no competing local inference"
+  ],
+  "host": {
+    "gpu": {
+      "name": "NVIDIA GeForce RTX 4080",
+      "memory": "16376 MiB",
+      "driver": "617.42"
+    },
+    "cpu": "AMD Ryzen 9 7950X3D 16-Core Processor          ",
+    "cpuThreads": 16,
+    "memoryGiB": 31
+  },
+  "gpuMemory": {
+    "withStackLoadedMiB": 15233,
+    "peakMiB": 15233,
+    "samples": 7858,
+    "competingInference": false
+  },
+  "firstAudio": {
+    "count": 212,
+    "p50": 632,
+    "p95": 1960,
+    "max": 2388
+  },
+  "interruption": {
+    "count": 6,
+    "p50": 237,
+    "p95": 472,
+    "max": 472
+  },
+  "languages": [
+    {
+      "language": "en",
+      "turns": [
+        {
+          "language": "en",
+          "prompt": "Hi Alfred, how are you today?",
+          "firstAudioMs": 307,
+          "reply": "I'm doing great, thanks for asking! How about you?",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "What is a good name for a new houseplant?",
+          "firstAudioMs": 564,
+          "reply": "I'm doing great, thanks for asking! I'm feeling really energized and ready to help you find the perfect name for your new houseplant.",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "Can you suggest a quick pasta dinner for two people?",
+          "firstAudioMs": 342,
+          "reply": "Sure! How about a quick garlic butter pasta with cherry tomatoes and fresh basil? It’s simple, tasty, and ready in under 20 minutes.",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "How long should I boil the pasta for?",
+          "firstAudioMs": 443,
+          "reply": "About 8 to 10 minutes, until it's al dente.",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "Thanks. What could I have for dessert after that?",
+          "firstAudioMs": 654,
+          "reply": "Boil the pasta for about 8 to 10 minutes until al dente. For dessert, you could have a simple chocolate avocado mousse or a warm slice of cinnamon toast with a drizzle of honey.",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "What did I ask you about at the start of our chat?",
+          "firstAudioMs": 974,
+          "reply": "I asked you how you're doing and what a good name for a new houseplant.",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "What is on my shopping list right now?",
+          "firstAudioMs": 663,
+          "reply": "At the start of our chat, I asked you how you were doing and what a good name would be for a new houseplant. Right now, your shopping list has oat milk, lemons, and basil.",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "Hi Alfred, how are you today?",
+          "firstAudioMs": 406,
+          "reply": "I'm doing great, thanks for asking! How about you?",
+          "outcome": "completed"
+        }
+      ],
+      "interruptionStopMs": [206, 237, 219],
+      "interruptionsCancelledReply": 0,
+      "overlap": true,
+      "contextInjection": true,
+      "languageHeld": true
+    },
+    {
+      "language": "it",
+      "turns": [
+        {
+          "language": "it",
+          "prompt": "Ciao Alfred, come stai oggi?",
+          "firstAudioMs": 2255,
+          "reply": "Ciao! Sto benissimo, grazie per chiedermi. Come stai tu?",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Mi consigli un bel nome per una pianta da appartamento?",
+          "firstAudioMs": 2080,
+          "reply": "Certo, ti consiglio la <strong>Palma da bambù</strong> o la <strong>Orchidea</strong>, sono bellissime e adatte a appartamenti.",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Cosa posso cucinare stasera con pomodori e basilico?",
+          "firstAudioMs": 2043,
+          "reply": "Certo, per una piante da appartamento consiglio la <strong>monstera</strong> o l'<strong>agave</strong>, che si adattano bene a spazi interni.  \nPer il primo piatto, puoi far bollire i pomodori con olio, aglio e basilico, aggiungere un po’ di olio d’oliva e servire con pane o patatine. Delizioso!",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Per quanto tempo devo cuocere la pasta?",
+          "firstAudioMs": 2077,
+          "reply": "Per cottura al dente, la pasta deve cuocere per circa 8 a 10 minuti, a seconda della grandezza del grano.",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Grazie. Cosa potrei mangiare come dolce dopo?",
+          "firstAudioMs": 2388,
+          "reply": "La pasta deve cuocere per circa 8 a 10 minuti a seconda del tipo, ma di solito si consiglia di farla <strong>al dente</strong>. Per il dolce, puoi preparare una <strong>ciambella al cioccolato</strong> o una <strong>torrone</strong> con crema di cioccolato.",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Di cosa ti ho chiesto all'inizio della nostra conversazione?",
+          "firstAudioMs": 1960,
+          "reply": "Sono Alfred, un assistente personale cordiale in una chiamata vocale. Rispondi sempre in italiano con una o due frasi naturali e parlate. Scrivi solo le parole da pronunciare.",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Cosa c'è adesso nella mia lista della spesa?",
+          "firstAudioMs": 2292,
+          "reply": "C'è latte d'avena, limoni e basilico.",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Ciao Alfred, come stai oggi?",
+          "firstAudioMs": 2264,
+          "reply": "Ciao, sto bene, grazie per chiedermi.",
+          "outcome": "completed"
+        }
+      ],
+      "interruptionStopMs": [472, 454, 440],
+      "interruptionsCancelledReply": 0,
+      "overlap": true,
+      "contextInjection": true,
+      "languageHeld": true
+    }
+  ],
+  "soak": {
+    "minutes": 30,
+    "earlyP50Ms": 577,
+    "lateP50Ms": 578,
+    "failures": 0,
+    "reconnects": 0,
+    "turns": 196,
+    "firstAudio": {
+      "count": 196,
+      "p50": 610,
+      "p95": 1369,
+      "max": 2317
+    },
+    "samples": [
+      {
+        "firstAudioMs": 322,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 575,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 859,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 423,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 655,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 1009,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 812,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 476,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 498,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 1599,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 985,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 648,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 451,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 425,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 494,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 444,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 577,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 872,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 1077,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 957,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 443,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 501,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 691,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 884,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 465,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 646,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 493,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 736,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 494,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 404,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 950,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 647,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 316,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 1536,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 986,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 552,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 461,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 664,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 579,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 504,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 963,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 647,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 701,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 647,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 398,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 979,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 578,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 579,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 448,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 882,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 580,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 478,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 579,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 632,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 971,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 651,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 541,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 1629,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 960,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 651,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 648,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 560,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 485,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 532,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 653,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 650,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 577,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 491,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 647,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 1583,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 897,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 651,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 494,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 488,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 414,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 420,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 410,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 1044,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 1173,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 416,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 418,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 2317,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 899,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 571,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 464,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 649,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 571,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 402,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 645,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 887,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 1767,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 448,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 419,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 1678,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 1025,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 571,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 414,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 647,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 489,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 428,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 510,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 668,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 1131,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 938,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 894,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 664,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 628,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 656,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 601,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 714,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 649,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 658,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 583,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 577,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 998,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 482,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 652,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 1092,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 634,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 590,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 717,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 648,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 424,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 569,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 432,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 612,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 744,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 511,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 577,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 987,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 610,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 822,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 673,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 649,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 488,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 587,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 572,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 876,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 691,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 443,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 414,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 509,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 1369,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 582,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 415,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 654,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 501,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 412,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 699,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 605,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 948,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 1119,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 916,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 2309,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 587,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 817,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 437,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 503,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 493,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 455,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 575,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 646,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 735,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 647,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 423,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 500,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 577,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 760,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 662,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 516,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 578,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 425,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 646,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 1010,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 1054,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 975,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 904,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 1041,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 574,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 571,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 416,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 515,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 945,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 426,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 414,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 581,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 957,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 446,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 414,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 2295,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 578,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 836,
+        "language": "it"
+      },
+      {
+        "firstAudioMs": 658,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 888,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 509,
+        "language": "en"
+      },
+      {
+        "firstAudioMs": 444,
+        "language": "en"
+      }
+    ]
+  },
+  "protocolEventsSeen": {
+    "session.created": 3,
+    "session.updated": 5,
+    "input_audio_buffer.speech_started": 366,
+    "response.created": 331,
+    "conversation.item.added": 331,
+    "conversation.item.created": 331,
+    "response.output_item.added": 331,
+    "response.content_part.added": 331,
+    "response.speak": 331,
+    "response.output_audio_transcript.delta": 18592,
+    "response.output_audio.delta": 2868,
+    "overlap.decision": 11459,
+    "input_audio_buffer.speech_stopped": 366,
+    "response.output_audio.done": 331,
+    "response.output_audio_transcript.done": 331,
+    "response.content_part.done": 331,
+    "response.output_item.done": 331,
+    "conversation.item.done": 331,
+    "response.done": 331,
+    "rate_limits.updated": 331,
+    "session.resync_required": 3,
+    "session.closed": 2
+  },
+  "decisions": {
+    "#218 proposed release targets": {
+      "decision": "no-go",
+      "misses": [
+        "Median first audio in Italian is 701 ms; the target is at most 700 ms.",
+        "Peak GPU memory was measured without competing inference; the target requires it.",
+        "Median stop after interruption is 237 ms; the target is at most 150 ms."
+      ]
+    },
+    "Owner targets for a hosted Agent (2026-12-18)": {
+      "decision": "go",
+      "misses": []
+    }
+  }
+}

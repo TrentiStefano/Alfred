@@ -2,6 +2,8 @@
 
 Research snapshot as of 8 December 2026.
 
+For complete full-duplex stacks measured on a 16 GB GPU, see [Complete local voice stacks on a 16 GB GPU](local-voice-stacks-16gb.md).
+
 ## Recommended starting point
 
 Run speech recognition and synthesis alongside the daemon on the Owner's host. Use the iPhone Home Screen app to capture and play audio over Alfred's existing authenticated HTTPS connection. Pi Durable is Alfred's Agent runtime. The [deployment ADR](../adr/0007-daemon-runs-on-the-host.md) leaves the host hardware open.

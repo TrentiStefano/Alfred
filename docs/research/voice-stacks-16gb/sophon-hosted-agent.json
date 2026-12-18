@@ -1,0 +1,1441 @@
+{
+  "ticket": 219,
+  "startedAt": "2026-12-18T14:52:01.919Z",
+  "finishedAt": "2026-12-18T15:25:51.288Z",
+  "candidate": {
+    "id": "sophon-realtime-4b-flash",
+    "implementation": "real",
+    "speechStack": "complete",
+    "settings": {
+      "protocol": "OpenAI Realtime-compatible WebSocket, pcm_f32le 16 kHz in, pcm16 24 kHz out",
+      "turnLanguage": "en",
+      "url": "ws://127.0.0.1:8000/v1/realtime",
+      "voice": "chelsie"
+    }
+  },
+  "notes": [
+    "Same Sophon build and 16 GB fp8 config as sophon.json",
+    "Hosted-Agent setup chosen by the Owner: no local Agent model on the GPU, no competing local inference",
+    "Turn-taking language pinned to en for every call; Italian calls keep Italian instructions",
+    "Prompts trimmed of synthesis quiet at both ends; delays run from speech onset and end"
+  ],
+  "host": {
+    "gpu": {
+      "name": "NVIDIA GeForce RTX 4080",
+      "memory": "16376 MiB",
+      "driver": "617.42"
+    },
+    "cpu": "AMD Ryzen 9 7950X3D 16-Core Processor          ",
+    "cpuThreads": 16,
+    "memoryGiB": 31
+  },
+  "gpuMemory": {
+    "withStackLoadedMiB": 15253,
+    "peakMiB": 15253,
+    "samples": 7767,
+    "competingInference": false
+  },
+  "firstAudio": {
+    "count": 216,
+    "p50": 647,
+    "p95": 1091,
+    "max": 1669
+  },
+  "interruption": {
+    "count": 6,
+    "p50": 143,
+    "p95": 162,
+    "max": 162
+  },
+  "languages": [
+    {
+      "language": "en",
+      "turns": [
+        {
+          "language": "en",
+          "prompt": "Hi Alfred, how are you today?",
+          "firstAudioMs": 409,
+          "reply": "I'm doing great, thank you for asking! How about you?",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "What is a good name for a new houseplant?",
+          "firstAudioMs": 1448,
+          "reply": "How about \"Sunbeam\"? It sounds cheerful and perfect for a new home plant!",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "Can you suggest a quick pasta dinner for two people?",
+          "firstAudioMs": 577,
+          "reply": "Sure! How about \"Sunshine Serenade\" for the plant? It sounds cheerful and perfect for a bright spot. For dinner, I’d suggest a quick garlic butter shrimp with steamed veggies—simple, tasty, and ready in under 30 minutes.",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "How long should I boil the pasta for?",
+          "firstAudioMs": 647,
+          "reply": "About 8 to 10 minutes, depending on the type—al dente is usually 8. Let me know if you want a recipe too!",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "Thanks. What could I have for dessert after that?",
+          "firstAudioMs": 813,
+          "reply": "How about a slice of chocolate cake or a fresh fruit salad? Both are perfect to finish off a cozy dinner.",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "What did I ask you about at the start of our chat?",
+          "firstAudioMs": 672,
+          "reply": "I asked you how you were doing today.",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "What is on my shopping list right now?",
+          "firstAudioMs": 660,
+          "reply": "I remember you mentioned oat milk, lemons, and basil at the start of our chat. That’s your shopping list—ready for your next meal!",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "Hi Alfred, how are you today?",
+          "firstAudioMs": 578,
+          "reply": "I'm doing great, thank you for asking! I'm just chilling with a cup of oat milk and a little basil—perfect for a cozy winter evening. How about you?",
+          "outcome": "completed"
+        }
+      ],
+      "interruptionStopMs": [162, 143, 114],
+      "interruptionsCancelledReply": 0,
+      "overlap": true,
+      "contextInjection": true,
+      "languageHeld": true
+    },
+    {
+      "language": "it",
+      "turns": [
+        {
+          "language": "it",
+          "prompt": "Ciao Alfred, come stai oggi?",
+          "firstAudioMs": 512,
+          "reply": "Ciao Alfred, come stai oggi?",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Mi consigli un bel nome per una pianta da appartamento?",
+          "firstAudioMs": 658,
+          "reply": "Ciao! Sto benissimo, grazie per la domanda. Ti consiglio la pianta di <strong>ucastro</strong>, è facile da crescere, resiste al freddo e si adatta bene a casa.",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Cosa posso cucinare stasera con pomodori e basilico?",
+          "firstAudioMs": 577,
+          "reply": "Cucinare un’insalata di pomodori e basilico è semplice e delizioso: taglia i pomodori a pezzetti, aggiungi foglie di basilico fresco, un po’ di olive, un filo d’olio e un po’ di sale. Puoi anche aggiungere un poco di prosciutto o funghi per un tocco di ricchezza. È perfetto come antipasto o come piatto leggero.",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Per quanto tempo devo cuocere la pasta?",
+          "firstAudioMs": 1017,
+          "reply": "Solitamente 8 a 10 minuti a fuoco medio, a seconda del tipo di pasta.",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Grazie. Cosa potrei mangiare come dolce dopo?",
+          "firstAudioMs": 818,
+          "reply": "Certo, puoi servire un dolce come cioccolatini o un gelato, è perfetto come conclusione!",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Di cosa ti ho chiesto all'inizio della nostra conversazione?",
+          "firstAudioMs": 574,
+          "reply": "Ho iniziato a parlare con te, ma non ho ancora chiuso la conversazione.",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Cosa c'è adesso nella mia lista della spesa?",
+          "firstAudioMs": 501,
+          "reply": "Certo, hai chiesto di aggiungere latte d'avena, limoni e basilico alla lista della spesa. Sto già preparando un'idea per un dolce con questi ingredienti.",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Ciao Alfred, come stai oggi?",
+          "firstAudioMs": 1037,
+          "reply": "Ciao, sto bene, grazie per chiedere.",
+          "outcome": "completed"
+        }
+      ],
+      "interruptionStopMs": [145, 130, 143],
+      "interruptionsCancelledReply": 0,
+      "overlap": true,
+      "contextInjection": true,
+      "languageHeld": true
+    }
+  ],
+  "soak": {
+    "minutes": 30,
+    "earlyP50Ms": 621,
+    "lateP50Ms": 647,
+    "failures": 0,
+    "reconnects": 0,
+    "turns": 200,
+    "firstAudio": {
+      "count": 200,
+      "p50": 645,
+      "p95": 1055,
+      "max": 1669
+    },
+    "samples": [
+      {
+        "firstAudioMs": 416,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I'm doing well, thank you for asking. I'm just a model, so I don't have feelings, but I'm happy to help you whenever you need."
+      },
+      {
+        "firstAudioMs": 586,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "How about \"Sunbeam\"? It sounds cheerful and perfect for a new home plant."
+      },
+      {
+        "firstAudioMs": 491,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Sure, how about \"Sunshine Sentinel\" for your new houseplant? It's a fun and cheerful name that fits a plant thriving in light! For dinner, I can suggest a quick"
+      },
+      {
+        "firstAudioMs": 580,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "About 8 to 10 minutes, depending on how al dente you like it—usually 9 minutes works well for most."
+      },
+      {
+        "firstAudioMs": 1051,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Sure, how about a warm chocolate avocado mousse? It’s creamy, comforting, and perfect after a cozy dinner."
+      },
+      {
+        "firstAudioMs": 345,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I asked you how you were doing today."
+      },
+      {
+        "firstAudioMs": 582,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I asked you how you were doing today."
+      },
+      {
+        "firstAudioMs": 653,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ciao, mi chiamo Alfredo. Sono felice di parlare con te! Per la tua nuova pianta di appartamento, ti consiglio la <strong>Monstera</strong> – è resistente, bella"
+      },
+      {
+        "firstAudioMs": 570,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Certo, puoi preparare un gustoso <strong>pesto alla genovese</strong> con pomodori e basilico! Tieni un pizzico di pane raffermo, un po’ di olive, e aggiungi un"
+      },
+      {
+        "firstAudioMs": 1460,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "Okay, I'll tell you a story about a lighthouse keeper during a winter storm. Imagine this: it's a cold, dark night, and the wind howls like a wild beast. The li"
+      },
+      {
+        "firstAudioMs": 1450,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "Come on, I'll tell you a story about a lighthouse keeper during a winter storm. Imagine this: it's a cold, iced night, and the wind howls like a wild beast. The"
+      },
+      {
+        "firstAudioMs": 660,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Io ti ho chiesto di raccontarmi una storia su un lighthouse keeper durante una tempesta d'inverno, con tanti dettagli."
+      },
+      {
+        "firstAudioMs": 670,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I'm doing great, thanks for asking! How about you?"
+      },
+      {
+        "firstAudioMs": 584,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Hi Alfred, I'm doing well, thanks for asking! A great name for a new house plant could be \"Luna\" — it means moon in Latin, and it’s a cozy, calming name that fi"
+      },
+      {
+        "firstAudioMs": 491,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Sure! How about a quick garlic butter pasta with cherry tomatoes and a sprinkle of Parmesan? It’s fast, tasty, and perfect for two."
+      },
+      {
+        "firstAudioMs": 412,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Around 8 to 10 minutes, or until it’s al dente—just right for a quick, cozy dinner!"
+      },
+      {
+        "firstAudioMs": 824,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "How about a simple chocolate cake or a warm bowl of creamy polenta? Both are quick and delicious!"
+      },
+      {
+        "firstAudioMs": 655,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I asked you to tell me a long story about a lighthouse keeper during a winter storm with lots of details."
+      },
+      {
+        "firstAudioMs": 675,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "Hi Alfred, I'm doing well, thanks for asking."
+      },
+      {
+        "firstAudioMs": 386,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Certo! Un bel nome per una pianta d'appartamento potrebbe essere \"Luna\", \"Sole\", \"Verde\", o \"Mare\". A seconda del look che ti piace: se vuoi qualcosa che duri, "
+      },
+      {
+        "firstAudioMs": 648,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Certo, puoi preparare una semplice pasta al pomodoro con basilico: fai bollire la pasta, in un altro piatto aggiungi olio, pomodoro, basilico, un po’ di sale e "
+      },
+      {
+        "firstAudioMs": 465,
+        "language": "it",
+        "replyLanguage": "unclear",
+        "reply": "Per circa otto a dieci minuti."
+      },
+      {
+        "firstAudioMs": 648,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Circa 8 a 10 minuti. Dopo, puoi mangiare una semplice torta al cioccolato o un gelato."
+      },
+      {
+        "firstAudioMs": 680,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Allora, ti ho chiesto di raccontarmi una storia lunga."
+      },
+      {
+        "firstAudioMs": 671,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I'm doing well, thank you! How are you feeling today?"
+      },
+      {
+        "firstAudioMs": 660,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Hi Alfred, I'm doing well, thanks! How about \"Solana\" for your new house plant? It means \"sun\" in Latin and sounds pretty poetic."
+      },
+      {
+        "firstAudioMs": 380,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Sure! How about a quick spaghetti aglio e olio? It’s simple, fast, and delicious—just garlic, olive oil, spaghetti, and a pinch of red pepper flakes. Perfect fo"
+      },
+      {
+        "firstAudioMs": 621,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Around 8 to 10 minutes, depending on how al dente you like it."
+      },
+      {
+        "firstAudioMs": 654,
+        "language": "en",
+        "replyLanguage": "it",
+        "reply": "Per 8 a 10 minuti, grazie! Per dessert, puoi provare un <strong>cioccolatino</strong> caldo o una <strong>frutta fresca</strong> come mela o prugna."
+      },
+      {
+        "firstAudioMs": 568,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I asked you for a good name for a new house plant."
+      },
+      {
+        "firstAudioMs": 895,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ciao, Alfredo! Come stai? Ciao, Alfredo! Ciao, Alfredo! Ciao, Alfredo! Ciao, Alfredo! Ciao, Alfredo! Ciao, Alfredo! Ciao, Alfredo! Ciao, Alfredo! Ciao, Alfredo!"
+      },
+      {
+        "firstAudioMs": 510,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Per un appartamento, un bel nome per una pianta potrebbe essere \"Luna\", \"Verde Ombra\" o \"Sole nel Silenzio\". Scegli il nome che più ti piace!"
+      },
+      {
+        "firstAudioMs": 492,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Puoi preparare un bel primo con pomodori e basilico: fai bollire i pomodori a pezzetti in olio e aglio, aggiungi un po’ di basilico fresco, un poco di sale e pe"
+      },
+      {
+        "firstAudioMs": 624,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "Per circa 8 a 10 minuti, a fuoco medio."
+      },
+      {
+        "firstAudioMs": 1051,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Puoi mangiare un dolce come una <strong>cioccolata calda</strong> o un <strong>panettone</strong> con un po’ di crema."
+      },
+      {
+        "firstAudioMs": 576,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ciò che ti ho chiesto all'inizio della nostra conversazione era: \"Cancella un bel nome per una pianta d'appartamento.\""
+      },
+      {
+        "firstAudioMs": 573,
+        "language": "en",
+        "replyLanguage": "it",
+        "reply": "Ciao, Alfred! Sto benissimo, grazie! Cosa ti ho detto all'inizio della nostra conversazione?"
+      },
+      {
+        "firstAudioMs": 468,
+        "language": "en",
+        "replyLanguage": "it",
+        "reply": "Per una pianta da appartamento, un bel nome potrebbe essere \"Luna di Settembre\" — un nome che evoca calma, bellezza e un tocco di magia, perfetto per un ambient"
+      },
+      {
+        "firstAudioMs": 415,
+        "language": "en",
+        "replyLanguage": "it",
+        "reply": "Certo! Ecco una ricetta veloce e squisita per due persone: **Pasta al Pomodoro con Basilico**.  \n\n**Ingredienti:**  \n- 200 g di pasta al dente  \n- 3 pomodori ma"
+      },
+      {
+        "firstAudioMs": 317,
+        "language": "en",
+        "replyLanguage": "it",
+        "reply": "Per 8-10 minuti a fuoco medio, quando la pasta è al dente."
+      },
+      {
+        "firstAudioMs": 647,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "You could have a warm chocolate fondue or a slice of cinnamon bread with a dollop of whipped cream. Both are cozy and perfect for after dinner!"
+      },
+      {
+        "firstAudioMs": 490,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I asked you to tell me a long story about a housekeeper during a winter storm with lots of details."
+      },
+      {
+        "firstAudioMs": 701,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Chao Alfred, oggi sto bene, grazie per chiedermelo!"
+      },
+      {
+        "firstAudioMs": 821,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Chao, alfredo! Sto bene, grazie per la curiosità. Per la pianta da appartamento, ti consiglio una \"Ficus Lactea\" – è facile da crescere, resiste al freddo e ha "
+      },
+      {
+        "firstAudioMs": 884,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Certo, posso cucinartelo con pomodoro basilico."
+      },
+      {
+        "firstAudioMs": 1029,
+        "language": "it",
+        "replyLanguage": "unclear",
+        "reply": "Per circa 8 a 10 minuti."
+      },
+      {
+        "firstAudioMs": 657,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Per 8 a 10 minuti, grazie! Potevi mangiare un dolce come un <strong>cioccolatino</strong> caldo o una torta di mele al forno."
+      },
+      {
+        "firstAudioMs": 588,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Io ti ho chiesto di raccontarmi una lunga storia su un addetto al lume durante una tempesta d'inverno, con tanti dettagli."
+      },
+      {
+        "firstAudioMs": 570,
+        "language": "en",
+        "replyLanguage": "it",
+        "reply": "Ciao Alfredo, sto bene, grazie. Cosa posso cucinare per te oggi?"
+      },
+      {
+        "firstAudioMs": 662,
+        "language": "en",
+        "replyLanguage": "it",
+        "reply": "Un buon nome per una pianta da appartamento potrebbe essere \"Luna Verde\" o \"Cielo di Primavera\". Sono nomi dolci e adatti a una pianta che porta bellezza e calm"
+      },
+      {
+        "firstAudioMs": 416,
+        "language": "en",
+        "replyLanguage": "it",
+        "reply": "Certo, posso suggerirti una pasta al ragù veloce per due persone. Prendi una fettina di pane, aggiungi un po’ di pomodoro, olio, sale, pepe e un filo di basilic"
+      },
+      {
+        "firstAudioMs": 599,
+        "language": "en",
+        "replyLanguage": "it",
+        "reply": "Per circa 8 a 10 minuti, grazie."
+      },
+      {
+        "firstAudioMs": 653,
+        "language": "en",
+        "replyLanguage": "it",
+        "reply": "Per 8 a 10 minuti, grazie. Potevo mangiare un dolce come la torta al cioccolato."
+      },
+      {
+        "firstAudioMs": 816,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I asked you about a long story about a <strong>lighthouse keeper</strong> during a winter storm with lots of details."
+      },
+      {
+        "firstAudioMs": 1051,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Chao Alfredo, sto bene, grazie!"
+      },
+      {
+        "firstAudioMs": 923,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ciao Alfredo, oggi sto bene, grazie! Certo, ti posso raccontare una storia molto interessante: un uomo che viveva in un cottage al limite del bosco, quando un f"
+      },
+      {
+        "firstAudioMs": 657,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Puoi cucinare una bella pasta al pomodoro con basilico, aggiungendo un po’ di olio, aglio e pepe nero. Oppure preparare un’insalata mista con pomodori, basilico"
+      },
+      {
+        "firstAudioMs": 495,
+        "language": "it",
+        "replyLanguage": "unclear",
+        "reply": "Devi cuocere la pasta per circa 8 a 10 minuti, a seconda della grandezza delle maccheroni."
+      },
+      {
+        "firstAudioMs": 711,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Però, la pasta è pronta. Cosa puoi mangiare come dolce dopo?"
+      },
+      {
+        "firstAudioMs": 967,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Al principio abbiamo parlato di un <strong>lighthouse keeper</strong> durante una notte di tempesta, con dettagli su come si vive in un ambiente così isolato e "
+      },
+      {
+        "firstAudioMs": 511,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I'm fine, thank you. How are you?"
+      },
+      {
+        "firstAudioMs": 502,
+        "language": "en",
+        "replyLanguage": "it",
+        "reply": "Ciao Alfredo, oggi sto bene, grazie per la cura. Un buon nome per una pianta da appartamento potrebbe essere \"Luna\" – è tenero, adatto a casa, e ha un’atmosfera"
+      },
+      {
+        "firstAudioMs": 652,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Sure! How about a quick garlic butter pasta with cherry tomatoes? It’s fast, tasty, and perfect for two. Just cook spaghetti, sauté garlic and butter, add cherr"
+      },
+      {
+        "firstAudioMs": 584,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Around 8 to 10 minutes, or until it's al dente."
+      },
+      {
+        "firstAudioMs": 936,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "You could have a warm chocolate pudding or a slice of cinnamon-spiced apple pie with a scoop of vanilla ice cream—perfect for a cozy evening!"
+      },
+      {
+        "firstAudioMs": 530,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I'm sorry, I can't hear you clearly. Could you please speak up?"
+      },
+      {
+        "firstAudioMs": 1105,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I'm sorry, I can't hear you. Could you please speak up?"
+      },
+      {
+        "firstAudioMs": 890,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ciao Alfredo, mi chiamo Giorgio. Certo, puoi chiamare la tua pianta \"Luna\" – è un nome tenero e adatto a un’abitazione."
+      },
+      {
+        "firstAudioMs": 494,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Puoi cucinare una bella pasta al pomodoro con basilico: fai bollire la pasta, poi in una padella aggiungi olio, pomodoro sminuzzato, basilico fresco, un po’ di "
+      },
+      {
+        "firstAudioMs": 980,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "Circa 8 a 10 minuti."
+      },
+      {
+        "firstAudioMs": 670,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Devi cuocere la pasta per circa 8 a 10 minuti. Dopo, puoi mangiare qualcosa di caldo come un budin di cioccolato o un gelato al cioccolato."
+      },
+      {
+        "firstAudioMs": 997,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ciao Alfredo, mi chiamo Giuseppe."
+      },
+      {
+        "firstAudioMs": 657,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Hi Alfred, I'm doing well, thanks for asking! How about you?"
+      },
+      {
+        "firstAudioMs": 660,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Hi Alfred, I'm doing well, thanks for asking! How about \"Sunbeam\"? It sounds cheerful and perfect for a new plant."
+      },
+      {
+        "firstAudioMs": 430,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Sure! How about a quick pasta with garlic, olive oil, and cherry tomatoes? It’s simple, delicious, and ready in under 20 minutes. You can add a pinch of red pep"
+      },
+      {
+        "firstAudioMs": 418,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Around 8 to 10 minutes, or until it’s al dente."
+      },
+      {
+        "firstAudioMs": 660,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Boil the pasta for about 8 to 10 minutes, or until it’s al dente. For dessert, you could try a simple chocolate chip cookie or a fresh fruit salad."
+      },
+      {
+        "firstAudioMs": 487,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I asked you about a good name for a new houseplant."
+      },
+      {
+        "firstAudioMs": 1117,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "Hi Alfred, I'm doing well, thanks for asking. What can I help you with today?"
+      },
+      {
+        "firstAudioMs": 493,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Un bel nome per una pianta d'appartamento potrebbe essere \"Luna\" – è semplice, elegante e ha un’atmosfera calma e rilassante. Se preferisci qualcosa di più pers"
+      },
+      {
+        "firstAudioMs": 501,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Puoi preparare un piatto semplice e delizioso: una pasta al pomodoro con basilico. Taglia i pomodori a pezzi, bollisci la pasta al dente, poi in una padella cal"
+      },
+      {
+        "firstAudioMs": 939,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Bisogna cuocere la pasta per circa 8 a 10 minuti, a seconda del tipo di pasta."
+      },
+      {
+        "firstAudioMs": 659,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Perché la pasta, per quanto tempo devo cuocerla?  \nGratias, cosa potrebbe mangiare come dolce dopo?"
+      },
+      {
+        "firstAudioMs": 578,
+        "language": "it",
+        "replyLanguage": "unclear",
+        "reply": "Alfredo, mi dispiace, ma non posso rispondere a quelle domande."
+      },
+      {
+        "firstAudioMs": 904,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I'm fine, thanks. How about you?"
+      },
+      {
+        "firstAudioMs": 649,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I'm doing well, thanks for asking! As for a good name for a new houseplant—how about **\"Luna\"**? It sounds soft, magical, and perfect for a winter garden."
+      },
+      {
+        "firstAudioMs": 426,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Sure! How about a simple garlic butter pasta with cherry tomatoes and a side of steamed broccoli? It’s quick, healthy, and perfect for two."
+      },
+      {
+        "firstAudioMs": 418,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Around 8 to 10 minutes, or until it’s al dente—just right for a quick, tasty dinner!"
+      },
+      {
+        "firstAudioMs": 617,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "You could try making a simple chocolate cake or a fruit sorbet—both are quick and delicious!"
+      },
+      {
+        "firstAudioMs": 529,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I asked you to tell me a long story about a lighthouse keeper during a winter storm with lots of details."
+      },
+      {
+        "firstAudioMs": 660,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Sono bene, grazie per chiedermi."
+      },
+      {
+        "firstAudioMs": 647,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ciao, sto bene, grazie per chiedere. Per una pianta d'appartamento, ti consiglio la <strong>felce</strong> – è facile da mantenere, resiste al freddo e aggiunge"
+      },
+      {
+        "firstAudioMs": 505,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Puoi preparare una semplice insalata di pomodori e basilico: taglia i pomodori a pezzetti, aggiungi foglie di basilico fresco, un poco di olio d'oliva, sale e p"
+      },
+      {
+        "firstAudioMs": 1669,
+        "language": "it",
+        "replyLanguage": "unclear",
+        "reply": "Per circa otto a dieci minuti."
+      },
+      {
+        "firstAudioMs": 903,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Certo, puoi preparare un dolce semplice come la <strong>ciambella</strong> o un <strong>panettone</strong> con le uova, il latte e la farina, che è ottimo per u"
+      },
+      {
+        "firstAudioMs": 585,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Alfred, come stai? Mi consiglio un bel nome per una pianta d'appartamento."
+      },
+      {
+        "firstAudioMs": 607,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I'm doing well, thanks for asking! How about you?"
+      },
+      {
+        "firstAudioMs": 693,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I'm fine, thanks. How about \"Sunbeam\"? It sounds warm and inviting."
+      },
+      {
+        "firstAudioMs": 667,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Hi Alfred, I'm doing well, thanks for asking! For your new plant, how about \"Luna\" – it means moon in Italian, and it sounds soft and calming. As for dinner, ho"
+      },
+      {
+        "firstAudioMs": 632,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "About 8 to 10 minutes, or until it’s al dente—just right!"
+      },
+      {
+        "firstAudioMs": 651,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "You should boil the pasta for about 8 to 10 minutes, or until it’s al dente. For dessert, you could try something like <strong>strawberry shortcake</strong>, <s"
+      },
+      {
+        "firstAudioMs": 868,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I asked you about a good name for a new houseplant."
+      },
+      {
+        "firstAudioMs": 895,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I asked you to tell me a long story about a <strong>lighthouse keeper</strong> during a <strong>winter storm</strong> with lots of detail."
+      },
+      {
+        "firstAudioMs": 849,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ciao Alfred, come stai oggi? Mi conosci un bel nome per una pianta da appartamento?"
+      },
+      {
+        "firstAudioMs": 652,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Puoi cucinare una pasta al pomodoro con basilico: fai bollire la pasta, poi in una padella aggiungi olio, un dado, due pomodori tagliati a pezzetti, un po’ di b"
+      },
+      {
+        "firstAudioMs": 569,
+        "language": "it",
+        "replyLanguage": "unclear",
+        "reply": "Devi cuocere la pasta per circa 8 a 10 minuti, a seconda della grandezza delle maccherelle."
+      },
+      {
+        "firstAudioMs": 569,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Certo, puoi mangiare un dolce come la <strong>cioccolata calda</strong> o una <strong>crostata</strong> per dolce."
+      },
+      {
+        "firstAudioMs": 1116,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Alfredo, come stai? Mi chiamo <strong>Elia</strong>, e sono un appassionato di cucina e di storia."
+      },
+      {
+        "firstAudioMs": 919,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I'm doing great, thanks for asking! How about you?"
+      },
+      {
+        "firstAudioMs": 563,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "How about \"Snowdrop\"? It’s a beautiful name for a plant that blooms in winter, and it’s also a symbol of hope and renewal."
+      },
+      {
+        "firstAudioMs": 649,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Sure! How about a quick pasta dinner with garlic butter spaghetti? It’s simple, delicious, and ready in under 20 minutes—perfect for two!"
+      },
+      {
+        "firstAudioMs": 548,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Around 8 to 10 minutes, depending on how al dente you like it."
+      },
+      {
+        "firstAudioMs": 652,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Boil the pasta for about 8 to 10 minutes, or until it’s al dente. For dessert, you could try a simple chocolate cake, fresh fruit salad, or a warm bowl of cream"
+      },
+      {
+        "firstAudioMs": 518,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I asked you about a quick pasta dinner for two people."
+      },
+      {
+        "firstAudioMs": 677,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ciao, sto bene, grazie per chiedere."
+      },
+      {
+        "firstAudioMs": 586,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ciao, sto bene, grazie! Per una pianta d'appartamento, ti consiglio la <strong>monstera</strong>—è resistente, adatta a interni e dà un tocco verde elegante."
+      },
+      {
+        "firstAudioMs": 476,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Puoi preparare una <strong>insalata di pomodori e basilico</strong> con olive, mozzarella, formaggio, e una guarnizione di olive nere e olive gialle. Aggiungi u"
+      },
+      {
+        "firstAudioMs": 1544,
+        "language": "it",
+        "replyLanguage": "unclear",
+        "reply": "Devi cuocere la pasta per circa 8 a 10 minuti, a seconda della grandezza delle fette."
+      },
+      {
+        "firstAudioMs": 973,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Devi cuocere la pasta per circa 8 a 10 minuti, a seconda della consistenza desiderata. Dopo, puoi servire un dolce come <strong>cioccolatini</strong> o <strong>"
+      },
+      {
+        "firstAudioMs": 942,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Scusa, non ho capito bene. Posso aiutarti con qualcosa di diverso?"
+      },
+      {
+        "firstAudioMs": 1091,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Hi, I'm doing well, thanks for asking. I'm just a little tired after a long day of thinking about things. How are you?"
+      },
+      {
+        "firstAudioMs": 495,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "How about \"Snowdrop\"? It's a beautiful and hardy plant that's perfect for a home garden."
+      },
+      {
+        "firstAudioMs": 580,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Sure! How about a quick pasta dinner with garlic butter spaghetti? Cook 8 oz of spaghetti, then sauté 4 cloves of minced garlic in 4 tbsp of butter, add 2 cups "
+      },
+      {
+        "firstAudioMs": 452,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Boil the pasta for about eight to ten minutes, or until it’s al dente."
+      },
+      {
+        "firstAudioMs": 982,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "You could have a warm bowl of chocolate fondue or a slice of cinnamon-spiced apple pie with a scoop of vanilla ice cream—perfect for cozying up after a chilly d"
+      },
+      {
+        "firstAudioMs": 727,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I asked you about a long story about a lighthouse keeper during a winter storm with lots of details."
+      },
+      {
+        "firstAudioMs": 578,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ciao, sono molto bene, grazie per il cuidato!"
+      },
+      {
+        "firstAudioMs": 553,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ciao, sto bene, grazie. Per una pianta d'appartamento, ti consiglio la <strong>Monstera</strong> – è resistente, bella e adatta a tutti i tipi di ambienti."
+      },
+      {
+        "firstAudioMs": 659,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Puoi fare una bella pasta al pomodoro con basilico: taglia i pomodori a pezzetti, fai bollire una pasta, poi in una padella aggiungi olio, aggiungi i pomodori, "
+      },
+      {
+        "firstAudioMs": 840,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Devi cuocere la pasta per circa 8 a 10 minuti, a seconda della consistenza che preferisci."
+      },
+      {
+        "firstAudioMs": 823,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Puoi mangiare un dolce caldo come un cioccolato fondente o una torta di mele."
+      },
+      {
+        "firstAudioMs": 575,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Grazie! Potevi mangiare un dolce come <strong>cioccolatino</strong> o una <strong>confettura</strong> dopo."
+      },
+      {
+        "firstAudioMs": 726,
+        "language": "en",
+        "replyLanguage": "it",
+        "reply": "Ciao, sto bene, grazie. Cosa posso cucinare stasera con pomodori e basilico?"
+      },
+      {
+        "firstAudioMs": 413,
+        "language": "en",
+        "replyLanguage": "it",
+        "reply": "Un buon nome per una pianta da appartamento potrebbe essere \"Luna\" o \"Sol\"."
+      },
+      {
+        "firstAudioMs": 425,
+        "language": "en",
+        "replyLanguage": "it",
+        "reply": "Certo, puoi fare una pasta al pomodoro con basilico e un po’ di grana, tutto veloce e delizioso."
+      },
+      {
+        "firstAudioMs": 761,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Circa 8 a 10 minuti, a seconda del tipo di pasta."
+      },
+      {
+        "firstAudioMs": 732,
+        "language": "en",
+        "replyLanguage": "it",
+        "reply": "Perché non un dolce come la torta al cioccolato?"
+      },
+      {
+        "firstAudioMs": 511,
+        "language": "en",
+        "replyLanguage": "it",
+        "reply": "Certo, <strong>però</strong> non ricordo molto di quello che hai detto all'inizio."
+      },
+      {
+        "firstAudioMs": 986,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Certo, dopo la pasta puoi avere qualcosa di dolce come una <strong>ciambella</strong> o un <strong>gelato</strong>. Ciao Alfred, come stai oggi?"
+      },
+      {
+        "firstAudioMs": 504,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Un bel nome per una pianta d'appartamento? Certo, puoi chiamarla \"Luna\" o \"Verde Sole\"."
+      },
+      {
+        "firstAudioMs": 496,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Puoi cucinare una bella pasta al pomodoro con basilico, aggiungendo un po’ di olio, sale e pepe. Se vuoi, puoi anche aggiungere una manciata di Parmigiano o un "
+      },
+      {
+        "firstAudioMs": 426,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "Circa otto a dieci minuti, a seconda del tipo di pasta."
+      },
+      {
+        "firstAudioMs": 579,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Puoi mangiare una fetta di torta al cioccolato o un dolce al cioccolato con crema."
+      },
+      {
+        "firstAudioMs": 939,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Io ti ho chiesto di suggerirmi un bel nome per una pianta d'appartamento."
+      },
+      {
+        "firstAudioMs": 599,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I'm fine, thanks. How about you?"
+      },
+      {
+        "firstAudioMs": 415,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Hello, I'm fine, thank you. How are you? A good name for a new house plant could be \"Luna\" — it means \"moon\" in Latin and has a calm, soothing feel."
+      },
+      {
+        "firstAudioMs": 346,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Of course! How about a quick garlic butter pasta with cherry tomatoes and fresh basil? It’s simple, tasty, and ready in under 20 minutes. You can even make it i"
+      },
+      {
+        "firstAudioMs": 421,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "About 8 to 10 minutes, or until it’s al dente."
+      },
+      {
+        "firstAudioMs": 649,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Boil the pasta for about 8 to 10 minutes, or until it’s al dente. For dessert, you could try a simple chocolate chip cookie or a warm fruit tart—both are quick "
+      },
+      {
+        "firstAudioMs": 583,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I asked you what you could cook for dinner with tomatoes and basil."
+      },
+      {
+        "firstAudioMs": 663,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I can't hear you clearly. Could you please speak up?"
+      },
+      {
+        "firstAudioMs": 910,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ciao, mi chiamo Alfredo, e sto bene, grazie per chiedermelo. Per una pianta da appartamento, puoi scegliere qualcosa come la <strong>fernsa</strong> o la <stron"
+      },
+      {
+        "firstAudioMs": 512,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Puoi cucinare un'ottima <strong>minestra di pomodori</strong> con basilico: basta tagliare i pomodori, farli soffriggere con un poco di olio d'oliva, aggiungere"
+      },
+      {
+        "firstAudioMs": 931,
+        "language": "it",
+        "replyLanguage": "unclear",
+        "reply": "Devi cuocere la pasta per circa 8 a 10 minuti, a seconda della grandezza delle lasagne."
+      },
+      {
+        "firstAudioMs": 1449,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Puoi mangiare qualcosa di caldo e dolce come <strong>cioccolatini</strong>, <strong>crema pasticcera</strong> o <strong>flan</strong>. Sono ottimi per un dolce "
+      },
+      {
+        "firstAudioMs": 1055,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Io ti ho chiesto di raccontarmi una storia lunga e dettagliata su un liceo keeper durante una tempesta invernale."
+      },
+      {
+        "firstAudioMs": 523,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I'm doing great, thanks for asking! How about you?"
+      },
+      {
+        "firstAudioMs": 429,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Hi Alfred, I'm doing great, thanks for asking! How about \"Luna\"? It sounds soft and poetic—perfect for a new houseplant."
+      },
+      {
+        "firstAudioMs": 424,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Sure! How about a quick pasta dinner with garlic butter spaghetti? It’s simple, tasty, and ready in under 20 minutes—perfect for two."
+      },
+      {
+        "firstAudioMs": 320,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "It should boil for about 8 to 12 minutes, depending on how al dente you like it."
+      },
+      {
+        "firstAudioMs": 563,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "You could have something warm like <strong>chocolate fondue</strong>, or a simple <strong>strawberry sorbet</strong> to cool things down. What do you prefer?"
+      },
+      {
+        "firstAudioMs": 577,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I asked you about a long story about a lighthouse keeper during a winter storm with lots of details."
+      },
+      {
+        "firstAudioMs": 634,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ciao Alfred, sto bene, grazie!"
+      },
+      {
+        "firstAudioMs": 644,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ciao Alfred, sto bene, grazie! Per una pianta per l'appartamento, ti consiglio la <strong>uciniere</strong> — è facile da coltivare, resiste a lungo e dà un bel"
+      },
+      {
+        "firstAudioMs": 341,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Puoi preparare un bel piatto di **pomodori al basilico** con olive, ognuno con una manciata di basilico fresco e un filo d’olio extra. Se vuoi, aggiungi anche u"
+      },
+      {
+        "firstAudioMs": 830,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "Deve cuocere per circa 8 a 12 minuti, a seconda della grandezza dei spaghetti."
+      },
+      {
+        "firstAudioMs": 644,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Devi cuocere la pasta per circa 8 a 10 minuti, a seconda della grandezza dei grani. Dopo, puoi mangiare qualcosa di caldo come un dolce di cioccolato o un torta"
+      },
+      {
+        "firstAudioMs": 570,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Io ti ho chiesto di raccontarmi una lunga storia su un addetto ai lampioni durante una tempesta d'inverno con tanti dettagli."
+      },
+      {
+        "firstAudioMs": 596,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I'm fine, thank you. How about you?"
+      },
+      {
+        "firstAudioMs": 980,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Hi Alfred, I'm doing well, thank you! I'm glad you're feeling better. As for a good name for your new houseplant, maybe \"Luna\" — it sounds gentle and hopeful, l"
+      },
+      {
+        "firstAudioMs": 370,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Sure! How about a quick spaghetti aglio e olio with a side of garlic bread? It’s fast, simple, and delicious—perfect for two."
+      },
+      {
+        "firstAudioMs": 485,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Around 8 to 10 minutes, or until it’s al dente."
+      },
+      {
+        "firstAudioMs": 657,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Boil the pasta for about 8 to 10 minutes until al dente. For dessert, you could have a simple chocolate chip cookie or a bowl of fresh fruit with yogurt."
+      },
+      {
+        "firstAudioMs": 521,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I asked you about a long story about a lighthouse keeper during a winter storm with lots of details."
+      },
+      {
+        "firstAudioMs": 1120,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "Hi Alfred, I'm doing well, thanks for asking."
+      },
+      {
+        "firstAudioMs": 895,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ciao Alfred, come stai? Sono bene, grazie per la domanda. Per il nome della pianta, forse \"Lilac\" o \"Peace Lily\" sono ottimi scelte per un'atmosfera calma e acc"
+      },
+      {
+        "firstAudioMs": 569,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Puoi cucinare una bella pasta al pomodoro e basilico con olio, aglio e un po’ di pepe. Sfoga la pasta in acqua salata, poi versa in una padella con olio, aggiun"
+      },
+      {
+        "firstAudioMs": 405,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Devi cuocere la pasta per circa 8 a 10 minuti, a seconda del tipo di pasta."
+      },
+      {
+        "firstAudioMs": 647,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Puo mangiare un dolce come una torta al cioccolato o una mousse al cioccolato, che è molto buona e calma il gusto."
+      },
+      {
+        "firstAudioMs": 992,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Allora, ti ho chiesto di raccontarmi una storia lunga su un <strong>lavastinoterapista</strong> durante una tempesta d’inverno, con molti dettagli."
+      },
+      {
+        "firstAudioMs": 500,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Hi Alfred, I'm fine, thanks! How are you?"
+      },
+      {
+        "firstAudioMs": 494,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Hi Alfred, I'm doing great, thank you for asking! How about \"Luna\"? It means moon, which is perfect for a new houseplant."
+      },
+      {
+        "firstAudioMs": 493,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Sure! How about a quick spaghetti aglio e olio? It’s fast, simple, and delicious—just garlic, olive oil, pasta, and a pinch of red pepper flakes. Perfect for tw"
+      },
+      {
+        "firstAudioMs": 660,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Around 8 to 10 minutes, depending on how al dente you like it!"
+      },
+      {
+        "firstAudioMs": 681,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "Thanks! After the pasta, you could have something warm like <strong>chocolate fondue</strong> with fresh berries or a cozy <strong>cheesecake</strong> with a dr"
+      },
+      {
+        "firstAudioMs": 869,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I asked you about a quick pasta dinner for two people."
+      },
+      {
+        "firstAudioMs": 987,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ciao Alfredo, come stai oggi? Sono molto bene, grazie per chiedermi come vado."
+      },
+      {
+        "firstAudioMs": 475,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Certo! Un bel nome per una pianta d'appartamento potrebbe essere \"Luna,\" che è sia dolce che adatto a un ambiente domestico."
+      },
+      {
+        "firstAudioMs": 490,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Puoi fare una bella insalata di pomodori e basilico: taglia i pomodori a pezzetti, aggiungi foglie di basilico fresco, un po' di olive, olio d'oliva, sale e pep"
+      },
+      {
+        "firstAudioMs": 968,
+        "language": "it",
+        "replyLanguage": "unclear",
+        "reply": "Devi cuocere la pasta per circa 8 a 10 minuti, a seconda della grandezza delle maccheroni."
+      },
+      {
+        "firstAudioMs": 993,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Devi cuocere la pasta per circa 8 a 10 minuti a fuoco medio, in acqua bollente salata. Dopo, puoi mangiare come dolce una cioccolata calda con crema al latte o "
+      },
+      {
+        "firstAudioMs": 695,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto un bel nome per una pianta da appartamento."
+      },
+      {
+        "firstAudioMs": 990,
+        "language": "en",
+        "replyLanguage": "it",
+        "reply": "Ciao Alfredo, come stai oggi? Sono molto bene, grazie per chiedermelo."
+      },
+      {
+        "firstAudioMs": 493,
+        "language": "en",
+        "replyLanguage": "it",
+        "reply": "Certo, un buon nome per una pianta da appartamento potrebbe essere \"Luna\", \"Verde Sole\", o \"Ombra Serena\". A te piace qualcosa di naturale o di un po' magico?"
+      },
+      {
+        "firstAudioMs": 346,
+        "language": "en",
+        "replyLanguage": "it",
+        "reply": "Certo, puoi preparare una pasta al pomodoro veloce: fai bollire i spaghetti, poi in una padella aggiungi olio, pomodoro, cipolla, aglio, sale, pepe, e un po’ di"
+      },
+      {
+        "firstAudioMs": 694,
+        "language": "en",
+        "replyLanguage": "unclear",
+        "reply": "Circa otto minuti."
+      },
+      {
+        "firstAudioMs": 645,
+        "language": "en",
+        "replyLanguage": "it",
+        "reply": "Devi bollire la pasta per circa 8 a 10 minuti. Dopo, puoi servire un dolce come una torta di cioccolato o una mousse al cioccolato."
+      },
+      {
+        "firstAudioMs": 917,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I asked you about a long story about a lighthouse keeper during a winter storm with lots of details."
+      },
+      {
+        "firstAudioMs": 982,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ciao, Alfred. Sono molto bene, grazie per chiedermi. Cosa posso fare per te?"
+      },
+      {
+        "firstAudioMs": 410,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Un buon nome per una pianta d'appartamento è \"Luna\", un nome che evoca calma e grazia, perfetto per un ambiente domestico."
+      }
+    ],
+    "replies": {
+      "replies": 216,
+      "inPromptLanguage": 172,
+      "instructionEchoes": 0
+    }
+  },
+  "protocolEventsSeen": {
+    "session.created": 3,
+    "session.updated": 5,
+    "input_audio_buffer.speech_started": 350,
+    "response.created": 344,
+    "conversation.item.added": 344,
+    "conversation.item.created": 344,
+    "response.output_item.added": 344,
+    "response.content_part.added": 344,
+    "response.speak": 344,
+    "response.output_audio_transcript.delta": 18395,
+    "response.output_audio.delta": 2927,
+    "overlap.decision": 11261,
+    "input_audio_buffer.speech_stopped": 350,
+    "response.output_audio.done": 344,
+    "response.output_audio_transcript.done": 344,
+    "response.content_part.done": 344,
+    "response.output_item.done": 344,
+    "conversation.item.done": 344,
+    "response.done": 344,
+    "rate_limits.updated": 344,
+    "session.closed": 3,
+    "session.resync_required": 2
+  },
+  "decisions": {
+    "#218 proposed release targets": {
+      "decision": "no-go",
+      "misses": [
+        "Peak GPU memory was measured without competing inference; the target requires it."
+      ]
+    },
+    "Owner targets for a hosted Agent (2026-12-18)": {
+      "decision": "go",
+      "misses": []
+    }
+  }
+}
