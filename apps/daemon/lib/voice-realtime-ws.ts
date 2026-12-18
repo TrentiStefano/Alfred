@@ -5,6 +5,7 @@ import {
   DEFAULT_MAIN_THREAD_ID,
   ProfileSessionTokenSchema,
   VoiceLanguageSchema,
+  VoicePlaybackAckSchema,
   VoiceProviderIdSchema,
   VoiceSafetyStopReasonSchema,
   type VoiceLanguage,
@@ -16,6 +17,8 @@ import {
   negotiateDuplexStream,
   type VoiceDuplexControllerOptions,
 } from "./voice-duplex-stream.ts";
+import { buildVoiceThreadContext } from "./voice-thread-context.ts";
+import { createVoiceTurnLedger } from "./voice-turn-ledger.ts";
 import {
   UnsupportedCapabilityError,
   type VoiceContextUpdate,
@@ -130,7 +133,10 @@ export function createVoiceRealtimeEndpoint(
     let phase: "authenticate" | "active" | "closed" = "authenticate";
     let session: VoiceProviderSession | undefined;
     let duplex: ReturnType<typeof createVoiceDuplexController> | undefined;
+    let ledger: ReturnType<typeof createVoiceTurnLedger> | undefined;
     let unsubscribeSession: (() => void) | undefined;
+    let unsubscribeThread: (() => void) | undefined;
+    let unsubscribeRules: (() => void) | undefined;
     let sessionMonitor: NodeJS.Timeout | undefined;
     let accessToken = "";
 
@@ -151,6 +157,16 @@ export function createVoiceRealtimeEndpoint(
       clearTimeout(timer);
       if (sessionMonitor !== undefined) clearInterval(sessionMonitor);
       unsubscribeSession?.();
+      unsubscribeThread?.();
+      unsubscribeRules?.();
+      unsubscribeSession = undefined;
+      unsubscribeThread = undefined;
+      unsubscribeRules = undefined;
+      const activeLedger = ledger;
+      ledger = undefined;
+      if (activeLedger !== undefined) {
+        await activeLedger.flushPendingOnClose().catch(() => undefined);
+      }
       duplex?.close();
       duplex = undefined;
       registry.releaseCall(callId);
@@ -237,12 +253,30 @@ export function createVoiceRealtimeEndpoint(
       }
 
       try {
+        const seeded = await buildVoiceThreadContext({
+          profiles,
+          profileId: account.id,
+          threadId: targetThreadId,
+          language: start.language,
+          ...(start.instructions === undefined ? {} : { extraInstructions: start.instructions }),
+        });
+        let lastContextDigest = seeded.digest;
+        const runtime = await profiles.runtimeFor(account.id, agentId);
+        const activeLedger = createVoiceTurnLedger({
+          runtime,
+          threadId: targetThreadId,
+          callId,
+        });
+        ledger = activeLedger;
+
         const opened = await adapter.openSession({
           sessionId: callId,
           language: start.language,
           agentId,
-          agentName,
-          ...(start.instructions === undefined ? {} : { instructions: start.instructions }),
+          agentName: seeded.context.agentName || agentName,
+          ...(seeded.context.instructions === undefined
+            ? {}
+            : { instructions: seeded.context.instructions }),
         });
         if (phase === "closed") {
           await opened.close("client_disconnected");
@@ -251,6 +285,51 @@ export function createVoiceRealtimeEndpoint(
         clearTimeout(timer);
         session = opened;
         phase = "active";
+
+        if (opened.capabilities().contextRefresh) {
+          await opened.updateContext(seeded.context).catch(() => undefined);
+        }
+
+        const isSessionActive = (): boolean => phase === "active";
+        const refreshContext = async () => {
+          if (!isSessionActive() || !opened.capabilities().contextRefresh) return;
+          try {
+            const next = await buildVoiceThreadContext({
+              profiles,
+              profileId: account.id,
+              threadId: targetThreadId,
+              language: start.language,
+              ...(start.instructions === undefined
+                ? {}
+                : { extraInstructions: start.instructions }),
+            });
+            if (isSessionActive() && next.digest !== lastContextDigest) {
+              lastContextDigest = next.digest;
+              await opened.updateContext(next.context);
+            }
+          } catch {
+            // Keep existing session alive if background refresh races shutdown.
+          }
+        };
+
+        const threadSub = await runtime.subscribeThread(targetThreadId, (delta) => {
+          if (
+            delta.event.kind === "turn_finish" ||
+            delta.event.kind === "interrupted" ||
+            delta.event.kind === "approval"
+          ) {
+            void refreshContext();
+          }
+        });
+        unsubscribeThread = () => {
+          threadSub.unsubscribe();
+        };
+        unsubscribeRules = profiles.store.approvals.subscribeRules((_ruleEvent, ruleProfileId) => {
+          if (ruleProfileId === null || ruleProfileId === account.id) {
+            void refreshContext();
+          }
+        });
+
         const negotiation = negotiateDuplexStream({
           providerCapabilities: opened.capabilities(),
           ...(start.sampleRateHz === undefined && start.frameMs === undefined
@@ -284,6 +363,42 @@ export function createVoiceRealtimeEndpoint(
             });
           },
           emitDownstream: (event) => {
+            if (event.type === "transcript_final") {
+              const tracked = activeLedger.registerOwnerUtterance(event.text, event.turnId);
+              send({ ...event, turnId: tracked.turnId, requestId: tracked.requestId });
+              return;
+            }
+            if (event.type === "response_delta") {
+              activeLedger.noteReplyDelta(event.text, event.turnId);
+              send(event);
+              return;
+            }
+            if (event.type === "audio_out") {
+              const bytes = Buffer.from(event.pcm16Base64, "base64").length;
+              const turnId = activeLedger.noteAudioChunk(
+                bytes,
+                event.playbackEpoch ?? 0,
+                event.turnId,
+              );
+              send({ ...event, turnId });
+              return;
+            }
+            if (event.type === "interrupted") {
+              const turnId = activeLedger.noteInterrupted(event.turnId);
+              send({ ...event, ...(turnId === undefined ? {} : { turnId }) });
+              return;
+            }
+            if (event.type === "response_done") {
+              void activeLedger
+                .finalizeTurn({
+                  ...(event.turnId === undefined ? {} : { turnId: event.turnId }),
+                  text: event.text,
+                  completed: event.completed,
+                })
+                .catch(() => undefined);
+              send(event);
+              return;
+            }
             send(event);
           },
         };
@@ -368,11 +483,37 @@ export function createVoiceRealtimeEndpoint(
           case "resume":
             activeDuplex.resume();
             break;
-          case "playback_done":
-            activeDuplex.notifyPlaybackComplete(
-              typeof msg.playbackEpoch === "number" ? msg.playbackEpoch : undefined,
-            );
+          case "playback_done": {
+            const epoch = typeof msg.playbackEpoch === "number" ? msg.playbackEpoch : undefined;
+            activeDuplex.notifyPlaybackComplete(epoch);
+            ledger?.handlePlaybackAck({
+              ...(typeof msg.turnId === "string" ? { turnId: msg.turnId } : {}),
+              ...(typeof msg.requestId === "string" ? { requestId: msg.requestId } : {}),
+              completed: true,
+            });
             break;
+          }
+          case "playback_ack": {
+            const ack = VoicePlaybackAckSchema.safeParse(msg);
+            if (ack.success) {
+              ledger?.handlePlaybackAck({
+                ...(ack.data.turnId === undefined ? {} : { turnId: ack.data.turnId }),
+                ...(ack.data.requestId === undefined ? {} : { requestId: ack.data.requestId }),
+                ...(ack.data.heardOffset === undefined
+                  ? {}
+                  : { heardOffset: ack.data.heardOffset }),
+                ...(ack.data.afterSentence === undefined
+                  ? {}
+                  : { afterSentence: ack.data.afterSentence }),
+                ...(ack.data.heardText === undefined ? {} : { heardText: ack.data.heardText }),
+                ...(ack.data.completed === undefined ? {} : { completed: ack.data.completed }),
+              });
+              if (ack.data.completed === true) {
+                activeDuplex.notifyPlaybackComplete(ack.data.playbackEpoch);
+              }
+            }
+            break;
+          }
           case "context": {
             const contextUpdate: VoiceContextUpdate = {
               agentId: typeof msg.agentId === "string" ? msg.agentId : "main",

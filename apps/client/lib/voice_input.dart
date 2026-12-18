@@ -229,10 +229,22 @@ class VoiceInput extends ChangeNotifier {
   String? _replyRequestId;
 
   _Stage _stage = _Stage.idle;
+  String? _activeRealtimeTurnId;
+  int _realtimeHeardOffset = 0;
   final ListQueue<_Clip> _clips = ListQueue<_Clip>();
-  final ListQueue<({int epoch, Uint8List pcm, int sampleRateHz})>
+  final ListQueue<
+    ({int epoch, Uint8List pcm, int sampleRateHz, String? turnId, String? text})
+  >
   _realtimeOutQueue =
-      ListQueue<({int epoch, Uint8List pcm, int sampleRateHz})>();
+      ListQueue<
+        ({
+          int epoch,
+          Uint8List pcm,
+          int sampleRateHz,
+          String? turnId,
+          String? text,
+        })
+      >();
   bool _streamDone = false;
   bool _draining = false;
   bool _drainingRealtime = false;
@@ -428,6 +440,10 @@ class VoiceInput extends ChangeNotifier {
             notifyListeners();
           }
         case 'transcript_final':
+          if (event['turnId'] case final String turnId) {
+            _activeRealtimeTurnId = turnId;
+            _realtimeHeardOffset = 0;
+          }
           if (event['text'] case final String text) {
             preview = text;
             notifyListeners();
@@ -463,10 +479,17 @@ class VoiceInput extends ChangeNotifier {
           final String? pcmBase64 = event['pcm16Base64'] as String?;
           if (pcmBase64 == null || pcmBase64.isEmpty) return;
           final int rate = (event['sampleRateHz'] as num?)?.toInt() ?? 16000;
+          final String? frameTurnId = event['turnId'] as String?;
+          if (frameTurnId != null && frameTurnId != _activeRealtimeTurnId) {
+            _activeRealtimeTurnId = frameTurnId;
+            _realtimeHeardOffset = 0;
+          }
           _realtimeOutQueue.add((
             epoch: epoch,
             pcm: base64Decode(pcmBase64),
             sampleRateHz: rate,
+            turnId: frameTurnId ?? _activeRealtimeTurnId,
+            text: event['text'] as String?,
           ));
           unawaited(_drainRealtimeAudio(captureRun));
         case 'error':
@@ -486,8 +509,14 @@ class VoiceInput extends ChangeNotifier {
       while (_captureRun == captureRun &&
           !safetyPaused &&
           _realtimeOutQueue.isNotEmpty) {
-        final ({int epoch, Uint8List pcm, int sampleRateHz}) frame =
-            _realtimeOutQueue.removeFirst();
+        final ({
+          int epoch,
+          Uint8List pcm,
+          int sampleRateHz,
+          String? turnId,
+          String? text,
+        })
+        frame = _realtimeOutQueue.removeFirst();
         if (frame.epoch < playbackEpoch) {
           ignoredLateAudioFrames++;
           continue;
@@ -501,6 +530,21 @@ class VoiceInput extends ChangeNotifier {
         } else {
           await _audio.play(wrapPcm16AsWav(frame.pcm, frame.sampleRateHz));
         }
+        if (_captureRun == captureRun &&
+            !safetyPaused &&
+            frame.epoch == playbackEpoch &&
+            frame.text != null) {
+          _realtimeHeardOffset += frame.text!.length;
+          _socket?.sink.add(
+            jsonEncode(<String, Object?>{
+              'type': 'playback_ack',
+              'turnId': ?frame.turnId,
+              'playbackEpoch': frame.epoch,
+              'heardOffset': _realtimeHeardOffset,
+              'heardText': frame.text,
+            }),
+          );
+        }
       }
       if (_captureRun == captureRun &&
           !safetyPaused &&
@@ -509,6 +553,7 @@ class VoiceInput extends ChangeNotifier {
         _socket?.sink.add(
           jsonEncode(<String, Object?>{
             'type': 'playback_done',
+            'turnId': ?_activeRealtimeTurnId,
             'playbackEpoch': playbackEpoch,
           }),
         );
@@ -893,10 +938,20 @@ class VoiceInput extends ChangeNotifier {
   void interrupt() {
     if (realtimeCall) {
       if (!active || safetyPaused) return;
+      final int interruptedEpoch = playbackEpoch;
       playbackEpoch++;
       _realtimeOutQueue.clear();
       _flushAudioPlayback();
       currentSentence = null;
+      _socket?.sink.add(
+        jsonEncode(<String, Object?>{
+          'type': 'playback_ack',
+          'turnId': ?_activeRealtimeTurnId,
+          'playbackEpoch': interruptedEpoch,
+          'heardOffset': _realtimeHeardOffset,
+          'completed': false,
+        }),
+      );
       _socket?.sink.add(
         jsonEncode(<String, String>{'type': 'interrupt', 'reason': 'user_tap'}),
       );

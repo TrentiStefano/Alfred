@@ -56,6 +56,8 @@ export interface VoiceProviderConfig {
 export interface VoiceContextUpdate {
   agentId: string;
   agentName: string;
+  language?: VoiceLanguage;
+  capabilitySummary?: string;
   instructions?: string;
   threadSummary?: string;
   surfaceSummary?: string;
