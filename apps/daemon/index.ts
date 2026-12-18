@@ -129,3 +129,12 @@ export {
   type VoiceProviderRegistry,
   type VoiceProviderRegistryOptions,
 } from "./lib/voice-providers.ts";
+export {
+  createVoiceDuplexController,
+  negotiateDuplexStream,
+  pcm16Rms,
+  resamplePcm16Mono,
+  type DuplexTelemetry,
+  type NegotiateDuplexOptions,
+  type VoiceDuplexControllerOptions,
+} from "./lib/voice-duplex-stream.ts";

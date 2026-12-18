@@ -2458,6 +2458,11 @@ class _ThreadScreenState extends State<ThreadScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       unawaited(_refreshHostUpdateSettings());
+    } else if (_voice?.active == true && _voice!.handsFree) {
+      _voice!.safetyStop(
+        'backgrounded',
+        message: 'Voice paused while Alfred left the foreground. Tap Resume voice when ready.',
+      );
     } else {
       _voice?.cancel();
     }
@@ -2486,7 +2491,10 @@ class _ThreadScreenState extends State<ThreadScreen>
 
   void _voiceChanged() {
     final VoiceInput? voice = _voice;
-    if (voice != null && voice.active) _syncVoiceApprovals(voice);
+    if (voice != null && voice.active) {
+      voice.threadId = _client.thread?.id ?? kDefaultMainThreadId;
+      _syncVoiceApprovals(voice);
+    }
     if (mounted) setState(() {});
   }
 

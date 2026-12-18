@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -209,6 +210,22 @@ class _VoiceModeScreenState extends State<VoiceModeScreen> {
                               : ink,
                         ),
                       ),
+                      const SizedBox(height: 8),
+                      Chip(
+                        key: const ValueKey<String>('voice-mic-state'),
+                        label: Text(widget.voice.microphoneStateLabel),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      if (widget.voice.safetyPaused) ...<Widget>[
+                        const SizedBox(height: 12),
+                        FilledButton.tonalIcon(
+                          key: const ValueKey<String>('voice-safety-resume'),
+                          onPressed: () =>
+                              unawaited(widget.voice.resumeFromSafety()),
+                          icon: const Icon(Icons.mic),
+                          label: const Text('Resume voice'),
+                        ),
+                      ],
                       if (phase == VoicePhase.thinking &&
                           widget.activity != null)
                         widget.activity!,
@@ -528,16 +545,46 @@ class _DockedVoiceStrip extends StatelessWidget {
                             mainAxisSize: MainAxisSize.min,
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: <Widget>[
-                              Text(
-                                phase.label,
-                                key: const ValueKey<String>('voice-phase'),
-                                style: theme.textTheme.labelLarge?.copyWith(
-                                  color: phase == VoicePhase.paused
-                                      ? theme.colorScheme.onSurfaceVariant
-                                      : ink,
-                                  fontWeight: FontWeight.w600,
-                                ),
+                              Wrap(
+                                spacing: 8,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: <Widget>[
+                                  Text(
+                                    phase.label,
+                                    key: const ValueKey<String>('voice-phase'),
+                                    style: theme.textTheme.labelLarge?.copyWith(
+                                      color: phase == VoicePhase.paused
+                                          ? theme.colorScheme.onSurfaceVariant
+                                          : ink,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  Text(
+                                    voice.microphoneStateLabel,
+                                    key: const ValueKey<String>(
+                                      'voice-mic-state',
+                                    ),
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      color: voice.safetyPaused || voice.muted
+                                          ? theme.colorScheme.error
+                                          : theme.colorScheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
                               ),
+                              if (voice.safetyPaused)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 4),
+                                  child: FilledButton.tonalIcon(
+                                    key: const ValueKey<String>(
+                                      'voice-safety-resume',
+                                    ),
+                                    onPressed: () =>
+                                        unawaited(voice.resumeFromSafety()),
+                                    icon: const Icon(Icons.mic, size: 16),
+                                    label: const Text('Resume voice'),
+                                  ),
+                                ),
                               if (phase == VoicePhase.thinking &&
                                   activity != null)
                                 Padding(

@@ -411,6 +411,8 @@ export {
 } from "./lib/theme.ts";
 export {
   NormalizedVoiceEventSchema,
+  VoiceDuplexNegotiationSchema,
+  VoiceEchoControlPolicySchema,
   VoicePcmFormatSchema,
   VoiceProviderCapabilitiesSchema,
   VoiceProviderCapabilityFlagSchema,
@@ -423,7 +425,10 @@ export {
   VoiceProviderTestRequestSchema,
   VoiceProviderTestResultSchema,
   VoiceProvidersStateSchema,
+  VoiceSafetyStopReasonSchema,
   type NormalizedVoiceEvent,
+  type VoiceDuplexNegotiation,
+  type VoiceEchoControlPolicy,
   type VoicePcmFormat,
   type VoiceProviderCapabilities,
   type VoiceProviderCapabilityFlag,
@@ -436,4 +441,5 @@ export {
   type VoiceProviderTestRequest,
   type VoiceProviderTestResult,
   type VoiceProvidersState,
+  type VoiceSafetyStopReason,
 } from "./lib/voice-provider.ts";

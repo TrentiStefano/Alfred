@@ -15,6 +15,9 @@ extension type _VoiceAudio(JSObject _) implements JSObject {
   external JSPromise<JSAny?> start(JSFunction onChunk, JSFunction onLost);
   external void stop();
   external JSPromise<JSAny?> play(JSUint8Array wav);
+  external JSPromise<JSAny?> playPcmChunk(JSUint8Array pcm16, int sampleRateHz);
+  external void flushPlayback();
+  external void setRouteLostHandler(JSFunction? onRouteLost);
   external void interrupt();
   external void dispose();
 }
@@ -25,7 +28,7 @@ VoiceAudio? createVoiceAudio() {
   return _WebVoiceAudio(platform.create());
 }
 
-final class _WebVoiceAudio implements VoiceAudio {
+final class _WebVoiceAudio implements DuplexVoiceAudio {
   _WebVoiceAudio(this._audio);
 
   final _VoiceAudio _audio;
@@ -49,6 +52,19 @@ final class _WebVoiceAudio implements VoiceAudio {
   @override
   Future<void> play(Uint8List wav) async {
     await _audio.play(wav.toJS).toDart;
+  }
+
+  @override
+  Future<void> playPcmChunk(Uint8List pcm16, int sampleRateHz) async {
+    await _audio.playPcmChunk(pcm16.toJS, sampleRateHz).toDart;
+  }
+
+  @override
+  void flushPlayback() => _audio.flushPlayback();
+
+  @override
+  void setRouteLostHandler(void Function()? onRouteLost) {
+    _audio.setRouteLostHandler(onRouteLost?.toJS);
   }
 
   @override

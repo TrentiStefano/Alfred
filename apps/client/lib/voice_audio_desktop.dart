@@ -15,17 +15,25 @@ VoiceAudio? createVoiceAudio() =>
 
 const int _speechRate = 16000;
 
-class _DesktopVoiceAudio implements VoiceAudio {
+class _DesktopVoiceAudio implements DuplexVoiceAudio {
   static int _sourceId = 0;
   static Future<void>? _engineInit;
 
   AudioRecorder? _recorder;
   StreamSubscription<Uint8List>? _capture;
+  StreamSubscription<RecordState>? _recordState;
   Future<void> _recordOperation = Future<void>.value();
   int _recordingId = 0;
+  int _playbackEpoch = 0;
+  void Function()? _onRouteLost;
 
   Future<void>? _playing;
   Completer<void>? _playbackEnd;
+
+  @override
+  void setRouteLostHandler(void Function()? onRouteLost) {
+    _onRouteLost = onRouteLost;
+  }
 
   Future<void> _queueRecording(Future<void> Function() operation) {
     final Future<void> next = _recordOperation.then((_) => operation());
@@ -37,7 +45,6 @@ class _DesktopVoiceAudio implements VoiceAudio {
   Future<void> start(void Function(Uint8List) onChunk, void Function() onLost) {
     final int recordingId = ++_recordingId;
     return _queueRecording(() async {
-      await _playing?.catchError((Object _) {});
       if (recordingId != _recordingId) return;
 
       final AudioRecorder recorder = _recorder ??= AudioRecorder();
@@ -52,6 +59,14 @@ class _DesktopVoiceAudio implements VoiceAudio {
           pcm = _MonoPcm(format.sampleRate, format.numChannels);
         }
       });
+      await _recordState?.cancel();
+      _recordState = recorder.onStateChanged().listen((RecordState state) {
+        if (recordingId == _recordingId && state == RecordState.pause) {
+          flushPlayback();
+          _onRouteLost?.call();
+          onLost();
+        }
+      });
       if (recordingId != _recordingId) return;
       final Stream<Uint8List> stream = await recorder.startStream(
         const RecordConfig(
@@ -59,6 +74,9 @@ class _DesktopVoiceAudio implements VoiceAudio {
           sampleRate: _speechRate,
           numChannels: 1,
           streamBufferSize: 640,
+          echoCancel: true,
+          noiseSuppress: true,
+          autoGain: true,
         ),
       );
       if (recordingId != _recordingId) {
@@ -67,7 +85,11 @@ class _DesktopVoiceAudio implements VoiceAudio {
       }
 
       void lost() {
-        if (recordingId == _recordingId) onLost();
+        if (recordingId == _recordingId) {
+          flushPlayback();
+          _onRouteLost?.call();
+          onLost();
+        }
       }
 
       _capture = stream.listen(
@@ -94,6 +116,8 @@ class _DesktopVoiceAudio implements VoiceAudio {
   void stop() {
     _recordingId++;
     _queueRecording(() async {
+      await _recordState?.cancel();
+      _recordState = null;
       final StreamSubscription<Uint8List>? capture = _capture;
       _capture = null;
       if (capture == null) return;
@@ -103,12 +127,41 @@ class _DesktopVoiceAudio implements VoiceAudio {
   }
 
   @override
-  Future<void> play(Uint8List wav) {
-    interrupt();
+  Future<void> playPcmChunk(Uint8List pcm16, int sampleRateHz) {
+    final int epoch = _playbackEpoch;
+    final Uint8List wav = wrapPcm16AsWav(pcm16, sampleRateHz);
     final Future<void>? previous = _playing;
     final Completer<void> end = Completer<void>();
     _playbackEnd = end;
-    final Future<void> playback = _play(wav, end, previous);
+    final Future<void> playback = _playSequential(wav, end, previous, epoch);
+    _playing = playback;
+    return playback.whenComplete(() {
+      if (identical(_playing, playback)) {
+        _playing = null;
+        _playbackEnd = null;
+      }
+    });
+  }
+
+  Future<void> _playSequential(
+    Uint8List wav,
+    Completer<void> end,
+    Future<void>? previous,
+    int epoch,
+  ) async {
+    await previous?.catchError((Object _) {});
+    if (end.isCompleted || epoch != _playbackEpoch) return;
+    await _play(wav, end, null);
+  }
+
+  @override
+  Future<void> play(Uint8List wav) {
+    interrupt();
+    final int epoch = _playbackEpoch;
+    final Future<void>? previous = _playing;
+    final Completer<void> end = Completer<void>();
+    _playbackEnd = end;
+    final Future<void> playback = _play(wav, end, previous, epoch: epoch);
     _playing = playback;
     return playback.whenComplete(() {
       if (identical(_playing, playback)) {
@@ -121,10 +174,11 @@ class _DesktopVoiceAudio implements VoiceAudio {
   Future<void> _play(
     Uint8List wav,
     Completer<void> end,
-    Future<void>? previous,
-  ) async {
+    Future<void>? previous, {
+    int? epoch,
+  }) async {
     await previous?.catchError((Object _) {});
-    if (end.isCompleted) return;
+    if (end.isCompleted || (epoch != null && epoch != _playbackEpoch)) return;
     final SoLoud engine = SoLoud.instance;
     if (!engine.isInitialized) {
       await (_engineInit ??= engine.init().whenComplete(
@@ -157,15 +211,23 @@ class _DesktopVoiceAudio implements VoiceAudio {
   }
 
   @override
+  void flushPlayback() {
+    _playbackEpoch++;
+    interrupt();
+  }
+
+  @override
   void interrupt() {
+    _playbackEpoch++;
     final Completer<void>? end = _playbackEnd;
     if (end != null && !end.isCompleted) end.complete();
   }
 
   @override
   void dispose() {
+    _onRouteLost = null;
     stop();
-    interrupt();
+    flushPlayback();
     _queueRecording(() async => _recorder?.dispose()).ignore();
   }
 }
