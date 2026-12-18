@@ -123,5 +123,31 @@ describe("voice provider schemas", () => {
       code: "unsupported_capability",
       capability: "playbackAlignment",
     });
+
+    expect(
+      NormalizedVoiceEventSchema.parse({
+        type: "flush",
+        playbackEpoch: 2,
+        reason: "barge_in",
+      }),
+    ).toEqual({
+      type: "flush",
+      playbackEpoch: 2,
+      reason: "barge_in",
+    });
+
+    expect(
+      NormalizedVoiceEventSchema.parse({
+        type: "safety_stop",
+        reason: "route_lost",
+        discardedInboundFrames: 3,
+        discardedOutboundFrames: 5,
+      }),
+    ).toEqual({
+      type: "safety_stop",
+      reason: "route_lost",
+      discardedInboundFrames: 3,
+      discardedOutboundFrames: 5,
+    });
   });
 });

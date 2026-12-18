@@ -6,10 +6,16 @@ import {
   ProfileSessionTokenSchema,
   VoiceLanguageSchema,
   VoiceProviderIdSchema,
+  VoiceSafetyStopReasonSchema,
   type VoiceLanguage,
   type VoiceSpokenLanguage,
 } from "@alfred/protocol";
 import type { ProfileAccess } from "./profiles.ts";
+import {
+  createVoiceDuplexController,
+  negotiateDuplexStream,
+  type VoiceDuplexControllerOptions,
+} from "./voice-duplex-stream.ts";
 import {
   UnsupportedCapabilityError,
   type VoiceContextUpdate,
@@ -26,6 +32,10 @@ const ALLOWED_START_KEYS = new Set([
   "threadId",
   "language",
   "instructions",
+  "sampleRateHz",
+  "frameMs",
+  "clientAec",
+  "jitterBufferMs",
 ]);
 
 function parseRealtimeStart(raw: Record<string, unknown>):
@@ -35,6 +45,10 @@ function parseRealtimeStart(raw: Record<string, unknown>):
       threadId?: string;
       language: VoiceLanguage;
       instructions?: string;
+      sampleRateHz?: number;
+      frameMs?: number;
+      clientAec?: boolean;
+      jitterBufferMs?: number;
     }
   | undefined {
   for (const key of Object.keys(raw)) {
@@ -60,12 +74,27 @@ function parseRealtimeStart(raw: Record<string, unknown>):
   ) {
     return undefined;
   }
+  const sampleRateHz =
+    typeof raw.sampleRateHz === "number" && Number.isFinite(raw.sampleRateHz)
+      ? raw.sampleRateHz
+      : undefined;
+  const frameMs =
+    typeof raw.frameMs === "number" && Number.isFinite(raw.frameMs) ? raw.frameMs : undefined;
+  const clientAec = typeof raw.clientAec === "boolean" ? raw.clientAec : undefined;
+  const jitterBufferMs =
+    typeof raw.jitterBufferMs === "number" && Number.isFinite(raw.jitterBufferMs)
+      ? raw.jitterBufferMs
+      : undefined;
   return {
     token: token.data,
     language: language.data,
     ...(providerId?.success ? { providerId: providerId.data } : {}),
     ...(typeof raw.threadId === "string" ? { threadId: raw.threadId } : {}),
     ...(typeof raw.instructions === "string" ? { instructions: raw.instructions } : {}),
+    ...(sampleRateHz === undefined ? {} : { sampleRateHz }),
+    ...(frameMs === undefined ? {} : { frameMs }),
+    ...(clientAec === undefined ? {} : { clientAec }),
+    ...(jitterBufferMs === undefined ? {} : { jitterBufferMs }),
   };
 }
 
@@ -100,6 +129,7 @@ export function createVoiceRealtimeEndpoint(
     const callId = `rt-${String(Date.now())}-${String(++callCounter)}`;
     let phase: "authenticate" | "active" | "closed" = "authenticate";
     let session: VoiceProviderSession | undefined;
+    let duplex: ReturnType<typeof createVoiceDuplexController> | undefined;
     let unsubscribeSession: (() => void) | undefined;
     let sessionMonitor: NodeJS.Timeout | undefined;
     let accessToken = "";
@@ -121,6 +151,8 @@ export function createVoiceRealtimeEndpoint(
       clearTimeout(timer);
       if (sessionMonitor !== undefined) clearInterval(sessionMonitor);
       unsubscribeSession?.();
+      duplex?.close();
+      duplex = undefined;
       registry.releaseCall(callId);
       const active = session;
       session = undefined;
@@ -219,8 +251,46 @@ export function createVoiceRealtimeEndpoint(
         clearTimeout(timer);
         session = opened;
         phase = "active";
+        const negotiation = negotiateDuplexStream({
+          providerCapabilities: opened.capabilities(),
+          ...(start.sampleRateHz === undefined && start.frameMs === undefined
+            ? {}
+            : {
+                requestedInputFormat: {
+                  ...(start.sampleRateHz === undefined ? {} : { sampleRateHz: start.sampleRateHz }),
+                  ...(start.frameMs === undefined ? {} : { frameMs: start.frameMs }),
+                },
+              }),
+          ...(start.clientAec === undefined ? {} : { clientAec: start.clientAec }),
+          ...(start.jitterBufferMs === undefined ? {} : { jitterBufferMs: start.jitterBufferMs }),
+        });
+        const duplexOptions: VoiceDuplexControllerOptions = {
+          negotiation,
+          bargeInSupported: opened.capabilities().bargeIn,
+          sendUpstream: (pcm16) => {
+            opened.sendAudio(pcm16);
+          },
+          interruptUpstream: (reason) => {
+            void opened.interrupt(reason).catch((error: unknown) => {
+              if (error instanceof UnsupportedCapabilityError) {
+                send({
+                  type: "error",
+                  code: "unsupported_capability",
+                  capability: error.capability,
+                  message: error.explanation,
+                  retryable: false,
+                });
+              }
+            });
+          },
+          emitDownstream: (event) => {
+            send(event);
+          },
+        };
+        const activeDuplex = createVoiceDuplexController(duplexOptions);
+        duplex = activeDuplex;
         unsubscribeSession = opened.onEvent((event) => {
-          send(event);
+          activeDuplex.handleProviderEvent(event);
           if (event.type === "error" && event.code === "session_closed") {
             void cleanup(1011, "provider_closed");
           }
@@ -235,6 +305,8 @@ export function createVoiceRealtimeEndpoint(
           type: "ready",
           providerId: adapter.id,
           capabilities: opened.capabilities(),
+          negotiation,
+          playbackEpoch: 0,
         });
       } catch (error) {
         fail(
@@ -263,10 +335,11 @@ export function createVoiceRealtimeEndpoint(
         }
 
         const active = session;
-        if (active === undefined) return;
+        const activeDuplex = duplex;
+        if (active === undefined || activeDuplex === undefined) return;
         if (isBinary) {
           const bytes = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
-          active.sendAudio(bytes);
+          activeDuplex.pushInbound(bytes);
           return;
         }
 
@@ -280,19 +353,25 @@ export function createVoiceRealtimeEndpoint(
             active.commitInput();
             break;
           case "interrupt":
-            void active
-              .interrupt(typeof msg.reason === "string" ? msg.reason : undefined)
-              .catch((error: unknown) => {
-                if (error instanceof UnsupportedCapabilityError) {
-                  send({
-                    type: "error",
-                    code: "unsupported_capability",
-                    capability: error.capability,
-                    message: error.explanation,
-                    retryable: false,
-                  });
-                }
-              });
+            activeDuplex.requestInterrupt(
+              typeof msg.reason === "string" ? msg.reason : "user_interrupt",
+            );
+            break;
+          case "mute":
+            if (typeof msg.muted === "boolean") activeDuplex.setMuted(msg.muted);
+            break;
+          case "safety_stop": {
+            const parsedReason = VoiceSafetyStopReasonSchema.safeParse(msg.reason);
+            activeDuplex.safetyStop(parsedReason.success ? parsedReason.data : "backgrounded");
+            break;
+          }
+          case "resume":
+            activeDuplex.resume();
+            break;
+          case "playback_done":
+            activeDuplex.notifyPlaybackComplete(
+              typeof msg.playbackEpoch === "number" ? msg.playbackEpoch : undefined,
+            );
             break;
           case "context": {
             const contextUpdate: VoiceContextUpdate = {
@@ -350,6 +429,7 @@ export function createVoiceRealtimeEndpoint(
             break;
           }
           case "stop":
+            activeDuplex.safetyStop("ended");
             void cleanup(1000, "stopped");
             break;
         }

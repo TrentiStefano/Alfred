@@ -23,6 +23,38 @@ export const VoicePcmFormatSchema = z.strictObject({
 });
 export type VoicePcmFormat = z.infer<typeof VoicePcmFormatSchema>;
 
+/** Echo cancellation / suppression parameters negotiated on call start. */
+export const VoiceEchoControlPolicySchema = z.strictObject({
+  clientAec: z.boolean(),
+  suppressionEnabled: z.boolean(),
+  duckingWhileSpeaking: z.boolean(),
+  bargeInRmsThreshold: z.number().int().min(100).max(20000),
+});
+export type VoiceEchoControlPolicy = z.infer<typeof VoiceEchoControlPolicySchema>;
+
+/** Full-duplex PCM stream negotiation established by the daemon at call start. */
+export const VoiceDuplexNegotiationSchema = z.strictObject({
+  inputFormat: VoicePcmFormatSchema,
+  outputFormat: VoicePcmFormatSchema,
+  jitterBufferMs: z.number().int().min(0).max(400),
+  maxInboundQueueFrames: z.number().int().min(1).max(256),
+  maxOutboundQueueFrames: z.number().int().min(1).max(256),
+  echoControl: VoiceEchoControlPolicySchema,
+});
+export type VoiceDuplexNegotiation = z.infer<typeof VoiceDuplexNegotiationSchema>;
+
+/** Observable safety-stop triggers that close mic capture and flush buffered audio. */
+export const VoiceSafetyStopReasonSchema = z.enum([
+  "locked",
+  "backgrounded",
+  "route_lost",
+  "disconnected",
+  "ended",
+  "provider_failed",
+  "muted",
+]);
+export type VoiceSafetyStopReason = z.infer<typeof VoiceSafetyStopReasonSchema>;
+
 /** Normalized provider capability flags exposed to the client without vendor leaks. */
 export const VoiceProviderCapabilityFlagSchema = z.enum([
   "fullDuplex",
@@ -141,6 +173,8 @@ export const NormalizedVoiceEventSchema = z.discriminatedUnion("type", [
     type: z.literal("ready"),
     providerId: VoiceProviderIdSchema,
     capabilities: VoiceProviderCapabilitiesSchema,
+    negotiation: VoiceDuplexNegotiationSchema.exactOptional(),
+    playbackEpoch: z.number().int().nonnegative().exactOptional(),
   }),
   z.strictObject({
     type: z.literal("capabilities"),
@@ -162,15 +196,31 @@ export const NormalizedVoiceEventSchema = z.discriminatedUnion("type", [
     pcm16Base64: z.string().min(1),
     sampleRateHz: z.number().int().min(8000).max(48000),
     text: z.string().exactOptional(),
+    playbackEpoch: z.number().int().nonnegative().exactOptional(),
+    sequence: z.number().int().nonnegative().exactOptional(),
+  }),
+  z.strictObject({
+    type: z.literal("flush"),
+    playbackEpoch: z.number().int().nonnegative(),
+    reason: z.string().min(1).max(200),
   }),
   z.strictObject({
     type: z.literal("playback_mark"),
     itemId: z.string().min(1).exactOptional(),
     offsetMs: z.number().int().nonnegative(),
+    playbackEpoch: z.number().int().nonnegative().exactOptional(),
   }),
   z.strictObject({
     type: z.literal("interrupted"),
     reason: z.string().min(1).max(200).exactOptional(),
+    playbackEpoch: z.number().int().nonnegative().exactOptional(),
+    preservedSpeech: z.boolean().exactOptional(),
+  }),
+  z.strictObject({
+    type: z.literal("safety_stop"),
+    reason: VoiceSafetyStopReasonSchema,
+    discardedInboundFrames: z.number().int().nonnegative(),
+    discardedOutboundFrames: z.number().int().nonnegative(),
   }),
   z.strictObject({
     type: z.literal("error"),

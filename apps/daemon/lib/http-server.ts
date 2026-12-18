@@ -180,6 +180,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       sendJson(res, 200, {
         dictation: voice !== undefined,
         conversation: voiceReply !== undefined || hasReadyRealtime,
+        realtime: hasReadyRealtime,
         spokenApproval:
           voice !== undefined && voiceReply !== undefined && voiceApproval !== undefined,
         ...(voiceProviderRegistry === undefined

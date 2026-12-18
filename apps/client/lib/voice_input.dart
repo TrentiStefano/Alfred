@@ -129,7 +129,11 @@ class VoiceInput extends ChangeNotifier {
     required this._channelFactory,
     required this.onDraft,
     required this._pause,
-  });
+  }) {
+    if (_audio case final DuplexVoiceAudio duplex) {
+      duplex.setRouteLostHandler(_handleRouteLost);
+    }
+  }
 
   static VoiceInput? available({
     required Uri daemon,
@@ -173,11 +177,27 @@ class VoiceInput extends ChangeNotifier {
 
   bool enabled = false;
   bool conversationEnabled = false;
+  bool realtimeEnabled = false;
   bool spokenApprovalEnabled = false;
   bool handsFree = false;
+  bool realtimeCall = false;
+  String? threadId;
   VoiceLanguage language = VoiceLanguage.automatic;
   String preview = '';
   String? error;
+  String? safetyStopReason;
+  int playbackEpoch = 0;
+  int ignoredLateAudioFrames = 0;
+
+  bool get safetyPaused => safetyStopReason != null;
+
+  String get microphoneStateLabel {
+    if (safetyPaused) return 'Safety paused';
+    if (muted || _approvalHeld) return 'Mic muted';
+    if (_stage == _Stage.opening) return 'Connecting mic';
+    if (listening || (realtimeCall && active && !muted)) return 'Mic live';
+    return 'Mic off';
+  }
 
   late final ProfileClient _profileClient = ProfileClient(daemon, httpClient);
   String? _voiceSessionId;
@@ -210,8 +230,12 @@ class VoiceInput extends ChangeNotifier {
 
   _Stage _stage = _Stage.idle;
   final ListQueue<_Clip> _clips = ListQueue<_Clip>();
+  final ListQueue<({int epoch, Uint8List pcm, int sampleRateHz})>
+  _realtimeOutQueue =
+      ListQueue<({int epoch, Uint8List pcm, int sampleRateHz})>();
   bool _streamDone = false;
   bool _draining = false;
+  bool _drainingRealtime = false;
   Completer<void>? _drainWaiter;
   WebSocketChannel? _socket;
   StreamSubscription<Object?>? _subscription;
@@ -257,17 +281,18 @@ class VoiceInput extends ChangeNotifier {
       );
       if (_disposed || response.statusCode != 200) return;
       final Object? body = jsonDecode(response.body);
-      if (body case {'dictation': true}) {
-        enabled = true;
-        conversationEnabled = switch (body) {
-          {'conversation': true} => true,
-          _ => false,
-        };
-        spokenApprovalEnabled = switch (body) {
-          {'spokenApproval': true} => true,
-          _ => false,
-        };
-        notifyListeners();
+      if (body is Map<String, Object?>) {
+        final bool hasRealtime = body['realtime'] == true;
+        final bool hasDictation = body['dictation'] == true;
+        final bool hasConversation =
+            body['conversation'] == true || hasRealtime;
+        if (hasDictation || hasRealtime) {
+          enabled = true;
+          realtimeEnabled = hasRealtime;
+          conversationEnabled = hasConversation;
+          spokenApprovalEnabled = body['spokenApproval'] == true;
+          notifyListeners();
+        }
       }
     } on Exception {
       // The Thread reports its own connection state.
@@ -286,7 +311,217 @@ class VoiceInput extends ChangeNotifier {
         ? 'vs-${DateTime.now().microsecondsSinceEpoch}-${++_sessionCounter}'
         : null;
     muted = false;
-    await _openRecording();
+    safetyStopReason = null;
+    if (handsFree && realtimeEnabled) {
+      await _openRealtimeCall();
+    } else {
+      realtimeCall = false;
+      await _openRecording();
+    }
+  }
+
+  void _handleRouteLost() {
+    if (_disposed || !active || !handsFree || safetyPaused) return;
+    safetyStop(
+      'route_lost',
+      message: 'Audio route disconnected. Tap Resume voice when ready.',
+    );
+  }
+
+  void _flushAudioPlayback() {
+    if (_audio case final DuplexVoiceAudio duplex) {
+      duplex.flushPlayback();
+    } else {
+      _audio.interrupt();
+    }
+  }
+
+  Future<void> _openRealtimeCall() async {
+    final int captureRun = ++_captureRun;
+    realtimeCall = true;
+    _stage = _Stage.opening;
+    error = null;
+    preview = '';
+    playbackEpoch = 0;
+    ignoredLateAudioFrames = 0;
+    _realtimeOutQueue.clear();
+    notifyListeners();
+    try {
+      await _audio.start(
+        (Uint8List chunk) {
+          if (_captureRun != captureRun ||
+              muted ||
+              safetyPaused ||
+              _approvalHeld) {
+            return;
+          }
+          level.value = _pcmLevel(chunk);
+          _socket?.sink.add(chunk);
+        },
+        () {
+          if (_captureRun == captureRun && handsFree && active) {
+            safetyStop(
+              'route_lost',
+              message: 'Microphone interrupted safely. Tap Resume voice to continue.',
+            );
+          }
+        },
+      );
+      if (_captureRun != captureRun) return;
+      final WebSocketChannel socket = _channelFactory(
+        deriveWebSocketUri(daemon).replace(path: '/voice/realtime'),
+      );
+      _socket = socket;
+      _subscription = socket.stream.listen(
+        (Object? event) {
+          if (_captureRun == captureRun) _readRealtime(event, captureRun);
+        },
+        onError: (Object _) {
+          if (_captureRun == captureRun) {
+            _fail('Could not connect to realtime voice engine.');
+          }
+        },
+        onDone: () {
+          if (_captureRun == captureRun && !safetyPaused) {
+            _fail('Realtime voice connection closed.');
+          }
+        },
+      );
+      await socket.ready;
+      if (_captureRun != captureRun) return;
+      socket.sink.add(
+        jsonEncode(<String, Object>{
+          'type': 'start',
+          'token': token,
+          'language': language.code,
+          'threadId': ?threadId,
+          'sampleRateHz': 16000,
+          'frameMs': 20,
+          'clientAec': true,
+          'jitterBufferMs': 40,
+        }),
+      );
+    } on Object {
+      if (_captureRun == captureRun) {
+        _fail(
+          'Could not open realtime voice. Check microphone permissions and connectivity.',
+        );
+      }
+    }
+  }
+
+  void _readRealtime(Object? raw, int captureRun) {
+    try {
+      if (raw is! String) throw const FormatException('Expected voice event');
+      final Object? event = jsonDecode(raw);
+      if (event is! Map<String, Object?>) {
+        throw const FormatException('Invalid voice event');
+      }
+      switch (event['type']) {
+        case 'ready':
+          playbackEpoch = (event['playbackEpoch'] as num?)?.toInt() ?? 0;
+          _stage = muted || safetyPaused ? _Stage.paused : _Stage.listening;
+          notifyListeners();
+        case 'transcript_partial':
+          if (event['text'] case final String text) {
+            preview = text;
+            notifyListeners();
+          }
+        case 'transcript_final':
+          if (event['text'] case final String text) {
+            preview = text;
+            notifyListeners();
+          }
+        case 'flush':
+        case 'interrupted':
+          final int nextEpoch =
+              (event['playbackEpoch'] as num?)?.toInt() ?? (playbackEpoch + 1);
+          if (nextEpoch >= playbackEpoch) {
+            playbackEpoch = nextEpoch;
+            _realtimeOutQueue.clear();
+            _flushAudioPlayback();
+            currentSentence = null;
+            _stage = muted || safetyPaused ? _Stage.paused : _Stage.listening;
+            notifyListeners();
+          }
+        case 'safety_stop':
+          final String reason = event['reason'] as String? ?? 'provider_failed';
+          if (!safetyPaused) {
+            safetyStop(
+              reason,
+              message:
+                  'Voice paused safely ($reason). Tap Resume voice when ready.',
+            );
+          }
+        case 'audio_out':
+          final int epoch =
+              (event['playbackEpoch'] as num?)?.toInt() ?? playbackEpoch;
+          if (safetyPaused || epoch < playbackEpoch) {
+            ignoredLateAudioFrames++;
+            return;
+          }
+          final String? pcmBase64 = event['pcm16Base64'] as String?;
+          if (pcmBase64 == null || pcmBase64.isEmpty) return;
+          final int rate = (event['sampleRateHz'] as num?)?.toInt() ?? 16000;
+          _realtimeOutQueue.add((
+            epoch: epoch,
+            pcm: base64Decode(pcmBase64),
+            sampleRateHz: rate,
+          ));
+          unawaited(_drainRealtimeAudio(captureRun));
+        case 'error':
+          final String message =
+              event['message'] as String? ?? 'Realtime voice failed.';
+          _fail(message);
+      }
+    } on FormatException {
+      _fail('Could not read the realtime voice response.');
+    }
+  }
+
+  Future<void> _drainRealtimeAudio(int captureRun) async {
+    if (_drainingRealtime) return;
+    _drainingRealtime = true;
+    try {
+      while (_captureRun == captureRun &&
+          !safetyPaused &&
+          _realtimeOutQueue.isNotEmpty) {
+        final ({int epoch, Uint8List pcm, int sampleRateHz}) frame =
+            _realtimeOutQueue.removeFirst();
+        if (frame.epoch < playbackEpoch) {
+          ignoredLateAudioFrames++;
+          continue;
+        }
+        if (_stage != _Stage.speaking) {
+          _stage = _Stage.speaking;
+          notifyListeners();
+        }
+        if (_audio case final DuplexVoiceAudio duplex) {
+          await duplex.playPcmChunk(frame.pcm, frame.sampleRateHz);
+        } else {
+          await _audio.play(wrapPcm16AsWav(frame.pcm, frame.sampleRateHz));
+        }
+      }
+      if (_captureRun == captureRun &&
+          !safetyPaused &&
+          _realtimeOutQueue.isEmpty &&
+          _stage == _Stage.speaking) {
+        _socket?.sink.add(
+          jsonEncode(<String, Object?>{
+            'type': 'playback_done',
+            'playbackEpoch': playbackEpoch,
+          }),
+        );
+        _stage = muted || _approvalHeld ? _Stage.paused : _Stage.listening;
+        notifyListeners();
+      }
+    } on Object {
+      if (_captureRun == captureRun && !safetyPaused) {
+        _replyFailed('Alfred could not play the realtime audio reply.');
+      }
+    } finally {
+      _drainingRealtime = false;
+    }
   }
 
   Future<void> _openRecording({String? approvalWindowId}) async {
@@ -656,6 +891,19 @@ class VoiceInput extends ChangeNotifier {
   /// last sentence that played to the end. Does nothing unless a reply is
   /// being spoken, including the gap while its next sentence is synthesized.
   void interrupt() {
+    if (realtimeCall) {
+      if (!active || safetyPaused) return;
+      playbackEpoch++;
+      _realtimeOutQueue.clear();
+      _flushAudioPlayback();
+      currentSentence = null;
+      _socket?.sink.add(
+        jsonEncode(<String, String>{'type': 'interrupt', 'reason': 'user_tap'}),
+      );
+      _stage = (muted || _approvalHeld) ? _Stage.paused : _Stage.listening;
+      notifyListeners();
+      return;
+    }
     if (_spokenApproval?.phase == SpokenApprovalPhase.readingPrompt) {
       _promptInterrupted = true;
       currentSentence = null;
@@ -721,6 +969,15 @@ class VoiceInput extends ChangeNotifier {
   void mute() {
     if (!handsFree || !active || muted) return;
     muted = true;
+    if (realtimeCall) {
+      _socket?.sink.add(
+        jsonEncode(<String, Object>{'type': 'mute', 'muted': true}),
+      );
+      _closeMicOnly();
+      _stage = _Stage.paused;
+      notifyListeners();
+      return;
+    }
     if (microphoneOpen) {
       _captureRun++;
       _closeRecording();
@@ -1306,10 +1563,89 @@ class VoiceInput extends ChangeNotifier {
     }
   }
 
+  /// Safety stop triggered by lock, backgrounding, or audio-route loss:
+  /// stops capture & playback, discards buffered audio, preserves Thread,
+  /// respects mute, and requires a deliberate [resumeFromSafety] tap.
+  void safetyStop(String reason, {String? message}) {
+    if (!handsFree || !active || safetyPaused) return;
+    safetyStopReason = reason;
+    error =
+        message ??
+        'Voice paused safely ($reason). Tap Resume voice when ready.';
+    playbackEpoch++;
+    _realtimeOutQueue.clear();
+    _flushAudioPlayback();
+    currentSentence = null;
+    level.value = 0;
+    preview = '';
+    if (realtimeCall) {
+      _socket?.sink.add(
+        jsonEncode(<String, String>{'type': 'safety_stop', 'reason': reason}),
+      );
+      _closeMicOnly();
+    } else {
+      _captureRun++;
+      _closeRecording();
+    }
+    _stage = _Stage.paused;
+    notifyListeners();
+  }
+
+  /// Deliberate user resume after [safetyStop]. Never runs automatically.
+  Future<void> resumeFromSafety() async {
+    if (!handsFree || !active || !safetyPaused) return;
+    safetyStopReason = null;
+    error = null;
+    muted = false;
+    if (realtimeCall) {
+      final int run = _captureRun;
+      _socket?.sink.add(jsonEncode(<String, String>{'type': 'resume'}));
+      try {
+        await _audio.start(
+          (Uint8List chunk) {
+            if (_captureRun != run || muted || safetyPaused || _approvalHeld) {
+              return;
+            }
+            level.value = _pcmLevel(chunk);
+            _socket?.sink.add(chunk);
+          },
+          () {
+            if (_captureRun == run && handsFree && active) {
+              safetyStop(
+                'route_lost',
+                message:
+                    'Audio route disconnected. Tap Resume voice when ready.',
+              );
+            }
+          },
+        );
+        if (_captureRun == run && !safetyPaused && !muted) {
+          _stage = _Stage.listening;
+          notifyListeners();
+        }
+      } on Object {
+        await _openRealtimeCall();
+      }
+      return;
+    }
+    await _openRecording();
+  }
+
   /// Resumes listening after [mute].
   void unmute() {
     if (!muted) return;
+    if (safetyPaused) {
+      notifyListeners();
+      return;
+    }
     muted = false;
+    if (realtimeCall) {
+      _socket?.sink.add(
+        jsonEncode(<String, Object>{'type': 'mute', 'muted': false}),
+      );
+      unawaited(_reopenRealtimeMic());
+      return;
+    }
     if (spokenApprovalEnabled &&
         _voiceSessionId != null &&
         _spokenApproval != null) {
@@ -1357,10 +1693,43 @@ class VoiceInput extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _closeRecording() {
+  void _closeMicOnly() {
     preview = '';
     level.value = 0;
     _audio.stop();
+  }
+
+  Future<void> _reopenRealtimeMic() async {
+    final int run = _captureRun;
+    try {
+      await _audio.start(
+        (Uint8List chunk) {
+          if (_captureRun != run || muted || safetyPaused || _approvalHeld) {
+            return;
+          }
+          level.value = _pcmLevel(chunk);
+          _socket?.sink.add(chunk);
+        },
+        () {
+          if (_captureRun == run && handsFree && active) {
+            safetyStop(
+              'route_lost',
+              message: 'Audio route disconnected. Tap Resume voice when ready.',
+            );
+          }
+        },
+      );
+      if (_captureRun == run && !muted && !safetyPaused) {
+        _stage = _Stage.listening;
+        notifyListeners();
+      }
+    } on Object {
+      if (_captureRun == run) _fail('Could not reopen microphone.');
+    }
+  }
+
+  void _closeRecording() {
+    _closeMicOnly();
     unawaited(_subscription?.cancel());
     unawaited(_socket?.sink.close());
     _subscription = null;
@@ -1368,6 +1737,9 @@ class VoiceInput extends ChangeNotifier {
   }
 
   void _end() {
+    if (realtimeCall) {
+      _socket?.sink.add(jsonEncode(<String, String>{'type': 'stop'}));
+    }
     _captureRun++;
     _replyRun++;
     _approvalRun++;
@@ -1376,10 +1748,13 @@ class VoiceInput extends ChangeNotifier {
     _voiceSessionId = null;
     _stage = _Stage.idle;
     handsFree = false;
+    realtimeCall = false;
     muted = false;
+    safetyStopReason = null;
     _approvalHeld = false;
+    _realtimeOutQueue.clear();
     _closeRecording();
-    _audio.interrupt();
+    _flushAudioPlayback();
     _replyAbort?.complete();
     _replyAbort = null;
     _clips.clear();
@@ -1388,6 +1763,9 @@ class VoiceInput extends ChangeNotifier {
 
   @override
   void dispose() {
+    if (_audio case final DuplexVoiceAudio duplex) {
+      duplex.setRouteLostHandler(null);
+    }
     _disposed = true;
     _end();
     _audio.dispose();
