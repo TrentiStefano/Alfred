@@ -104,3 +104,28 @@ export { createConnectorAdmin, type ConnectorAdmin } from "./lib/connectors-conf
 export { openFileSecretStore } from "./lib/secret-store.ts";
 export { KNOWN_SERVERS, suggestRisk, type KnownServers } from "./lib/suggested-risk.ts";
 export { sentenceEnds, speakableSentences, type Speakable } from "./lib/speakable-text.ts";
+export { wavDurationMs } from "./lib/voice-reply.ts";
+export {
+  UnsupportedCapabilityError,
+  buildCapabilities,
+  normalizePcm16Chunk,
+  pcm16DurationMs,
+  pcm16ToWav,
+  type VoiceContextUpdate,
+  type VoiceProviderAdapter,
+  type VoiceProviderAdapterFactory,
+  type VoiceProviderConfig,
+  type VoiceProviderSession,
+  type VoiceSessionStartOptions,
+  type VoiceVerbatimResult,
+} from "./lib/voice-provider.ts";
+export { createOpenAiRealtimeVoiceAdapter } from "./lib/voice-provider-openai.ts";
+export { createLocalPcmVoiceAdapter } from "./lib/voice-provider-local-pcm.ts";
+export { createClassicAsrTtsVoiceAdapter } from "./lib/voice-provider-classic.ts";
+export {
+  VoiceProviderStateError,
+  createVoiceProviderRegistry,
+  voiceProvidersFromEnv,
+  type VoiceProviderRegistry,
+  type VoiceProviderRegistryOptions,
+} from "./lib/voice-providers.ts";

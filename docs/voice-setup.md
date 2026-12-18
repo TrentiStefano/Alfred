@@ -19,6 +19,43 @@ Alfred's Desktop app and iPhone Home Screen app capture and play audio. The daem
    ALFRED_SPEECH_SYNTHESIS_URL=http://127.0.0.1:8080/v1/audio/speech
    ```
 
+## Interchangeable realtime voice engines
+
+Instead of relying on a single speech pipeline, the daemon can expose multiple loopback voice engines to the **Owner** under **Settings → Voice engine** while keeping all endpoints and API keys strictly on the host:
+
+```dotenv
+# Optional local OpenAI-Realtime-compatible endpoint
+ALFRED_OPENAI_REALTIME_VOICE_URL=ws://127.0.0.1:8081/v1/realtime
+ALFRED_OPENAI_REALTIME_VOICE_MODEL=local-realtime
+ALFRED_OPENAI_REALTIME_VOICE_VOICE=alloy
+ALFRED_OPENAI_REALTIME_VOICE_API_KEY=optional-host-secret
+
+# Optional local duplex PCM + NDJSON WebSocket endpoint (e.g. Sophon-Realtime runner)
+ALFRED_LOCAL_PCM_VOICE_URL=ws://127.0.0.1:8082/voice/pcm
+ALFRED_LOCAL_PCM_VOICE_MODEL=sophon-realtime-flash-4b
+ALFRED_LOCAL_PCM_VOICE_VOICE=alfred
+
+# Optional initial selection or full JSON list of host providers
+ALFRED_DEFAULT_VOICE_PROVIDER=openai-realtime
+```
+
+- All URLs must resolve to literal loopback (`127.0.0.1` or `[::1]`) with no embedded query strings or credentials.
+- In **Settings → Voice engine**, the **Owner** can inspect normalized capabilities and unsupported-feature notes, click **Test exchange** to hear a short synthesized verification reply, switch engines for the next call (ongoing calls remain pinned until they finish), **Roll back** to the previous selection, or explicitly select the **Classic ASR + TTS** fallback when a realtime endpoint is unset or unavailable.
+- Changing voice engines never alters any **Agent**'s reasoning model, **Threads**, **Surfaces**, **Approval** rules, or editable **Dictation**.
+
+> Live hardware swap validation with real GPU realtime engines is tracked against `#219`; current automated suites exercise two selectable local protocols (`openai-realtime` and `local-pcm`) plus classic fallback over local fake endpoints.
+
+## Adding a voice provider adapter
+
+To support another local voice protocol without changing the Flutter client:
+
+1. Implement `VoiceProviderAdapter` and `VoiceProviderSession` from `apps/daemon/lib/voice-provider.ts`.
+   - Validate local URLs with `resolveLoopbackEndpoint(...)` and keep API keys inside the host session only.
+   - Normalize incoming audio with `normalizePcm16Chunk(...)`, expose exact `pcmFormat` and capability flags through `buildCapabilities(...)`, and populate `unsupportedNotes` for any unsupported capability (throwing `UnsupportedCapabilityError` if invoked).
+   - Emit normalized `NormalizedVoiceEvent` frames (`ready`, `transcript_partial`, `transcript_final`, `audio_out`, `playback_mark`, `interrupted`, `error`).
+2. Add or register the factory via `VoiceProviderRegistryOptions.factories` (or wire a built-in kind in `apps/daemon/lib/voice-providers.ts`) and configure its host endpoint in `.env` or `ALFRED_VOICE_PROVIDERS`.
+3. Add the new adapter to `TARGETS` in `apps/daemon/tests/voice-provider-contract.test.ts` so it passes the shared contract assertions before hardware verification.
+
 ## Optionally self-host the Agent model
 
 Voice works with a hosted Agent model. To keep spoken turns on the daemon host as well, give the Agent a self-hosted model.

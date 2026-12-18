@@ -36,6 +36,7 @@ import { ApprovalRefusal } from "./approvals.ts";
 import type { AgentListing, ProfileAccess } from "./profiles.ts";
 import type { createVoiceEndpoint } from "./voice.ts";
 import type { VoiceApprovalController } from "./voice-approval.ts";
+import type { createVoiceRealtimeEndpoint } from "./voice-realtime-ws.ts";
 import { rawDataToUtf8 } from "./ws-data.ts";
 import type { WorkAdmission } from "./work-admission.ts";
 
@@ -103,6 +104,7 @@ export function attachWebSocketServer(
   voice?: ReturnType<typeof createVoiceEndpoint>,
   admission?: WorkAdmission,
   voiceApproval?: VoiceApprovalController,
+  voiceRealtime?: ReturnType<typeof createVoiceRealtimeEndpoint>,
 ): { close(): Promise<void> } {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
   const connections = new Set<ConnectionState>();
@@ -517,6 +519,10 @@ export function attachWebSocketServer(
     const path = (req.url ?? "/").split("?")[0] ?? "/";
     if (path === "/voice" && voice !== undefined) {
       voice.upgrade(req, socket, head);
+      return;
+    }
+    if (path === "/voice/realtime" && voiceRealtime !== undefined) {
+      voiceRealtime.upgrade(req, socket, head);
       return;
     }
     if (path !== "/ws") {

@@ -48,6 +48,7 @@ import 'ws_client.dart';
 import 'web_install.dart';
 import 'voice_input.dart';
 import 'voice_mode_screen.dart';
+import 'voice_provider_settings.dart';
 import 'voice_spoken_approval.dart';
 import 'voice_audio.dart';
 import 'ws_protocol.dart';
@@ -962,6 +963,7 @@ class _ThreadScreenState extends State<ThreadScreen>
           dictationSettings: _voice == null
               ? null
               : DictationSettingsTile(settings: _dictation),
+          voiceProviderSettings: _voiceProviderSettings(),
           onPermissions: _profiles == null
               ? null
               : () {
@@ -986,6 +988,17 @@ class _ThreadScreenState extends State<ThreadScreen>
     final String? token = widget.sessionToken;
     if (!widget.owner || profiles == null || token == null) return null;
     return HostUpdateSettingsSection(profiles: profiles, token: token);
+  }
+
+  Widget? _voiceProviderSettings() {
+    final ProfileClient? profiles = _profiles;
+    final String? token = widget.sessionToken;
+    if (!widget.owner || profiles == null || token == null) return null;
+    return VoiceProviderSettingsSection(
+      profiles: profiles,
+      token: token,
+      language: _dictation.language,
+    );
   }
 
   Future<void> _loadAgentAppearance() async {
@@ -2148,6 +2161,7 @@ class _ThreadScreenState extends State<ThreadScreen>
                 dictationSettings: _voice == null
                     ? null
                     : DictationSettingsTile(settings: _dictation),
+                voiceProviderSettings: _voiceProviderSettings(),
                 httpClient: widget.httpClient,
                 title: 'Settings',
                 desktopUpdates: widget.desktopUpdateSettings,

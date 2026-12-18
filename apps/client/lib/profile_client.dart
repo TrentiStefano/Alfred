@@ -97,6 +97,236 @@ class HostUpdateSettings {
   final bool showNotice;
 }
 
+class VoiceProviderCapabilityNote {
+  const VoiceProviderCapabilityNote({
+    required this.capability,
+    required this.supported,
+    required this.explanation,
+  });
+
+  factory VoiceProviderCapabilityNote.fromJson(Map<String, Object?> data) =>
+      VoiceProviderCapabilityNote(
+        capability: data['capability'] as String? ?? 'unknown',
+        supported: data['supported'] as bool? ?? false,
+        explanation: data['explanation'] as String? ?? '',
+      );
+
+  final String capability;
+  final bool supported;
+  final String explanation;
+}
+
+class VoiceProviderCapabilities {
+  const VoiceProviderCapabilities({
+    required this.sampleRateHz,
+    required this.frameMs,
+    required this.fullDuplex,
+    required this.bargeIn,
+    required this.partialTranscripts,
+    required this.playbackAlignment,
+    required this.contextRefresh,
+    required this.verbatimDelivery,
+    required this.languages,
+    required this.unsupportedNotes,
+  });
+
+  factory VoiceProviderCapabilities.fromJson(Map<String, Object?> data) {
+    final Object? rawPcm = data['pcmFormat'];
+    final Map<String, Object?> pcm = rawPcm is Map<String, Object?>
+        ? rawPcm
+        : const <String, Object?>{};
+    final Object? rawNotes = data['unsupportedNotes'];
+    final List<VoiceProviderCapabilityNote> notes = rawNotes is List<Object?>
+        ? rawNotes
+              .whereType<Map<String, Object?>>()
+              .map(VoiceProviderCapabilityNote.fromJson)
+              .toList()
+        : const <VoiceProviderCapabilityNote>[];
+    final Object? rawLangs = data['languages'];
+    final List<String> langs = rawLangs is List<Object?>
+        ? rawLangs.whereType<String>().toList()
+        : const <String>['auto', 'en', 'it'];
+    return VoiceProviderCapabilities(
+      sampleRateHz: (pcm['sampleRateHz'] as num?)?.toInt() ?? 16000,
+      frameMs: (pcm['frameMs'] as num?)?.toInt() ?? 20,
+      fullDuplex: data['fullDuplex'] as bool? ?? false,
+      bargeIn: data['bargeIn'] as bool? ?? false,
+      partialTranscripts: data['partialTranscripts'] as bool? ?? false,
+      playbackAlignment: data['playbackAlignment'] as bool? ?? false,
+      contextRefresh: data['contextRefresh'] as bool? ?? false,
+      verbatimDelivery: data['verbatimDelivery'] as bool? ?? false,
+      languages: langs,
+      unsupportedNotes: notes,
+    );
+  }
+
+  final int sampleRateHz;
+  final int frameMs;
+  final bool fullDuplex;
+  final bool bargeIn;
+  final bool partialTranscripts;
+  final bool playbackAlignment;
+  final bool contextRefresh;
+  final bool verbatimDelivery;
+  final List<String> languages;
+  final List<VoiceProviderCapabilityNote> unsupportedNotes;
+}
+
+class VoiceProviderPublic {
+  const VoiceProviderPublic({
+    required this.id,
+    required this.label,
+    required this.kind,
+    required this.model,
+    required this.voice,
+    required this.configured,
+    required this.available,
+    required this.availabilityReason,
+    required this.capabilities,
+    required this.active,
+    required this.selectedForNextCall,
+    required this.isFallback,
+  });
+
+  factory VoiceProviderPublic.fromJson(Map<String, Object?> data) =>
+      VoiceProviderPublic(
+        id: data['id'] as String? ?? '',
+        label: data['label'] as String? ?? '',
+        kind: data['kind'] as String? ?? 'custom',
+        model: data['model'] as String?,
+        voice: data['voice'] as String?,
+        configured: data['configured'] as bool? ?? false,
+        available: data['available'] as bool? ?? false,
+        availabilityReason: data['availabilityReason'] as String?,
+        capabilities: VoiceProviderCapabilities.fromJson(
+          (data['capabilities'] as Map<String, Object?>?) ??
+              const <String, Object?>{},
+        ),
+        active: data['active'] as bool? ?? false,
+        selectedForNextCall: data['selectedForNextCall'] as bool? ?? false,
+        isFallback: data['isFallback'] as bool? ?? false,
+      );
+
+  final String id;
+  final String label;
+  final String kind;
+  final String? model;
+  final String? voice;
+  final bool configured;
+  final bool available;
+  final String? availabilityReason;
+  final VoiceProviderCapabilities capabilities;
+  final bool active;
+  final bool selectedForNextCall;
+  final bool isFallback;
+}
+
+class VoiceProvidersState {
+  const VoiceProvidersState({
+    required this.canManage,
+    required this.selectedProviderId,
+    required this.activeSessionProviderId,
+    required this.activeSessionCount,
+    required this.selectionAppliesImmediately,
+    required this.previousProviderId,
+    required this.fallbackProviderId,
+    required this.lastError,
+    required this.providers,
+  });
+
+  factory VoiceProvidersState.fromJson(Map<String, Object?> data) {
+    final Object? rawProviders = data['providers'];
+    final List<VoiceProviderPublic> providers = rawProviders is List<Object?>
+        ? rawProviders
+              .whereType<Map<String, Object?>>()
+              .map(VoiceProviderPublic.fromJson)
+              .toList()
+        : const <VoiceProviderPublic>[];
+    return VoiceProvidersState(
+      canManage: data['canManage'] as bool? ?? false,
+      selectedProviderId: data['selectedProviderId'] as String?,
+      activeSessionProviderId: data['activeSessionProviderId'] as String?,
+      activeSessionCount: (data['activeSessionCount'] as num?)?.toInt() ?? 0,
+      selectionAppliesImmediately:
+          data['selectionAppliesImmediately'] as bool? ?? true,
+      previousProviderId: data['previousProviderId'] as String?,
+      fallbackProviderId: data['fallbackProviderId'] as String?,
+      lastError: data['lastError'] as String?,
+      providers: providers,
+    );
+  }
+
+  final bool canManage;
+  final String? selectedProviderId;
+  final String? activeSessionProviderId;
+  final int activeSessionCount;
+  final bool selectionAppliesImmediately;
+  final String? previousProviderId;
+  final String? fallbackProviderId;
+  final String? lastError;
+  final List<VoiceProviderPublic> providers;
+}
+
+class VoiceProviderTestResult {
+  const VoiceProviderTestResult({
+    required this.providerId,
+    required this.label,
+    required this.ok,
+    required this.language,
+    required this.prompt,
+    required this.replyText,
+    required this.transcript,
+    required this.latencyMs,
+    required this.audioBase64,
+    required this.durationMs,
+    required this.fallbackAvailable,
+    required this.fallbackProviderId,
+    required this.error,
+    required this.unsupportedCapabilities,
+  });
+
+  factory VoiceProviderTestResult.fromJson(Map<String, Object?> data) {
+    final Object? rawNotes = data['unsupportedCapabilities'];
+    final List<VoiceProviderCapabilityNote> notes = rawNotes is List<Object?>
+        ? rawNotes
+              .whereType<Map<String, Object?>>()
+              .map(VoiceProviderCapabilityNote.fromJson)
+              .toList()
+        : const <VoiceProviderCapabilityNote>[];
+    return VoiceProviderTestResult(
+      providerId: data['providerId'] as String? ?? '',
+      label: data['label'] as String? ?? '',
+      ok: data['ok'] as bool? ?? false,
+      language: data['language'] as String? ?? 'en',
+      prompt: data['prompt'] as String? ?? '',
+      replyText: data['replyText'] as String? ?? '',
+      transcript: data['transcript'] as String?,
+      latencyMs: (data['latencyMs'] as num?)?.toInt() ?? 0,
+      audioBase64: data['audioBase64'] as String?,
+      durationMs: (data['durationMs'] as num?)?.toInt() ?? 0,
+      fallbackAvailable: data['fallbackAvailable'] as bool? ?? false,
+      fallbackProviderId: data['fallbackProviderId'] as String?,
+      error: data['error'] as String?,
+      unsupportedCapabilities: notes,
+    );
+  }
+
+  final String providerId;
+  final String label;
+  final bool ok;
+  final String language;
+  final String prompt;
+  final String replyText;
+  final String? transcript;
+  final int latencyMs;
+  final String? audioBase64;
+  final int durationMs;
+  final bool fallbackAvailable;
+  final String? fallbackProviderId;
+  final String? error;
+  final List<VoiceProviderCapabilityNote> unsupportedCapabilities;
+}
+
 class ProfileRequestFailure implements Exception {
   const ProfileRequestFailure(this.status, [this.code]);
   final int status;
@@ -589,6 +819,49 @@ class ProfileClient {
       '/auth/host-updates/dismiss',
       token: token,
       body: <String, Object?>{'version': version},
+    ) as Map<String, Object?>,
+  );
+
+  Future<VoiceProvidersState> loadVoiceProviders(String token) async =>
+      VoiceProvidersState.fromJson(
+        await _request('/voice/providers', token: token)
+            as Map<String, Object?>,
+      );
+
+  Future<VoiceProvidersState> selectVoiceProvider(
+    String token,
+    String providerId,
+  ) async => VoiceProvidersState.fromJson(
+    await _request(
+      '/voice/providers/select',
+      token: token,
+      body: <String, Object?>{'providerId': providerId},
+    ) as Map<String, Object?>,
+  );
+
+  Future<VoiceProvidersState> rollbackVoiceProvider(String token) async =>
+      VoiceProvidersState.fromJson(
+        await _request(
+          '/voice/providers/rollback',
+          token: token,
+          body: <String, Object?>{},
+        ) as Map<String, Object?>,
+      );
+
+  Future<VoiceProviderTestResult> testVoiceProvider(
+    String token, {
+    String? providerId,
+    String? language,
+    String? prompt,
+  }) async => VoiceProviderTestResult.fromJson(
+    await _request(
+      '/voice/providers/test',
+      token: token,
+      body: <String, Object?>{
+        'providerId': ?providerId,
+        'language': ?language,
+        'prompt': ?prompt,
+      },
     ) as Map<String, Object?>,
   );
 
