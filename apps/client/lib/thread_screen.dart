@@ -993,6 +993,83 @@ class _ThreadScreenState extends State<ThreadScreen>
     };
   }
 
+  void Function(String actionName, Map<String, Object?> dataModel)
+  _shoppingDraftActionHandler(AdaptedShoppingDraft adapted) {
+    return (String actionName, Map<String, Object?> dataModel) {
+      final ShoppingDraftActionBinding? binding = adapted.actions[actionName];
+      if (binding == null) return;
+      unawaited(
+        _sendShoppingListAction(
+          draftId: adapted.draftId,
+          surfaceId: adapted.originalSurfaceId,
+          componentId: binding.componentId,
+          name: binding.name,
+          listId: binding.listId,
+          items: binding.itemsFrom(dataModel),
+        ),
+      );
+    };
+  }
+
+  List<VoiceSurfaceEntry> _voiceSurfaces(
+    ThreadSnapshot? thread, {
+    required bool readOnly,
+  }) {
+    const int maxRecentSurfaces = 10;
+    final List<VoiceSurfaceEntry> entries = <VoiceSurfaceEntry>[];
+    final Set<String> seenIds = <String>{};
+
+    for (int i = _shoppingDrafts.length - 1; i >= 0; i--) {
+      if (entries.length >= maxRecentSurfaces) break;
+      final Map<String, Object?> draft = _shoppingDrafts[i];
+      if (draft['surface'] is! Map) continue;
+      final AdaptedShoppingDraft adapted = adaptShoppingDraftSurface(draft);
+      if (adapted.draftId.isEmpty) continue;
+      final String controllerKey = 'shopping:${adapted.draftId}';
+      if (!seenIds.add(controllerKey)) continue;
+      final A2uiSurfaceController controller = _ensureSurfaceController(
+        controllerKey,
+        adapted.surface,
+      );
+      entries.add(
+        VoiceSurfaceEntry(
+          id: controllerKey,
+          title: _voiceSurfaceTitle(
+            controller.surface,
+            controller.dataModel,
+            fallback: 'Shopping List',
+          ),
+          controller: controller,
+          onAction: readOnly ? null : _shoppingDraftActionHandler(adapted),
+        ),
+      );
+    }
+
+    final List<ThreadMessage> messages =
+        thread?.messages ?? const <ThreadMessage>[];
+    for (int i = messages.length - 1; i >= 0; i--) {
+      if (entries.length >= maxRecentSurfaces) break;
+      final Map<String, Object?>? surface = messages[i].surface;
+      final String? surfaceId = surface?['surfaceId'] as String?;
+      if (surface == null || surfaceId == null) continue;
+      if (!seenIds.add(surfaceId)) continue;
+      final A2uiSurfaceController controller = _ensureSurfaceController(
+        surfaceId,
+        surface,
+      );
+      entries.add(
+        VoiceSurfaceEntry(
+          id: surfaceId,
+          title: _voiceSurfaceTitle(controller.surface, controller.dataModel),
+          controller: controller,
+          onAction: readOnly ? null : _surfaceActionHandler(surfaceId),
+        ),
+      );
+    }
+
+    return entries;
+  }
+
   void _openExpandedSurface(
     BuildContext context,
     String surfaceId,
@@ -1813,6 +1890,7 @@ class _ThreadScreenState extends State<ThreadScreen>
                       voice: voice,
                       agent: agent,
                       onEnd: voice.cancel,
+                      surfaces: _voiceSurfaces(thread, readOnly: readOnly),
                       approvals: _waitingApprovals().isEmpty
                           ? null
                           : _approvalCards(_waitingApprovals()),
@@ -2039,21 +2117,7 @@ class _ThreadScreenState extends State<ThreadScreen>
             key: ValueKey<String>('a2ui-$keyId'),
             surface: adapted.surface,
             controller: controller,
-            onAction: (String actionName, Map<String, Object?> dataModel) {
-              final ShoppingDraftActionBinding? binding =
-                  adapted.actions[actionName];
-              if (binding == null) return;
-              unawaited(
-                _sendShoppingListAction(
-                  draftId: adapted.draftId,
-                  surfaceId: adapted.originalSurfaceId,
-                  componentId: binding.componentId,
-                  name: binding.name,
-                  listId: binding.listId,
-                  items: binding.itemsFrom(dataModel),
-                ),
-              );
-            },
+            onAction: readOnly ? null : _shoppingDraftActionHandler(adapted),
           );
         }
         final ThreadMessage message = messages[index];
@@ -2802,6 +2866,39 @@ String _surfaceCanvasTitle(Map<String, Object?> surface) {
     }
   }
   return 'Canvas';
+}
+
+String _voiceSurfaceTitle(
+  Map<String, Object?> surface,
+  Map<String, Object?> dataModel, {
+  String fallback = 'Surface',
+}) {
+  final String canvasTitle = _surfaceCanvasTitle(surface);
+  if (canvasTitle != 'Canvas') return canvasTitle;
+  final List<Object?> raw =
+      (surface['components'] as List<Object?>?) ?? const <Object?>[];
+  for (final Object? item in raw) {
+    if (item is Map && item['component'] == 'Card') {
+      final Object? title = item['title'];
+      if (title is String && title.trim().isNotEmpty) return title.trim();
+    }
+  }
+  for (final Object? item in raw) {
+    if (item is Map && item['component'] == 'Text') {
+      final Object? rawText = item['text'];
+      if (rawText is String && rawText.trim().isNotEmpty) {
+        return rawText.trim();
+      }
+      if (rawText is Map && rawText['path'] is String) {
+        final Object? val = A2uiSurfaceController.readPath(
+          dataModel,
+          rawText['path']! as String,
+        );
+        if (val is String && val.trim().isNotEmpty) return val.trim();
+      }
+    }
+  }
+  return fallback;
 }
 
 class _ExpandedSurfacePanel extends StatelessWidget {

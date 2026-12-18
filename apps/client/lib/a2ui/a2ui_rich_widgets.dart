@@ -300,6 +300,43 @@ class A2uiTableColumn {
   final bool sortable;
 }
 
+/// Shared sort and filter state for an [A2uiTable].
+class A2uiTableState {
+  const A2uiTableState({
+    this.filterQuery = '',
+    this.sortKey,
+    this.sortAscending = true,
+  });
+
+  final String filterQuery;
+  final String? sortKey;
+  final bool sortAscending;
+
+  A2uiTableState copyWith({
+    String? filterQuery,
+    String? sortKey,
+    bool clearSortKey = false,
+    bool? sortAscending,
+  }) {
+    return A2uiTableState(
+      filterQuery: filterQuery ?? this.filterQuery,
+      sortKey: clearSortKey ? null : (sortKey ?? this.sortKey),
+      sortAscending: sortAscending ?? this.sortAscending,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is A2uiTableState &&
+          other.filterQuery == filterQuery &&
+          other.sortKey == sortKey &&
+          other.sortAscending == sortAscending;
+
+  @override
+  int get hashCode => Object.hash(filterQuery, sortKey, sortAscending);
+}
+
 /// Sortable, filterable tabular data view styled with [AlfredTokens].
 class A2uiTable extends StatefulWidget {
   const A2uiTable({
@@ -309,6 +346,8 @@ class A2uiTable extends StatefulWidget {
     this.filterable = false,
     this.filterPlaceholder,
     this.emptyText,
+    this.tableState,
+    this.onTableStateChanged,
   });
 
   final List<A2uiTableColumn> columns;
@@ -316,6 +355,8 @@ class A2uiTable extends StatefulWidget {
   final bool filterable;
   final String? filterPlaceholder;
   final String? emptyText;
+  final A2uiTableState? tableState;
+  final ValueChanged<A2uiTableState>? onTableStateChanged;
 
   @override
   State<A2uiTable> createState() => _A2uiTableState();
@@ -323,9 +364,28 @@ class A2uiTable extends StatefulWidget {
 
 class _A2uiTableState extends State<A2uiTable> {
   final TextEditingController _filterController = TextEditingController();
-  String _filterQuery = '';
-  String? _sortKey;
-  bool _sortAscending = true;
+  A2uiTableState _localState = const A2uiTableState();
+
+  A2uiTableState get _state => widget.tableState ?? _localState;
+
+  @override
+  void initState() {
+    super.initState();
+    _filterController.text = _state.filterQuery;
+  }
+
+  @override
+  void didUpdateWidget(covariant A2uiTable oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final String next = _state.filterQuery;
+    if (widget.tableState != null && _filterController.text != next) {
+      _filterController.value = _filterController.value.copyWith(
+        text: next,
+        selection: TextSelection.collapsed(offset: next.length),
+        composing: TextRange.empty,
+      );
+    }
+  }
 
   @override
   void dispose() {
@@ -333,19 +393,26 @@ class _A2uiTableState extends State<A2uiTable> {
     super.dispose();
   }
 
+  void _updateState(A2uiTableState next) {
+    if (widget.onTableStateChanged != null) {
+      widget.onTableStateChanged!(next);
+    } else {
+      setState(() => _localState = next);
+    }
+  }
+
   void _toggleSort(String key) {
-    setState(() {
-      if (_sortKey == key) {
-        _sortAscending = !_sortAscending;
-      } else {
-        _sortKey = key;
-        _sortAscending = true;
-      }
-    });
+    final A2uiTableState current = _state;
+    if (current.sortKey == key) {
+      _updateState(current.copyWith(sortAscending: !current.sortAscending));
+    } else {
+      _updateState(current.copyWith(sortKey: key, sortAscending: true));
+    }
   }
 
   List<Map<String, Object?>> _visibleRows() {
-    final String query = _filterQuery.trim().toLowerCase();
+    final A2uiTableState state = _state;
+    final String query = state.filterQuery.trim().toLowerCase();
     final List<Map<String, Object?>> filtered = query.isEmpty
         ? List<Map<String, Object?>>.of(widget.rows)
         : widget.rows
@@ -358,7 +425,7 @@ class _A2uiTableState extends State<A2uiTable> {
               })
               .toList(growable: false);
 
-    final String? sortKey = _sortKey;
+    final String? sortKey = state.sortKey;
     if (sortKey == null) return filtered;
 
     final List<Map<String, Object?>> sorted = List<Map<String, Object?>>.of(
@@ -366,7 +433,7 @@ class _A2uiTableState extends State<A2uiTable> {
     );
     sorted.sort((Map<String, Object?> a, Map<String, Object?> b) {
       final int cmp = _compareCells(a[sortKey], b[sortKey]);
-      return _sortAscending ? cmp : -cmp;
+      return state.sortAscending ? cmp : -cmp;
     });
     return sorted;
   }
@@ -385,6 +452,7 @@ class _A2uiTableState extends State<A2uiTable> {
   Widget build(BuildContext context) {
     final AlfredTokens tokens = context.tokens;
     final TextTheme textTheme = Theme.of(context).textTheme;
+    final A2uiTableState state = _state;
     final List<Map<String, Object?>> visible = _visibleRows();
 
     return Container(
@@ -420,7 +488,7 @@ class _A2uiTableState extends State<A2uiTable> {
                   ),
                 ),
                 onChanged: (String value) {
-                  setState(() => _filterQuery = value);
+                  _updateState(state.copyWith(filterQuery: value));
                 },
               ),
             ),
@@ -466,13 +534,13 @@ class _A2uiTableState extends State<A2uiTable> {
                                   if (col.sortable) ...<Widget>[
                                     const SizedBox(width: 4),
                                     Icon(
-                                      _sortKey == col.key
-                                          ? (_sortAscending
+                                      state.sortKey == col.key
+                                          ? (state.sortAscending
                                                 ? Icons.arrow_upward
                                                 : Icons.arrow_downward)
                                           : Icons.unfold_more,
                                       size: 14,
-                                      color: _sortKey == col.key
+                                      color: state.sortKey == col.key
                                           ? tokens.accent
                                           : tokens.textMuted,
                                     ),

@@ -31,9 +31,10 @@ int revealedWordCount(List<String> words, Duration elapsed, Duration duration) {
 /// current one large, its words revealed at the pace of the audio from the
 /// moment it starts playing, and the previous one faded above it.
 class VoiceCaptions extends StatefulWidget {
-  const VoiceCaptions({super.key, required this.voice});
+  const VoiceCaptions({super.key, required this.voice, this.compact = false});
 
   final VoiceInput voice;
+  final bool compact;
 
   @override
   State<VoiceCaptions> createState() => _VoiceCaptionsState();
@@ -101,8 +102,10 @@ class _VoiceCaptionsState extends State<VoiceCaptions>
       return Text(
         sentence.text,
         key: const ValueKey<String>('voice-caption-previous'),
-        textAlign: TextAlign.center,
-        style: text.bodyLarge?.copyWith(color: color.withValues(alpha: 0.4)),
+        textAlign: widget.compact ? TextAlign.start : TextAlign.center,
+        style: (widget.compact ? text.bodySmall : text.bodyLarge)?.copyWith(
+          color: color.withValues(alpha: 0.4),
+        ),
       );
     }
     return AnimatedBuilder(
@@ -127,8 +130,8 @@ class _VoiceCaptionsState extends State<VoiceCaptions>
             ],
           ),
           key: const ValueKey<String>('voice-caption-current'),
-          textAlign: TextAlign.center,
-          style: text.headlineSmall,
+          textAlign: widget.compact ? TextAlign.start : TextAlign.center,
+          style: widget.compact ? text.bodyMedium : text.headlineSmall,
         );
       },
     );
@@ -143,6 +146,9 @@ class _VoiceCaptionsState extends State<VoiceCaptions>
       final VoiceSentence? previous = _previous;
       child = Column(
         mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: widget.compact
+            ? CrossAxisAlignment.start
+            : CrossAxisAlignment.center,
         children: <Widget>[
           if (previous != null)
             // The finished sentence slides up out of the current line's place.
@@ -159,7 +165,7 @@ class _VoiceCaptionsState extends State<VoiceCaptions>
                     child: child,
                   ),
               child: Padding(
-                padding: const EdgeInsets.only(bottom: 12),
+                padding: EdgeInsets.only(bottom: widget.compact ? 2 : 12),
                 child: _sentence(context, previous, current: false),
               ),
             ),
@@ -170,15 +176,17 @@ class _VoiceCaptionsState extends State<VoiceCaptions>
       child = Text(
         voice.preview,
         key: const ValueKey<String>('voice-caption-live'),
-        textAlign: TextAlign.center,
-        style: Theme.of(context).textTheme.bodyLarge,
+        textAlign: widget.compact ? TextAlign.start : TextAlign.center,
+        style: widget.compact
+            ? Theme.of(context).textTheme.bodySmall
+            : Theme.of(context).textTheme.bodyLarge,
       );
     } else {
       child = null;
     }
     if (child == null) return const SizedBox.shrink();
     return Padding(
-      padding: const EdgeInsets.only(top: 16),
+      padding: EdgeInsets.only(top: widget.compact ? 2 : 16),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 640),
         child: child,
