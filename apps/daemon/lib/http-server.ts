@@ -7,6 +7,13 @@ import { createVoiceEndpoint, type VoiceOptions } from "./voice.ts";
 import { createVoiceApproval, type VoiceApprovalOptions } from "./voice-approval.ts";
 import { createVoiceReply } from "./voice-reply.ts";
 import { createVoiceInterrupt } from "./voice-interrupt.ts";
+import {
+  createVoiceProviderRegistry,
+  voiceProvidersFromEnv,
+  type VoiceProviderRegistryOptions,
+} from "./voice-providers.ts";
+import { isVoiceProviderPath, voiceProvidersHttp } from "./voice-providers-http.ts";
+import { createVoiceRealtimeEndpoint } from "./voice-realtime-ws.ts";
 import { profileHttp } from "./profile-http.ts";
 import type { ProfileAccess } from "./profiles.ts";
 import { agentsHttp, isAgentsPath } from "./agents-http.ts";
@@ -31,6 +38,7 @@ export interface DaemonServerOptions {
   port?: number;
   agentRuntime?: AgentRuntime;
   voice?: VoiceOptions;
+  voiceProviders?: Omit<VoiceProviderRegistryOptions, "store">;
   voiceApproval?: VoiceApprovalOptions;
   profiles?: ProfileAccess;
   /** Directory holding the built web client, served from the daemon's own origin. */
@@ -139,17 +147,53 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     voiceReply === undefined || options.profiles === undefined
       ? undefined
       : createVoiceInterrupt(options.profiles);
+  const voiceProviderConfigs =
+    options.voiceProviders ??
+    (options.voice === undefined ? undefined : voiceProvidersFromEnv({}, options.voice));
+  const voiceProviderRegistry =
+    options.profiles === undefined
+      ? undefined
+      : createVoiceProviderRegistry({
+          ...(voiceProviderConfigs ?? {}),
+          store: options.profiles.store,
+        });
+  const voiceProvidersRoute =
+    options.profiles === undefined || voiceProviderRegistry === undefined
+      ? undefined
+      : voiceProvidersHttp(options.profiles.store, voiceProviderRegistry);
+  const voiceRealtime =
+    options.profiles === undefined || voiceProviderRegistry === undefined
+      ? undefined
+      : createVoiceRealtimeEndpoint(voiceProviderRegistry, options.profiles);
   // The API always answers first; the web app only serves what no API route claims.
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const method = req.method ?? "GET";
     const path = (req.url ?? "/").split("?")[0] ?? "/";
     if (handleApiRequest(method, path, res, options.releaseVersion)) return;
     if (method === "GET" && path === "/voice/status") {
+      const selected = voiceProviderRegistry?.selected();
+      const selectedAvailability = selected?.availability();
+      const hasReadyRealtime =
+        selected !== undefined &&
+        selected.kind !== "classic-asr-tts" &&
+        selectedAvailability?.available === true;
       sendJson(res, 200, {
         dictation: voice !== undefined,
-        conversation: voiceReply !== undefined,
+        conversation: voiceReply !== undefined || hasReadyRealtime,
         spokenApproval:
           voice !== undefined && voiceReply !== undefined && voiceApproval !== undefined,
+        ...(voiceProviderRegistry === undefined
+          ? {}
+          : {
+              selectedProviderId: selected?.id ?? null,
+              fallbackAvailable: voiceProviderRegistry.fallback() !== undefined,
+            }),
+      });
+      return;
+    }
+    if (voiceProvidersRoute !== undefined && isVoiceProviderPath(path)) {
+      void voiceProvidersRoute(req, res, path).catch(() => {
+        sendFailure(res);
       });
       return;
     }
@@ -323,6 +367,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     voice,
     admission,
     voiceApproval,
+    voiceRealtime,
   );
 
   await new Promise<void>((resolve, reject) => {
@@ -373,7 +418,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       stopExpiry?.();
       voiceApproval?.close();
       options.profiles?.triggers?.stop();
-      await Promise.all([wsServer.close(), voice?.close()]);
+      await Promise.all([wsServer.close(), voice?.close(), voiceRealtime?.close()]);
       server.closeIdleConnections();
       await new Promise<void>((resolve, reject) => {
         server.close((err) => {

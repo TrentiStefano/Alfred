@@ -20,6 +20,7 @@ import {
   startTriggerNotifications,
   startDaemonServer,
   vapidKeySource,
+  voiceProvidersFromEnv,
   type AgentEnvironment,
   type RuntimeAgent,
 } from "./index.ts";
@@ -220,10 +221,13 @@ async function serve() {
   });
   const recognitionUrl = process.env.ALFRED_SPEECH_RECOGNITION_URL?.trim();
   const synthesisUrl = process.env.ALFRED_SPEECH_SYNTHESIS_URL?.trim();
+  const voice = !recognitionUrl
+    ? undefined
+    : { recognitionUrl, ...(synthesisUrl ? { synthesisUrl } : {}) };
+  const voiceProviders = voiceProvidersFromEnv(process.env, voice);
   const server = await startDaemonServer({
-    ...(!recognitionUrl
-      ? {}
-      : { voice: { recognitionUrl, ...(synthesisUrl ? { synthesisUrl } : {}) } }),
+    ...(voice === undefined ? {} : { voice }),
+    ...(voiceProviders.configs.length === 0 ? {} : { voiceProviders }),
     host,
     port,
     ...(process.env.ALFRED_RELEASE_VERSION === undefined

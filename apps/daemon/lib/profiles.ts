@@ -117,6 +117,7 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
     INSERT OR IGNORE INTO shopping_list_settings VALUES ('enabled', 'false');
     CREATE TABLE IF NOT EXISTS host_update_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     INSERT OR IGNORE INTO host_update_settings VALUES ('enabled', 'false');
+    CREATE TABLE IF NOT EXISTS voice_provider_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS shopping_list_operations (
       id TEXT PRIMARY KEY, profile_id TEXT NOT NULL REFERENCES profiles(id),
       request_key TEXT NOT NULL, list_id TEXT NOT NULL REFERENCES shopping_lists(id),
@@ -1107,6 +1108,34 @@ export function openProfiles(path: string, options: ProfileStoreOptions = {}) {
       db.prepare(
         "INSERT INTO host_update_settings(key, value) VALUES ('dismissed_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
       ).run(version);
+    },
+    voiceProviderSelection(): {
+      selectedProviderId: string | null;
+      previousProviderId: string | null;
+    } {
+      const selected = db
+        .prepare("SELECT value FROM voice_provider_settings WHERE key = 'selected_provider_id'")
+        .get()?.value;
+      const previous = db
+        .prepare("SELECT value FROM voice_provider_settings WHERE key = 'previous_provider_id'")
+        .get()?.value;
+      return {
+        selectedProviderId: typeof selected === "string" && selected.length > 0 ? selected : null,
+        previousProviderId: typeof previous === "string" && previous.length > 0 ? previous : null,
+      };
+    },
+    saveVoiceProviderSelection(selection: {
+      selectedProviderId: string | null;
+      previousProviderId: string | null;
+    }): void {
+      const upsert = db.prepare(
+        "INSERT INTO voice_provider_settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+      );
+      const remove = db.prepare("DELETE FROM voice_provider_settings WHERE key = ?");
+      if (selection.selectedProviderId === null) remove.run("selected_provider_id");
+      else upsert.run("selected_provider_id", selection.selectedProviderId);
+      if (selection.previousProviderId === null) remove.run("previous_provider_id");
+      else upsert.run("previous_provider_id", selection.previousProviderId);
     },
     async create(ownerToken: string, username: string, password: string) {
       const hash = await passwordHash(password);
