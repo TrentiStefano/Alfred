@@ -4,6 +4,7 @@ import { createHealthResponse } from "@alfred/protocol";
 import { createStubAgentRuntime, type AgentRuntime } from "./agent-runtime.ts";
 import { attachWebSocketServer } from "./ws-server.ts";
 import { createVoiceEndpoint, type VoiceOptions } from "./voice.ts";
+import { createVoiceApproval, type VoiceApprovalOptions } from "./voice-approval.ts";
 import { createVoiceReply } from "./voice-reply.ts";
 import { createVoiceInterrupt } from "./voice-interrupt.ts";
 import { profileHttp } from "./profile-http.ts";
@@ -30,6 +31,7 @@ export interface DaemonServerOptions {
   port?: number;
   agentRuntime?: AgentRuntime;
   voice?: VoiceOptions;
+  voiceApproval?: VoiceApprovalOptions;
   profiles?: ProfileAccess;
   /** Directory holding the built web client, served from the daemon's own origin. */
   webRoot?: string;
@@ -116,10 +118,19 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     options.profiles === undefined || options.pushPublicKey === undefined
       ? undefined
       : pushHttp(options.profiles.store, options.pushPublicKey, options.pushEndpoints);
+  const voiceApproval =
+    options.profiles === undefined
+      ? undefined
+      : createVoiceApproval(options.profiles, {
+          ...(options.voice?.synthesisUrl === undefined
+            ? {}
+            : { synthesisUrl: options.voice.synthesisUrl }),
+          ...options.voiceApproval,
+        });
   const voice =
     options.voice === undefined || options.profiles === undefined
       ? undefined
-      : createVoiceEndpoint(options.voice, options.profiles.store);
+      : createVoiceEndpoint(options.voice, options.profiles.store, voiceApproval);
   const voiceReply =
     options.voice?.synthesisUrl === undefined || options.profiles === undefined
       ? undefined
@@ -137,6 +148,36 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       sendJson(res, 200, {
         dictation: voice !== undefined,
         conversation: voiceReply !== undefined,
+        spokenApproval:
+          voice !== undefined && voiceReply !== undefined && voiceApproval !== undefined,
+      });
+      return;
+    }
+    if (method === "POST" && path === "/voice/approval/prompt" && voiceApproval !== undefined) {
+      void voiceApproval.handlePrompt(req, res).catch(() => {
+        sendFailure(res);
+      });
+      return;
+    }
+    if (method === "POST" && path === "/voice/approval/decide" && voiceApproval !== undefined) {
+      void voiceApproval.handleDecide(req, res).catch(() => {
+        sendFailure(res);
+      });
+      return;
+    }
+    if (method === "POST" && path === "/voice/approval/state" && voiceApproval !== undefined) {
+      void voiceApproval.handleState(req, res).catch(() => {
+        sendFailure(res);
+      });
+      return;
+    }
+    if (
+      (method === "GET" || method === "POST") &&
+      path === "/voice/approval/policy" &&
+      voiceApproval !== undefined
+    ) {
+      void voiceApproval.handlePolicy(req, res).catch(() => {
+        sendFailure(res);
       });
       return;
     }
@@ -269,7 +310,14 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         sendFailure(res);
       });
   });
-  const wsServer = attachWebSocketServer(server, runtime, options.profiles, voice, admission);
+  const wsServer = attachWebSocketServer(
+    server,
+    runtime,
+    options.profiles,
+    voice,
+    admission,
+    voiceApproval,
+  );
 
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
@@ -317,6 +365,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     close: async () => {
       clearInterval(hostUpdateInterval);
       stopExpiry?.();
+      voiceApproval?.close();
       options.profiles?.triggers?.stop();
       await Promise.all([wsServer.close(), voice?.close()]);
       server.closeIdleConnections();

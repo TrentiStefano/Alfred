@@ -35,6 +35,7 @@ import { OWNER_ID } from "./agent-config.ts";
 import { ApprovalRefusal } from "./approvals.ts";
 import type { AgentListing, ProfileAccess } from "./profiles.ts";
 import type { createVoiceEndpoint } from "./voice.ts";
+import type { VoiceApprovalController } from "./voice-approval.ts";
 import { rawDataToUtf8 } from "./ws-data.ts";
 import type { WorkAdmission } from "./work-admission.ts";
 
@@ -101,6 +102,7 @@ export function attachWebSocketServer(
   profiles?: ProfileAccess,
   voice?: ReturnType<typeof createVoiceEndpoint>,
   admission?: WorkAdmission,
+  voiceApproval?: VoiceApprovalController,
 ): { close(): Promise<void> } {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
   const connections = new Set<ConnectionState>();
@@ -178,6 +180,7 @@ export function attachWebSocketServer(
         throw new AgentRuntimeError("approval_unavailable", "This Agent has no Approvals.");
       }
       await answerProfileApproval(profiles, conn.profileId, message);
+      voiceApproval?.onApprovalResolved(message.approvalId);
     } catch (error) {
       if (!authorized(conn)) return;
       sendMessage(
