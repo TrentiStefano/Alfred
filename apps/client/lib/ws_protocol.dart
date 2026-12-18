@@ -3050,6 +3050,7 @@ class RuleChange {
     required this.profile,
     required this.from,
     required this.to,
+    this.channel,
     this.scope,
   });
 
@@ -3068,6 +3069,9 @@ class RuleChange {
   final Object? from;
   final Object? to;
 
+  /// Source channel (`ui`, `voice`, or `system`) when reported by the daemon.
+  final String? channel;
+
   /// Scope of an `action_preference` or `action_preference_unattended` change.
   final ActionPreferenceScope? scope;
 
@@ -3083,6 +3087,7 @@ class RuleChange {
         'profile',
         'from',
         'to',
+        'channel',
         'scope',
       },
       context: 'change',
@@ -3106,6 +3111,7 @@ class RuleChange {
       profile: _expectOptionalNonEmptyString(map['profile'], 'change.profile'),
       from: _expectRuleValue(map['from'], 'change.from'),
       to: _expectRuleValue(map['to'], 'change.to'),
+      channel: _expectOptionalNonEmptyString(map['channel'], 'change.channel'),
       scope: rawScope == null
           ? null
           : ActionPreferenceScope.fromJsonObject(rawScope, 'change.scope'),
@@ -3122,6 +3128,7 @@ class RuleChange {
       'profile': profile,
       'from': from,
       'to': to,
+      if (channel != null) 'channel': channel,
       if (scope != null) 'scope': scope!.toJson(),
     };
   }
@@ -3427,29 +3434,43 @@ class VoiceApprovalDecisionResponse {
     required this.approvalId,
     required this.message,
     this.decision,
+    this.preference,
+    this.savedPreference,
     this.status,
     this.reason,
     this.clarify = false,
+    this.sentences = const <VoiceApprovalSentence>[],
   });
 
   final bool accepted;
   final ApprovalDecision? decision;
+  final String? preference;
+  final ActionPreference? savedPreference;
   final String approvalId;
   final ApprovalStatus? status;
   final String? reason;
   final String message;
   final bool clarify;
+  final List<VoiceApprovalSentence> sentences;
 
   static VoiceApprovalDecisionResponse fromJsonObject(Object? decoded) {
     final Map<String, Object?> map = _expectObject(
       decoded,
       'VoiceApprovalDecisionResponse',
     );
+    final List<Object?>? rawSentences = map['sentences'] as List<Object?>?;
     return VoiceApprovalDecisionResponse(
       accepted: map['accepted']! as bool,
       decision: map['decision'] == null
           ? null
           : ApprovalDecision.parse(map['decision']),
+      preference: _expectOptionalNonEmptyString(
+        map['preference'],
+        'decision.preference',
+      ),
+      savedPreference: map['savedPreference'] == null
+          ? null
+          : ActionPreference.fromJsonObject(map['savedPreference']),
       approvalId: _expectNonEmptyString(
         map['approvalId'],
         'decision.approvalId',
@@ -3460,6 +3481,112 @@ class VoiceApprovalDecisionResponse {
       reason: _expectOptionalNonEmptyString(map['reason'], 'decision.reason'),
       message: _expectNonEmptyString(map['message'], 'decision.message'),
       clarify: map['clarify'] as bool? ?? false,
+      sentences: rawSentences == null
+          ? const <VoiceApprovalSentence>[]
+          : rawSentences
+                .map(VoiceApprovalSentence.fromJsonObject)
+                .toList(growable: false),
+    );
+  }
+}
+
+class VoiceRuleMatch {
+  const VoiceRuleMatch({
+    required this.kind,
+    required this.tool,
+    required this.toolLabel,
+    required this.profile,
+    required this.mode,
+    required this.summary,
+    this.preferenceId,
+    this.agentName,
+  });
+
+  final String kind;
+  final String? preferenceId;
+  final String tool;
+  final String toolLabel;
+  final String? agentName;
+  final String profile;
+  final String mode;
+  final String summary;
+
+  static VoiceRuleMatch fromJsonObject(Object? decoded) {
+    final Map<String, Object?> map = _expectObject(decoded, 'VoiceRuleMatch');
+    return VoiceRuleMatch(
+      kind: _expectNonEmptyString(map['kind'], 'match.kind'),
+      preferenceId: _expectOptionalNonEmptyString(
+        map['preferenceId'],
+        'match.preferenceId',
+      ),
+      tool: _expectNonEmptyString(map['tool'], 'match.tool'),
+      toolLabel: _expectNonEmptyString(map['toolLabel'], 'match.toolLabel'),
+      agentName: _expectOptionalNonEmptyString(
+        map['agentName'],
+        'match.agentName',
+      ),
+      profile: _expectNonEmptyString(map['profile'], 'match.profile'),
+      mode: _expectNonEmptyString(map['mode'], 'match.mode'),
+      summary: _expectNonEmptyString(map['summary'], 'match.summary'),
+    );
+  }
+}
+
+class VoiceRuleCommandResponse {
+  const VoiceRuleCommandResponse({
+    required this.handled,
+    required this.ok,
+    required this.status,
+    required this.language,
+    required this.message,
+    this.kind,
+    this.appliedPreference,
+    this.ruleChange,
+    this.matches = const <VoiceRuleMatch>[],
+    this.sentences = const <VoiceApprovalSentence>[],
+  });
+
+  final bool handled;
+  final bool ok;
+  final String status;
+  final String? kind;
+  final String language;
+  final String message;
+  final ActionPreference? appliedPreference;
+  final RuleChange? ruleChange;
+  final List<VoiceRuleMatch> matches;
+  final List<VoiceApprovalSentence> sentences;
+
+  static VoiceRuleCommandResponse fromJsonObject(Object? decoded) {
+    final Map<String, Object?> map = _expectObject(
+      decoded,
+      'VoiceRuleCommandResponse',
+    );
+    final List<Object?>? rawMatches = map['matches'] as List<Object?>?;
+    final List<Object?>? rawSentences = map['sentences'] as List<Object?>?;
+    return VoiceRuleCommandResponse(
+      handled: map['handled']! as bool,
+      ok: map['ok']! as bool,
+      status: _expectNonEmptyString(map['status'], 'ruleCommand.status'),
+      kind: _expectOptionalNonEmptyString(map['kind'], 'ruleCommand.kind'),
+      language: _expectNonEmptyString(map['language'], 'ruleCommand.language'),
+      message: _expectNonEmptyString(map['message'], 'ruleCommand.message'),
+      appliedPreference: map['appliedPreference'] == null
+          ? null
+          : ActionPreference.fromJsonObject(map['appliedPreference']),
+      ruleChange: map['ruleChange'] == null
+          ? null
+          : RuleChange.fromJsonObject(map['ruleChange']),
+      matches: rawMatches == null
+          ? const <VoiceRuleMatch>[]
+          : rawMatches
+                .map(VoiceRuleMatch.fromJsonObject)
+                .toList(growable: false),
+      sentences: rawSentences == null
+          ? const <VoiceApprovalSentence>[]
+          : rawSentences
+                .map(VoiceApprovalSentence.fromJsonObject)
+                .toList(growable: false),
     );
   }
 }

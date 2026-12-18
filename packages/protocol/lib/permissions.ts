@@ -283,6 +283,10 @@ export const RuleValueSchema = z.union([
 ]);
 export type RuleValue = z.infer<typeof RuleValueSchema>;
 
+/** Where a rule change came from: the UI, a spoken voice decision/command, or Alfred itself. */
+export const RuleChangeChannelSchema = z.enum(["ui", "voice", "system"]);
+export type RuleChangeChannel = z.infer<typeof RuleChangeChannelSchema>;
+
 /** One entry of the append-only rule-change history. */
 export const RuleChangeSchema = z.strictObject({
   id: z.number().int().positive(),
@@ -295,6 +299,8 @@ export const RuleChangeSchema = z.strictObject({
   profile: z.string().min(1).nullable(),
   from: RuleValueSchema,
   to: RuleValueSchema,
+  /** Channel through which the change was applied (`ui`, `voice`, or `system`). */
+  channel: RuleChangeChannelSchema.exactOptional(),
   /** Scope of an `action_preference` or `action_preference_unattended` change. */
   scope: ActionPreferenceScopeSchema.exactOptional(),
 });

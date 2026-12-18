@@ -10,7 +10,8 @@ import 'ws_protocol.dart'
         ActionPreference,
         RuleChange,
         VoiceApprovalDecisionResponse,
-        VoiceApprovalPromptResponse;
+        VoiceApprovalPromptResponse,
+        VoiceRuleCommandResponse;
 
 abstract interface class ProfileSessionStorage {
   Future<String?> read(String key);
@@ -1145,6 +1146,7 @@ class ProfileClient {
     required bool isFinal,
     String source = 'asr_final',
     String? language,
+    bool? speak,
   }) async {
     final Uri uri = baseUri.resolve('/voice/approval/decide');
     final http.Response response = await httpClient
@@ -1164,6 +1166,7 @@ class ProfileClient {
             'isFinal': isFinal,
             'source': source,
             'language': ?language,
+            'speak': ?speak,
           }),
         )
         .timeout(const Duration(seconds: 10));
@@ -1178,6 +1181,50 @@ class ProfileClient {
     return VoiceApprovalDecisionResponse.fromJsonObject(
       jsonDecode(response.body),
     );
+  }
+
+  Future<VoiceRuleCommandResponse> submitVoiceRuleCommand(
+    String token, {
+    required String voiceSessionId,
+    required String transcript,
+    required bool isFinal,
+    String source = 'asr_final',
+    String language = 'auto',
+    String? fallbackLanguage,
+    bool? muted,
+    bool? speak,
+    String? preferenceId,
+  }) async {
+    final Uri uri = baseUri.resolve('/voice/approval/rules');
+    final http.Response response = await httpClient
+        .post(
+          uri,
+          headers: <String, String>{
+            'authorization': 'Bearer $token',
+            'content-type': 'application/json',
+          },
+          body: jsonEncode(<String, Object?>{
+            'voiceSessionId': voiceSessionId,
+            'transcript': transcript,
+            'isFinal': isFinal,
+            'source': source,
+            'language': language,
+            'fallbackLanguage': ?fallbackLanguage,
+            'muted': ?muted,
+            'speak': ?speak,
+            'preferenceId': ?preferenceId,
+          }),
+        )
+        .timeout(const Duration(seconds: 10));
+    if (response.statusCode != 200 &&
+        response.statusCode != 403 &&
+        response.statusCode != 409) {
+      throw ProfileRequestFailure(
+        response.statusCode,
+        _errorCode(response.body),
+      );
+    }
+    return VoiceRuleCommandResponse.fromJsonObject(jsonDecode(response.body));
   }
 
   Future<void> updateVoiceApprovalState(

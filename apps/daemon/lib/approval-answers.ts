@@ -32,7 +32,10 @@ export async function answerApproval(
   }
   // The answer is recorded first and atomically: the gate obeys the record, so a crash before the
   // wake below still resolves the call correctly when Pi Durable reruns the gate.
-  const claimed = approvals.claim(deciderId, answer, { passwordVerified });
+  const claimed = approvals.claim(deciderId, answer, {
+    passwordVerified,
+    ...(answer.channel === undefined ? {} : { channel: answer.channel }),
+  });
   if (claimed.source !== "tool_call") return;
   await wake(profiles, claimed);
 }

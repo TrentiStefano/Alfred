@@ -5,17 +5,25 @@ import {
   VoiceApprovalPolicyRequestSchema,
   VoiceApprovalPromptRequestSchema,
   VoiceApprovalStateRequestSchema,
+  VoiceRuleCommandRequestSchema,
   parseSpokenApprovalDecision,
+  parseSpokenRuleCommand,
+  type ActionPreference,
+  type ActionPreferenceScope,
   type Approval,
+  type EffectiveRuleSummary,
   type VoiceApprovalDecisionResponse,
   type VoiceApprovalPromptResponse,
   type VoiceApprovalRefusalCode,
   type VoiceApprovalSentence,
+  type VoiceRuleCommandResponse,
+  type VoiceRuleMatch,
   type VoiceSpokenLanguage,
 } from "@alfred/protocol";
-import { OWNER_ID } from "./agent-config.ts";
+import { MAIN_AGENT_ID, OWNER_ID } from "./agent-config.ts";
 import { answerApproval } from "./approval-answers.ts";
 import { ApprovalRefusal } from "./approvals.ts";
+import { RuleChangeRefusal } from "./approval-rules.ts";
 import { sendJson } from "./http-json.ts";
 import { localServiceUrl } from "./local-service-url.ts";
 import { readJson, voiceAccount } from "./profile-http.ts";
@@ -86,21 +94,90 @@ function summarizeParameters(approval: Approval): string {
 function buildPromptSentences(
   approval: Approval,
   language: VoiceSpokenLanguage,
+  canRemember: boolean,
 ): { sentences: string[]; promptText: string } {
   const params = summarizeParameters(approval);
+  const choiceLine = canRemember
+    ? language === "it"
+      ? "Di' approva, approva e non chiedere più, oppure rifiuta."
+      : "Say approve, approve and don't ask again, or reject."
+    : language === "it"
+      ? "Di' approva o rifiuta."
+      : "Say approve or reject.";
   const sentences =
     language === "it"
       ? [
           `In attesa della tua approvazione. ${approval.agentName} vuole ${approval.toolLabel}.`,
           ...(params.length > 0 ? [`Parametri: ${params}.`] : []),
-          "Di' approva o rifiuta.",
+          choiceLine,
         ]
       : [
           `Waiting for your approval. ${approval.agentName} wants to ${approval.toolLabel}.`,
           ...(params.length > 0 ? [`Parameters: ${params}.`] : []),
-          "Say approve or reject.",
+          choiceLine,
         ];
   return { sentences, promptText: sentences.join(" ") };
+}
+
+function formatScopeSummary(scope: ActionPreferenceScope, language: VoiceSpokenLanguage): string {
+  const sourcePart =
+    scope.source === undefined
+      ? ""
+      : language === "it"
+        ? ` tramite ${scope.source.name}`
+        : ` via ${scope.source.name}`;
+  const targetPart =
+    scope.target === null
+      ? ""
+      : language === "it"
+        ? ` su ${scope.target.key} ${formatArgValue(scope.target.value)}`
+        : ` on ${scope.target.key} ${formatArgValue(scope.target.value)}`;
+  const conditionKeys = Object.keys(scope.conditions).sort();
+  const condPart =
+    conditionKeys.length === 0
+      ? ""
+      : language === "it"
+        ? ` (${conditionKeys.map((k) => `${k} ${formatArgValue(scope.conditions[k])}`).join(", ")})`
+        : ` (${conditionKeys.map((k) => `${k} ${formatArgValue(scope.conditions[k])}`).join(", ")})`;
+  if (language === "it") {
+    return `${scope.agentName} per ${scope.toolLabel}${sourcePart}${targetPart}${condPart}`;
+  }
+  return `${scope.agentName} to ${scope.toolLabel}${sourcePart}${targetPart}${condPart}`;
+}
+
+function formatEffectiveRuleNext(
+  rule: EffectiveRuleSummary,
+  language: VoiceSpokenLanguage,
+): string {
+  if (language === "it") {
+    if (rule.effect === "allow") {
+      return "Le chiamate corrispondenti continueranno senza chiedere per una regola più ampia.";
+    }
+    return "La prossima chiamata corrispondente richiederà conferma.";
+  }
+  if (rule.effect === "allow") {
+    return "Matching calls still run without asking under a broader Standing Approval.";
+  }
+  return "The next matching call will ask for your approval.";
+}
+
+function rememberForbiddenExplanation(
+  rawReason: string | undefined,
+  language: VoiceSpokenLanguage,
+): string {
+  if (language === "it") {
+    if (rawReason?.includes("Owner hasn't allowed") === true) {
+      return "Ricordare questa azione non è consentito perché l'Owner non ha abilitato l'approvazione permanente per questo strumento. Di' approva una volta oppure tocca un pulsante.";
+    }
+    if (rawReason?.includes("asks the Owner") === true) {
+      return "Ricordare questa azione non è consentito perché richiede sempre l'approvazione dell'Owner. Di' approva una volta oppure tocca un pulsante.";
+    }
+    return "Ricordare questa azione non è consentito dalle regole attuali. Di' approva una volta oppure tocca un pulsante.";
+  }
+  if (rawReason !== undefined && rawReason.length > 0) {
+    return `${rawReason} Say approve once, or tap Approve once below.`;
+  }
+  return "Remembering this action is not allowed under current rules. Say approve once, or tap Approve once below.";
 }
 
 function normalizeForEcho(text: string): string {
@@ -108,7 +185,7 @@ function normalizeForEcho(text: string): string {
     .normalize("NFD")
     .replace(/\p{Diacritic}/gu, "")
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .replace(/[^\p{L}\p{N}\s._-]/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -124,8 +201,10 @@ function refusalMessage(reason: VoiceApprovalRefusalCode, language: VoiceSpokenL
         return "Non ho capito la decisione. Di' approva o rifiuta, oppure tocca un pulsante.";
       case "unrelated_affirmation":
         return "Per approvare a voce di' esattamente approva, oppure rifiuta.";
-      case "remember_not_supported":
-        return "Ricordare una regola a voce non è ancora disponibile. Di' solo approva o usa i pulsanti.";
+      case "remember_forbidden":
+        return "Ricordare questa azione non è consentito dalle regole attuali. Di' approva una volta o tocca Approva una volta.";
+      case "remember_scope_unclear":
+        return "L'ambito indicato non è abbastanza preciso: posso ricordare solo questa azione specifica. Di' approva e non chiedere più per questa azione, approva una volta, o usa i pulsanti.";
       case "playback_active":
         return "Attendi la fine della lettura prima di rispondere a voce.";
       case "muted":
@@ -157,8 +236,10 @@ function refusalMessage(reason: VoiceApprovalRefusalCode, language: VoiceSpokenL
       return "Unclear decision. Say approve or reject, or tap a button below.";
     case "unrelated_affirmation":
       return "Please say approve or reject explicitly, or tap a button below.";
-    case "remember_not_supported":
-      return "Saving approval rules by voice is not enabled here. Say approve once or tap below.";
+    case "remember_forbidden":
+      return "Remembering this action is not allowed under current rules. Say approve once, or tap Approve once below.";
+    case "remember_scope_unclear":
+      return "The scope is too broad or unclear; Alfred can remember only this specific action. Say approve and don't ask again for this action, approve once, or tap below.";
     case "playback_active":
       return "Wait for the prompt to finish speaking before answering by voice.";
     case "muted":
@@ -445,6 +526,10 @@ export function createVoiceApproval(profiles: ProfileAccess, options: VoiceAppro
       target.tool,
       target.risk,
       false,
+      {
+        agentId: target.agentId ?? MAIN_AGENT_ID,
+        arguments: target.arguments,
+      },
     );
     const outdated = profiles.store.approvals.outdatedBy(target.id, currentRoute);
     if (
@@ -497,42 +582,26 @@ export function createVoiceApproval(profiles: ProfileAccess, options: VoiceAppro
     }
 
     session.blockedForPassword = false;
-    const { sentences: texts, promptText } = buildPromptSentences(target, language);
+    const policy = policyForTarget(account.id, target);
+    const { sentences: texts, promptText } = buildPromptSentences(
+      target,
+      language,
+      policy.canRemember,
+    );
     const aborted = new AbortController();
     const stop = () => {
       aborted.abort();
     };
     res.once("close", stop);
 
-    const synthesizedSentences: VoiceApprovalSentence[] = [];
+    let synthesizedSentences: VoiceApprovalSentence[];
     try {
-      for (let index = 0; index < texts.length; index++) {
-        const text = texts[index];
-        if (text === undefined) continue;
-        if (data.speak !== false && synthesis !== undefined) {
-          const { wav, durationMs } = await synthesizeWav(
-            synthesis,
-            text,
-            language,
-            aborted.signal,
-          );
-          synthesizedSentences.push({
-            index,
-            text,
-            language,
-            durationMs,
-            audio: wav.toString("base64"),
-          });
-        } else {
-          synthesizedSentences.push({
-            index,
-            text,
-            language,
-            durationMs: 0,
-            audio: null,
-          });
-        }
-      }
+      synthesizedSentences = await synthesizeList(
+        texts,
+        language,
+        data.speak !== false,
+        aborted.signal,
+      );
     } catch {
       if (!aborted.signal.aborted && !res.headersSent) {
         sendJson(res, 503, { error: "voice_synthesis_unavailable" });
@@ -712,7 +781,10 @@ export function createVoiceApproval(profiles: ProfileAccess, options: VoiceAppro
       return;
     }
 
-    const route = profiles.store.approvals.route(account.id, approval.tool, approval.risk, false);
+    const route = profiles.store.approvals.route(account.id, approval.tool, approval.risk, false, {
+      agentId: approval.agentId ?? MAIN_AGENT_ID,
+      arguments: approval.arguments,
+    });
     const outdated = profiles.store.approvals.outdatedBy(approval.id, route);
     if (
       approval.risk === "destructive" ||
@@ -758,6 +830,27 @@ export function createVoiceApproval(profiles: ProfileAccess, options: VoiceAppro
       return;
     }
 
+    const policy = policyForTarget(account.id, approval);
+    if (spokenDecision.preference === "remember" && !policy.canRemember) {
+      const msg = rememberForbiddenExplanation(
+        policy.rememberUnavailableReason,
+        spokenDecision.language,
+      );
+      const sentences =
+        data.speak === true
+          ? await synthesizeBestEffort([msg], spokenDecision.language)
+          : undefined;
+      sendJson(res, 409, {
+        accepted: false,
+        approvalId: data.approvalId,
+        reason: "remember_forbidden",
+        message: msg,
+        clarify: true,
+        ...(sentences === undefined ? {} : { sentences }),
+      } satisfies VoiceApprovalDecisionResponse);
+      return;
+    }
+
     if (window.inFlight || inFlightApprovals.has(data.approvalId)) {
       refuse(409, "window_consumed", language);
       return;
@@ -771,22 +864,59 @@ export function createVoiceApproval(profiles: ProfileAccess, options: VoiceAppro
         approvalId: data.approvalId,
         digest: data.digest,
         decision: spokenDecision.decision,
+        ...(spokenDecision.preference === undefined
+          ? {}
+          : { preference: { choice: spokenDecision.preference } }),
+        channel: "voice",
       });
       window.consumed = true;
       invalidateWindowsForApproval(data.approvalId);
-      const payload: VoiceApprovalDecisionResponse = {
-        accepted: true,
-        decision: spokenDecision.decision,
-        approvalId: data.approvalId,
-        status: spokenDecision.decision === "approve" ? "approved" : "rejected",
-        message:
+
+      let savedPreference: ActionPreference | undefined;
+      let message: string;
+      if (spokenDecision.preference === "remember") {
+        const viewerPrefs = profiles.store.approvals.actionPreferences({
+          id: account.id,
+          owner: account.id === OWNER_ID,
+        });
+        savedPreference = viewerPrefs.find(
+          (pref) =>
+            pref.scope.agentId === policy.scope.agentId &&
+            pref.scope.tool === policy.scope.tool &&
+            JSON.stringify(pref.scope.target) === JSON.stringify(policy.scope.target) &&
+            JSON.stringify(pref.scope.conditions) === JSON.stringify(policy.scope.conditions),
+        );
+        const scopeSummary = formatScopeSummary(policy.scope, spokenDecision.language);
+        message =
+          spokenDecision.language === "it"
+            ? `Approvato e ricordato per ${scopeSummary}. Esclusi altri Agenti, Profili e attività automatiche.`
+            : `Approved and remembered for ${scopeSummary}. Other Agents, Profiles, targets, and unattended runs stay excluded.`;
+      } else {
+        message =
           spokenDecision.decision === "approve"
             ? spokenDecision.language === "it"
               ? "Approvato."
               : "Approved."
             : spokenDecision.language === "it"
               ? "Rifiutato."
-              : "Rejected.",
+              : "Rejected.";
+      }
+
+      const sentences =
+        spokenDecision.preference === "remember" && data.speak === true
+          ? await synthesizeBestEffort([message], spokenDecision.language)
+          : undefined;
+      const payload: VoiceApprovalDecisionResponse = {
+        accepted: true,
+        decision: spokenDecision.decision,
+        ...(spokenDecision.preference === undefined
+          ? {}
+          : { preference: spokenDecision.preference }),
+        ...(savedPreference === undefined ? {} : { savedPreference }),
+        approvalId: data.approvalId,
+        status: spokenDecision.decision === "approve" ? "approved" : "rejected",
+        message,
+        ...(sentences === undefined ? {} : { sentences }),
       };
       sendJson(res, 200, payload);
     } catch (error) {
@@ -799,6 +929,17 @@ export function createVoiceApproval(profiles: ProfileAccess, options: VoiceAppro
         if (error.code === "approval_mismatch") {
           window.consumed = true;
           refuse(409, "approval_mismatch", language);
+          return;
+        }
+        if (error.code === "approval_standing_unavailable") {
+          const msg = rememberForbiddenExplanation(undefined, spokenDecision.language);
+          sendJson(res, 409, {
+            accepted: false,
+            approvalId: data.approvalId,
+            reason: "remember_forbidden",
+            message: msg,
+            clarify: true,
+          } satisfies VoiceApprovalDecisionResponse);
           return;
         }
         window.consumed = true;
@@ -893,11 +1034,539 @@ export function createVoiceApproval(profiles: ProfileAccess, options: VoiceAppro
     sendJson(res, 404, { error: "not_found" });
   }
 
+  async function synthesizeList(
+    texts: string[],
+    language: VoiceSpokenLanguage,
+    speak: boolean,
+    signal: AbortSignal,
+  ): Promise<VoiceApprovalSentence[]> {
+    const out: VoiceApprovalSentence[] = [];
+    for (let index = 0; index < texts.length; index++) {
+      const text = texts[index];
+      if (text === undefined || text.length === 0) continue;
+      if (speak && synthesis !== undefined) {
+        const { wav, durationMs } = await synthesizeWav(synthesis, text, language, signal);
+        out.push({
+          index,
+          text,
+          language,
+          durationMs,
+          audio: wav.toString("base64"),
+        });
+      } else {
+        out.push({
+          index,
+          text,
+          language,
+          durationMs: 0,
+          audio: null,
+        });
+      }
+    }
+    return out;
+  }
+
+  async function synthesizeBestEffort(
+    texts: string[],
+    language: VoiceSpokenLanguage,
+  ): Promise<VoiceApprovalSentence[]> {
+    try {
+      return await synthesizeList(
+        texts,
+        language,
+        synthesis !== undefined,
+        new AbortController().signal,
+      );
+    } catch {
+      return texts
+        .filter((text) => text.length > 0)
+        .map((text, index) => ({ index, text, language, durationMs: 0, audio: null }));
+    }
+  }
+
+  type RuleCandidate =
+    | {
+        kind: "action_preference";
+        pref: ActionPreference;
+        match: VoiceRuleMatch;
+        searchText: string;
+      }
+    | {
+        kind: "standing_approval";
+        tool: string;
+        toolLabel: string;
+        match: VoiceRuleMatch;
+        searchText: string;
+      };
+
+  function policyForTarget(accountId: string, approval: Approval) {
+    return profiles.store.approvals.policyForApproval({
+      profileId: accountId,
+      deciderId: accountId,
+      agentId: approval.agentId ?? MAIN_AGENT_ID,
+      agentName: approval.agentName,
+      tool: approval.tool,
+      toolLabel: approval.toolLabel,
+      declared: approval.risk,
+      arguments: approval.arguments,
+    });
+  }
+
+  function collectRuleCandidates(
+    accountId: string,
+    owner: boolean,
+    ownUsername: string | undefined,
+    language: VoiceSpokenLanguage,
+  ) {
+    const prefs = profiles.store.approvals.actionPreferences({ id: accountId, owner });
+    const viewerAgents = profiles.agentsOf(accountId);
+    const broaderTools = profiles.store.approvals
+      .toolRules(accountId)
+      .filter((rule) => rule.standingApproval)
+      .map((rule) => ({
+        ...rule,
+        agents: viewerAgents
+          .filter((agent) => agent.tools.includes(rule.tool))
+          .map((agent) => ({
+            id: agent.id,
+            name: profiles.store.agentAppearance(accountId, agent.id)?.name ?? agent.name,
+          })),
+      }));
+    const candidates: RuleCandidate[] = [
+      ...prefs
+        .filter((pref) => !pref.expired)
+        .map((pref) => {
+          const scopeSummary = formatScopeSummary(pref.scope, language);
+          const summary =
+            language === "it"
+              ? `${pref.mode === "remember" ? "Ricordato" : "Chiedi sempre"}: ${scopeSummary}`
+              : `${pref.mode === "remember" ? "Remembered" : "Always ask"}: ${scopeSummary}`;
+          return {
+            kind: "action_preference" as const,
+            pref,
+            match: {
+              kind: "action_preference" as const,
+              preferenceId: pref.id,
+              tool: pref.scope.tool,
+              toolLabel: pref.scope.toolLabel,
+              agentName: pref.scope.agentName,
+              profile: pref.profile,
+              mode: pref.mode,
+              summary,
+            },
+            searchText: normalizeForEcho(
+              [
+                pref.profile,
+                pref.scope.agentName,
+                pref.scope.tool,
+                pref.scope.toolLabel,
+                pref.scope.source?.name ?? "",
+                pref.scope.target === null
+                  ? ""
+                  : `${pref.scope.target.key} ${formatArgValue(pref.scope.target.value)}`,
+                ...Object.entries(pref.scope.conditions).map(
+                  ([k, v]) => `${k} ${formatArgValue(v)}`,
+                ),
+              ].join(" "),
+            ),
+          };
+        }),
+      ...broaderTools.map((toolRule) => ({
+        kind: "standing_approval" as const,
+        tool: toolRule.tool,
+        toolLabel: toolRule.label,
+        match: {
+          kind: "standing_approval" as const,
+          tool: toolRule.tool,
+          toolLabel: toolRule.label,
+          profile: ownUsername ?? accountId,
+          mode: "standing_approval" as const,
+          summary:
+            language === "it"
+              ? `Approvazione permanente per ${toolRule.label}`
+              : `Standing Approval for ${toolRule.label}`,
+        },
+        searchText: normalizeForEcho(
+          [toolRule.tool, toolRule.label, toolRule.source?.name ?? "", ownUsername ?? ""].join(" "),
+        ),
+      })),
+    ];
+    return { prefs, broaderTools, candidates };
+  }
+
+  function matchCandidates(
+    candidates: RuleCandidate[],
+    query: string,
+    preferenceId?: string,
+  ): RuleCandidate[] {
+    if (preferenceId !== undefined) {
+      return candidates.filter((c) => c.kind === "action_preference" && c.pref.id === preferenceId);
+    }
+    const tokens = normalizeForEcho(query)
+      .split(/\s+/)
+      .filter(
+        (t) =>
+          t.length > 0 &&
+          !["the", "for", "on", "of", "la", "il", "lo", "per", "su", "di"].includes(t),
+      );
+    if (tokens.length === 0) return candidates;
+    return candidates.filter((candidate) =>
+      tokens.every((token) => candidate.searchText.includes(token)),
+    );
+  }
+
+  async function handleRules(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const signedIn = voiceAccount(profiles.store, req, res);
+    if (signedIn === undefined) return;
+    const { account } = signedIn;
+    const actor = { id: account.id, owner: account.id === OWNER_ID };
+
+    const parsed = VoiceRuleCommandRequestSchema.safeParse(await readJson(req, 8192));
+    if (!parsed.success) {
+      sendJson(res, 400, { error: "invalid_voice_rule_command" });
+      return;
+    }
+    const data = parsed.data;
+    const session = sessions.get(data.voiceSessionId);
+    if (session !== undefined && session.profileId !== account.id) {
+      sendJson(res, 403, { error: "voice_session_forbidden" });
+      return;
+    }
+    const fallbackLanguage: VoiceSpokenLanguage =
+      data.language === "en" || data.language === "it"
+        ? data.language
+        : (data.fallbackLanguage ?? "en");
+
+    const replyRule = async (
+      httpStatus: 200 | 403 | 409,
+      payload: Omit<VoiceRuleCommandResponse, "sentences">,
+      speakTexts?: string[],
+    ) => {
+      const sentences =
+        data.speak !== false && speakTexts !== undefined
+          ? await synthesizeBestEffort(speakTexts, payload.language)
+          : undefined;
+      sendJson(res, httpStatus, {
+        ...payload,
+        ...(sentences === undefined ? {} : { sentences }),
+      } satisfies VoiceRuleCommandResponse);
+    };
+
+    if (!data.isFinal) {
+      await replyRule(409, {
+        handled: true,
+        ok: false,
+        status: "forbidden",
+        kind: null,
+        language: fallbackLanguage,
+        message: refusalMessage("partial_transcript", fallbackLanguage),
+      });
+      return;
+    }
+    if (data.source !== "asr_final") {
+      await replyRule(409, {
+        handled: true,
+        ok: false,
+        status: "forbidden",
+        kind: null,
+        language: fallbackLanguage,
+        message: refusalMessage("untrusted_source", fallbackLanguage),
+      });
+      return;
+    }
+    if (hasPendingDestructiveFor(account.id)) {
+      triggerStopCapture(data.voiceSessionId);
+      await replyRule(403, {
+        handled: true,
+        ok: false,
+        status: "forbidden",
+        kind: null,
+        language: fallbackLanguage,
+        message: refusalMessage("password_required", fallbackLanguage),
+      });
+      return;
+    }
+    if (data.muted === true || session?.muted === true) {
+      await replyRule(409, {
+        handled: true,
+        ok: false,
+        status: "forbidden",
+        kind: null,
+        language: fallbackLanguage,
+        message: refusalMessage("muted", fallbackLanguage),
+      });
+      return;
+    }
+    if (session?.playbackActive === true) {
+      await replyRule(409, {
+        handled: true,
+        ok: false,
+        status: "forbidden",
+        kind: null,
+        language: fallbackLanguage,
+        message: refusalMessage("playback_active", fallbackLanguage),
+      });
+      return;
+    }
+
+    const command = parseSpokenRuleCommand(data.transcript);
+    if (command === null) {
+      await replyRule(200, {
+        handled: false,
+        ok: false,
+        status: "ignored",
+        kind: null,
+        language: fallbackLanguage,
+        message: "Not a rule command.",
+      });
+      return;
+    }
+
+    const language: VoiceSpokenLanguage =
+      data.language === "en" || data.language === "it" ? data.language : command.language;
+    const ownUsername = profiles.store.usernameOf(account.id);
+
+    if (command.kind === "grant_unsupported") {
+      const msg =
+        language === "it"
+          ? "Non puoi creare approvazioni permanenti da un comando generico: approva una singola azione in sospeso o usa le Impostazioni."
+          : "New Standing Approvals cannot be created from an open voice command. Say approve and remember while answering a pending action, or use Settings.";
+      await replyRule(
+        403,
+        {
+          handled: true,
+          ok: false,
+          status: "forbidden",
+          kind: "grant_unsupported",
+          language,
+          message: msg,
+        },
+        [msg],
+      );
+      return;
+    }
+
+    const { prefs, broaderTools, candidates } = collectRuleCandidates(
+      account.id,
+      actor.owner,
+      ownUsername,
+      language,
+    );
+
+    if (command.kind === "list") {
+      const activePrefs = prefs.filter((pref) => !pref.expired);
+      const lines = candidates.map((c) => c.match.summary);
+      const msg =
+        lines.length === 0
+          ? language === "it"
+            ? "Non hai regole attive salvate. Tutte le azioni di scrittura e distruttive richiedono conferma."
+            : "You have no saved action rules. Every write or destructive action currently asks for your approval."
+          : language === "it"
+            ? `Regole attive: ${lines.join("; ")}.`
+            : `Allowed and saved action rules: ${lines.join("; ")}.`;
+      await replyRule(
+        200,
+        {
+          handled: true,
+          ok: true,
+          status: "listed",
+          kind: "list",
+          language,
+          message: msg,
+          preferences: activePrefs,
+          toolRules: broaderTools,
+        },
+        [msg],
+      );
+      return;
+    }
+
+    if (
+      command.targetProfile !== undefined &&
+      command.targetProfile.toLowerCase() !== ownUsername?.toLowerCase()
+    ) {
+      if (!actor.owner || command.kind === "always_ask") {
+        const msg =
+          language === "it"
+            ? "Non sei autorizzato a modificare le regole di un altro Profilo."
+            : "You are not authorized to change another Profile's approval rules.";
+        await replyRule(
+          403,
+          {
+            handled: true,
+            ok: false,
+            status: "forbidden",
+            kind: command.kind,
+            language,
+            message: msg,
+          },
+          [msg],
+        );
+        return;
+      }
+    }
+
+    const scopedCandidates =
+      command.targetProfile === undefined
+        ? candidates
+        : candidates.filter(
+            (c) =>
+              c.kind === "action_preference" &&
+              c.pref.profile.toLowerCase() === command.targetProfile?.toLowerCase(),
+          );
+    const matches = matchCandidates(scopedCandidates, command.query, data.preferenceId);
+
+    if (matches.length === 0) {
+      const msg =
+        language === "it"
+          ? "Non ho trovato alcuna regola salvata corrispondente."
+          : "No matching saved action rule was found.";
+      await replyRule(
+        200,
+        {
+          handled: true,
+          ok: false,
+          status: "not_found",
+          kind: command.kind,
+          language,
+          message: msg,
+        },
+        [msg],
+      );
+      return;
+    }
+
+    if (matches.length > 1) {
+      const summaries = matches.map((m) => m.match.summary).join("; ");
+      const msg =
+        language === "it"
+          ? `Ho trovato più regole corrispondenti: ${summaries}. Specifica quale regola vuoi modificare.`
+          : `Multiple rules match: ${summaries}. Please specify which action or target you mean.`;
+      await replyRule(
+        200,
+        {
+          handled: true,
+          ok: false,
+          status: "clarify",
+          kind: command.kind,
+          language,
+          message: msg,
+          matches: matches.map((m) => m.match),
+        },
+        [msg],
+      );
+      return;
+    }
+
+    const [match] = matches;
+    if (match === undefined) return;
+    try {
+      const beforeHistoryId = profiles.store.approvals.history(actor).at(-1)?.id ?? 0;
+      if (match.kind === "action_preference") {
+        const nextChoice = command.kind === "always_ask" ? "always_ask" : "use_default";
+        profiles.store.approvals.change(
+          actor,
+          {
+            kind: "action_preference",
+            tool: match.pref.scope.tool,
+            preferenceId: match.pref.id,
+            choice: nextChoice,
+          },
+          { channel: "voice" },
+        );
+        const latestChange = profiles.store.approvals
+          .history(actor)
+          .filter((c) => c.id > beforeHistoryId)
+          .at(-1);
+        const updatedPref = profiles.store.approvals
+          .actionPreferences(actor)
+          .find((p) => p.id === match.pref.id);
+        const nextSummary =
+          nextChoice === "always_ask"
+            ? language === "it"
+              ? `Ora Alfred chiederà sempre conferma per ${formatScopeSummary(match.pref.scope, language)}.`
+              : `Always ask is now active for ${formatScopeSummary(match.pref.scope, language)}.`
+            : language === "it"
+              ? `Regola revocata per ${formatScopeSummary(match.pref.scope, language)}. ${formatEffectiveRuleNext(match.pref.defaultRule, language)}`
+              : `Rule removed for ${formatScopeSummary(match.pref.scope, language)}. ${formatEffectiveRuleNext(match.pref.defaultRule, language)}`;
+        await replyRule(
+          200,
+          {
+            handled: true,
+            ok: true,
+            status: "applied",
+            kind: command.kind,
+            language,
+            message: nextSummary,
+            ...(updatedPref === undefined ? {} : { appliedPreference: updatedPref }),
+            ...(latestChange === undefined ? {} : { ruleChange: latestChange }),
+          },
+          [nextSummary],
+        );
+        return;
+      }
+
+      if (!actor.owner && match.match.profile.toLowerCase() !== ownUsername?.toLowerCase()) {
+        throw new RuleChangeRefusal("rule_not_allowed");
+      }
+      profiles.store.approvals.change(
+        actor,
+        {
+          kind: "standing_approval",
+          tool: match.tool,
+          granted: false,
+        },
+        { channel: "voice" },
+      );
+      const latestChange = profiles.store.approvals
+        .history(actor)
+        .filter((c) => c.id > beforeHistoryId)
+        .at(-1);
+      const msg =
+        language === "it"
+          ? `Approvazione permanente revocata per ${match.toolLabel}. La prossima chiamata richiederà conferma.`
+          : `Standing Approval revoked for ${match.toolLabel}. The next matching call will ask for your approval.`;
+      await replyRule(
+        200,
+        {
+          handled: true,
+          ok: true,
+          status: "applied",
+          kind: command.kind,
+          language,
+          message: msg,
+          ...(latestChange === undefined ? {} : { ruleChange: latestChange }),
+        },
+        [msg],
+      );
+    } catch (error) {
+      if (error instanceof RuleChangeRefusal) {
+        const msg =
+          language === "it" ? "Non sei autorizzato a modificare questa regola." : error.message;
+        await replyRule(
+          403,
+          {
+            handled: true,
+            ok: false,
+            status: "forbidden",
+            kind: command.kind,
+            language,
+            message: msg,
+          },
+          [msg],
+        );
+        return;
+      }
+      throw error;
+    }
+  }
+
   return {
     handlePrompt,
     handleDecide,
     handleState,
     handlePolicy,
+    handleRules,
     canStartCapture,
     onStopCapture,
     onApprovalResolved: invalidateWindowsForApproval,
