@@ -1,5 +1,6 @@
 // Go/no-go decision for one local voice-stack candidate against a set of release targets.
 
+import type { Language } from "./session.ts";
 import { summarize, type Drift } from "./stats.ts";
 
 export interface Targets {
@@ -41,7 +42,6 @@ export const OWNER_TARGETS: Targets = {
   soakDriftRatio: 1.25,
 };
 
-type Language = "en" | "it";
 const LANGUAGE_NAMES: Record<Language, string> = { en: "English", it: "Italian" };
 
 /** Everything the benchmark measured for one candidate on the reference host. */

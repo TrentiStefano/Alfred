@@ -86,7 +86,7 @@ export function cascadeCandidate(options: CascadeOptions): Candidate {
         ready = resolve;
       });
 
-      const speak = async (sentence: string, signal: AbortSignal, first: { sent: boolean }) => {
+      const speak = async (sentence: string, signal: AbortSignal) => {
         const response = await fetch(options.synthesisUrl, {
           method: "POST",
           headers: { "content-type": "application/json" },
@@ -98,7 +98,6 @@ export function cascadeCandidate(options: CascadeOptions): Candidate {
         for await (const chunk of response.body) {
           const bytes = (chunk as Uint8Array).length;
           emit({ kind: "reply-audio", atMs: now(), bytes });
-          first.sent = true;
         }
       };
 
@@ -111,7 +110,6 @@ export function cascadeCandidate(options: CascadeOptions): Candidate {
         const system = `${options.instructions[language]}\n\n${context}`.trim();
         let spoken = "";
         let buffer = "";
-        const first = { sent: false };
         try {
           for await (const piece of chatStream(
             options,
@@ -124,12 +122,12 @@ export function cascadeCandidate(options: CascadeOptions): Candidate {
             if (end >= 0) {
               const sentence = buffer.slice(0, end + 1).trim();
               buffer = buffer.slice(end + 1);
-              if (sentence) await speak(sentence, controller.signal, first);
+              if (sentence) await speak(sentence, controller.signal);
               spoken += `${sentence} `;
             }
           }
           if (buffer.trim()) {
-            await speak(buffer.trim(), controller.signal, first);
+            await speak(buffer.trim(), controller.signal);
             spoken += buffer;
           }
           history.push({ role: "assistant", content: spoken.trim() });

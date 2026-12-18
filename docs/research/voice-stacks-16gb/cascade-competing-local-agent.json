@@ -705,8 +705,8 @@
       "decision": "no-go",
       "misses": [
         "Median first audio is 2929 ms; the target is at most 700 ms.",
-        "Median first audio in English is 2651 ms; the target is at most 700 ms.",
-        "Median first audio in Italian is 3284 ms; the target is at most 700 ms.",
+        "Median first audio in English is 1941 ms; the target is at most 700 ms.",
+        "Median first audio in Italian is 1830 ms; the target is at most 700 ms.",
         "Median stop after interruption is 729 ms; the target is at most 150 ms.",
         "The soak lasted 26 minutes; the target is 30 minutes of continuous conversation.",
         "24 turns failed during the soak."
@@ -716,8 +716,8 @@
       "decision": "no-go",
       "misses": [
         "Median first audio is 2929 ms; the target is at most 1500 ms.",
-        "Median first audio in English is 2651 ms; the target is at most 1500 ms.",
-        "Median first audio in Italian is 3284 ms; the target is at most 1500 ms.",
+        "Median first audio in English is 1941 ms; the target is at most 1500 ms.",
+        "Median first audio in Italian is 1830 ms; the target is at most 1500 ms.",
         "Median stop after interruption is 729 ms; the target is at most 300 ms.",
         "The soak lasted 26 minutes; the target is 30 minutes of continuous conversation.",
         "24 turns failed during the soak."

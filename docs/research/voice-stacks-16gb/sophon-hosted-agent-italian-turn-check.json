@@ -1006,14 +1006,14 @@
     "#218 proposed release targets": {
       "decision": "no-go",
       "misses": [
-        "Median first audio in Italian is 701 ms; the target is at most 700 ms.",
+        "Median first audio in Italian is 2080 ms; the target is at most 700 ms.",
         "Peak GPU memory was measured without competing inference; the target requires it.",
         "Median stop after interruption is 237 ms; the target is at most 150 ms."
       ]
     },
     "Owner targets for a hosted Agent (2026-12-18)": {
-      "decision": "go",
-      "misses": []
+      "decision": "no-go",
+      "misses": ["Median first audio in Italian is 2080 ms; the target is at most 1500 ms."]
     }
   }
 }

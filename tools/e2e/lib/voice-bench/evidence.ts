@@ -1,9 +1,8 @@
 // Turns a stored evidence file back into verdict inputs, so any published run can be re-decided
 // against a different set of targets without being measured again.
 
+import type { Language } from "./session.ts";
 import { decideCandidate, type CandidateEvidence, type Decision, type Targets } from "./verdict.ts";
-
-type Language = "en" | "it";
 
 /** The parts of an evidence file the verdict reads. Older files lack soak samples. */
 export interface StoredEvidence {
@@ -27,14 +26,15 @@ export interface StoredEvidence {
 }
 
 export function verdictInput(stored: StoredEvidence): CandidateEvidence {
+  // Per-language medians come only from each language's own call. The soak is one call with one
+  // turn-taking setting, so its turns count toward the overall median and the drift only.
   const byLanguage: Record<Language, number[]> = { en: [], it: [] };
   for (const result of stored.languages) {
     for (const turn of result.turns) {
       if (turn.firstAudioMs !== undefined) byLanguage[result.language].push(turn.firstAudioMs);
     }
   }
-  for (const sample of stored.soak.samples ?? [])
-    byLanguage[sample.language].push(sample.firstAudioMs);
+  const soakMs = (stored.soak.samples ?? []).map((sample) => sample.firstAudioMs);
   const held = (language: Language) =>
     stored.languages.find((result) => result.language === language)?.languageHeld ?? false;
   return {
@@ -43,7 +43,7 @@ export function verdictInput(stored: StoredEvidence): CandidateEvidence {
     speechStack: stored.candidate.speechStack,
     peakVramMiB: stored.gpuMemory.peakMiB,
     competingInference: stored.gpuMemory.competingInference,
-    firstAudioMs: [...byLanguage.en, ...byLanguage.it],
+    firstAudioMs: [...byLanguage.en, ...byLanguage.it, ...soakMs],
     firstAudioByLanguage: byLanguage,
     interruptionStopMs: stored.languages.flatMap((result) => result.interruptionStopMs),
     languages: { en: held("en"), it: held("it") },

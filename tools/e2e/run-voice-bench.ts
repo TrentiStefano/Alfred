@@ -72,6 +72,9 @@ async function prepare(dir: string): Promise<void> {
   }
 }
 
+/** Peak amplitude below which synthesized audio counts as quiet (about -36 dBFS). */
+const SILENCE = 0.015;
+
 async function loadPrompts(dir: string, language: Language): Promise<Prompts> {
   const load = async (name: string): Promise<Pcm> => {
     const pcm = resample(await readWav(join(dir, language, `${name}.wav`)), MIC_RATE);
@@ -79,9 +82,9 @@ async function loadPrompts(dir: string, language: Language): Promise<Prompts> {
     // ends: first-audio delays run from the last prompt frame (the end of speech) and barge-in
     // delays from the first (the speech onset), and any quiet there would count as provider latency.
     let first = 0;
-    while (first < pcm.samples.length && Math.abs(pcm.samples[first] ?? 0) < 0.015) first += 1;
+    while (first < pcm.samples.length && Math.abs(pcm.samples[first] ?? 0) < SILENCE) first += 1;
     let last = pcm.samples.length - 1;
-    while (last > first && Math.abs(pcm.samples[last] ?? 0) < 0.015) last -= 1;
+    while (last > first && Math.abs(pcm.samples[last] ?? 0) < SILENCE) last -= 1;
     return { rate: MIC_RATE, samples: pcm.samples.slice(first, last + 1) };
   };
   return {

@@ -1,6 +1,6 @@
 # Complete local voice stacks on a 16 GB GPU
 
-Measured on 18 December 2026 for [#219](https://github.com/TrentiStefano/Alfred/issues/219), the feasibility gate of the full-duplex Voice mode spec [#218](https://github.com/TrentiStefano/Alfred/issues/218).
+Research snapshot as of 18 December 2026, measured for [#219](https://github.com/TrentiStefano/Alfred/issues/219), the feasibility gate of the full-duplex Voice mode spec [#218](https://github.com/TrentiStefano/Alfred/issues/218).
 
 ## Decision
 
@@ -13,11 +13,11 @@ Measured on 18 December 2026 for [#219](https://github.com/TrentiStefano/Alfred/
 | #218 proposed targets: competing local inference included                | ≤ 700 ms        | ≤ 150 ms     | ≤ 14,336 MiB    | 30 min, no drift | **no-go** |
 | Owner targets, 18 December 2026: hosted Agent, no local Agent on the GPU | ≤ 1,500 ms      | ≤ 300 ms     | ≤ 15,360 MiB    | 30 min, no drift | **go**    |
 
-The Owner set the second profile after seeing the first results. It matches [ADR 0008](../adr/0008-voice-uses-the-thread-agent-model.md): the Thread's Agent can use a hosted model. Sophon's own 4B thinker holds the spoken conversation, and Alfred's Agent does the work. Sophon also meets the #218 latency targets. With a hosted Agent, the only #218 target it misses is memory with competing local inference.
+The Owner set the second profile after seeing the first results. It matches [ADR 0008](../adr/0008-voice-uses-the-thread-agent-model.md): the Thread's Agent can use a hosted model. Sophon's own 4B thinker holds the spoken conversation, and Alfred's Agent does the work. Its first audio also meets the #218 700 ms target, and its barge-in signal (143 ms) arrives within #218's 150 ms budget for playback to stop. Playback stopping on a device was not measured. With a hosted Agent, the only #218 target it misses is memory with competing local inference.
 
 The memory margin is small: 107 MiB under 15 GB, and the peak includes the Windows desktop (437 MiB with nothing else running). Run nothing else on the GPU during a call. A Profile that wants its Agent model on the same 16 GB GPU needs a different stack. See [Next experiments](#next-experiments).
 
-The second candidate, a cascade of separate speech recognition, a local Agent model and speech synthesis, fits in memory (9.5 GB with its Agent model). It fails on latency (2.9 s median first audio), barge-in (729 ms) and stability (24 turns without a reply in 30 minutes). See [Cascade](#cascade).
+The second candidate, a cascade of separate speech recognition, a local Agent model and speech synthesis, fits in memory (9.5 GB with its Agent model). It fails on latency (2.9 s median first audio), barge-in (729 ms) and stability (24 turns without a reply, and only 26 minutes of turns in its 30-minute soak). See [Cascade](#cascade).
 
 ## How to reproduce
 
@@ -31,7 +31,7 @@ node tools/e2e/run-voice-bench.ts decide docs/research/voice-stacks-16gb/*.json
 
 `prepare` synthesizes the prompts once through the NeMo speech server described under [Cascade](#cascade). Synthesis quiet is trimmed from both ends of every prompt. First-audio delays therefore run from the true end of speech, and barge-in delays from the true onset. `decide` re-scores stored evidence against the current target profiles without measuring again.
 
-Each run:
+Each run is warm: the server has loaded its models and answered earlier calls. Cold start was not measured. Each run:
 
 1. **Continuous conversation, per language:** six spoken turns in one call, including a question about an earlier turn. The language holds if every turn is answered and at least 80% of the replies whose language can be told are in the call's language.
 2. **Context injection:** a mid-call update supplies a shopping list, then the caller asks about it. It passes if the reply names the items.
@@ -85,7 +85,8 @@ From [`sophon-hosted-agent.json`](voice-stacks-16gb/sophon-hosted-agent.json): S
 
 | Measure                                   | English          | Italian          | All                                                                                                               |
 | ----------------------------------------- | ---------------- | ---------------- | ----------------------------------------------------------------------------------------------------------------- |
-| First audio p50 / p95, soak turns         | 583 / 936 ms     | 660 / 1,449 ms   | 647 / 1,091 ms                                                                                                    |
+| First audio p50, conversation checks      | 647 ms           | 577 ms           |                                                                                                                   |
+| First audio p50 / p95, soak turns         | 583 / 936 ms     | 660 / 1,449 ms   | 647 / 1,091 ms over all turns                                                                                     |
 | Barge-in detection, three interruptions   | 162, 143, 114 ms | 145, 130, 143 ms | p50 143 ms                                                                                                        |
 | Continuous conversation, context, overlap | pass             | pass             |                                                                                                                   |
 | Soak                                      |                  |                  | 30 min, 200 turns, 0 failures, 0 reconnects. Median first audio 621 ms in the first 5 minutes, 647 ms in the last |
@@ -97,14 +98,14 @@ Barge-in detection is the time until Sophon signals that it heard the caller (`i
 
 ### Findings that change the setup
 
-- **Italian turn-taking falls back to a fixed timer.** Sophon's turn check rarely judges an Italian utterance finished, so it releases the reply on its 2.0 s fallback (`SOPHON_TURN_FALLBACK`). With the turn language set to Italian, Italian first audio had a median of 2,055 to 2,080 ms in two runs ([`sophon-hosted-agent-italian-turn-check.json`](voice-stacks-16gb/sophon-hosted-agent-italian-turn-check.json)). Setting `extra_body.language` to `en` for every call, while Italian calls keep Italian `instructions`, brought it to 577 ms in conversation checks. Replies stayed Italian. The soak always runs in a call with English turn-taking. The re-scored decision in that file therefore mixes slow Italian checks with fast Italian soak turns, and only its conversation checks show the Italian fallback. Alfred's realtime adapter should send the turn language separately from the conversation language.
+- **Italian turn-taking falls back to a fixed timer.** Sophon's turn check rarely judges an Italian utterance finished, so it releases the reply on its 2.0 s fallback (`SOPHON_TURN_FALLBACK`). With the turn language set to Italian, Italian first audio had a median of 2,055 to 2,080 ms in two runs ([`sophon-hosted-agent-italian-turn-check.json`](voice-stacks-16gb/sophon-hosted-agent-italian-turn-check.json)). Setting `extra_body.language` to `en` for every call, while Italian calls keep Italian `instructions`, brought it to 577 ms in conversation checks. Replies stayed Italian. Per-language verdicts use only each language's own call, because the soak is a single call with English turn-taking. Alfred's realtime adapter should send the turn language separately from the conversation language.
 - **Sophon's built-in system prompts cover only Chinese and English.** Italian calls need Alfred to supply Italian instructions.
 - **Replies sometimes contain HTML tags** such as `<strong>`. Captions should strip them.
 - **The 4B thinker is a conversation model, not the Agent.** It answered simple questions well but sometimes confused who had asked what. Delegating real work to the Thread's Agent is the intended split, as in Sophon's own larger-model delegation design.
 
 ### With a competing local Agent
 
-From [`sophon-competing-local-agent.json`](voice-stacks-16gb/sophon-competing-local-agent.json): Ornith-1.0-9B Q8_0 ran a continuous generation loop with only 2 layers on the GPU, because nothing more fit. It managed 5.2 tokens per second, too slow for an Agent. Peak GPU memory was 16,021 MiB, and the soak ran 30 minutes with no failures. That run predates two fixes: the English turn-language setting and the leading-quiet trim. Its latency figures (first audio p50 1,385 ms, barge-in 234 ms) are therefore superseded, but its memory result stands. Under the #218 targets this is a **no-go**.
+From [`sophon-competing-local-agent.json`](voice-stacks-16gb/sophon-competing-local-agent.json): Ornith-1.0-9B Q8_0 ran a continuous generation loop with only 2 layers on the GPU, because nothing more fit. It managed 5.2 tokens per second, too slow for an Agent. Peak GPU memory was 16,021 MiB, and the soak ran 30 minutes with no failures. That run predates two fixes: the English turn-language setting and the leading-quiet trim. Its latency figures (first audio p50 1,385 ms, barge-in 234 ms) are therefore superseded, but its memory result stands. The competing loop completed only 16 requests in 35 minutes, so the run tests memory, not latency under contention. Under the #218 targets this is a **no-go**.
 
 ## Cascade
 
@@ -121,13 +122,13 @@ Start the speech server with `nemo-speech serve --host 127.0.0.1 --port 8080 --a
 
 From [`cascade-competing-local-agent.json`](voice-stacks-16gb/cascade-competing-local-agent.json):
 
-| Measure                                   | English            | Italian          | All                                                                                                                                                                                              |
-| ----------------------------------------- | ------------------ | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| First audio p50 / p95, all turns          | 2,651 ms median    | 3,284 ms median  | 2,929 / 6,139 ms                                                                                                                                                                                 |
-| Barge-in detection                        | 696, 601, 1,177 ms | 790, 758, 729 ms | p50 729 ms                                                                                                                                                                                       |
-| Continuous conversation, context, overlap | pass               | pass             |                                                                                                                                                                                                  |
-| Soak                                      |                    |                  | 82 turns in 30 minutes, the last one starting at 26 minutes. 24 turns had no reply and the recognizer reconnected once. Median first audio 2,706 ms in the first 5 minutes, 3,033 ms in the last |
-| Peak GPU memory, whole GPU                |                    |                  | 9,465 MiB, with the competing loop at 63 tokens per second                                                                                                                                       |
+| Measure                                   | English            | Italian          | All                                                                                                                                                                                                                  |
+| ----------------------------------------- | ------------------ | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| First audio p50, conversation checks      | 1,941 ms           | 1,830 ms         | 2,929 / 6,139 ms p50 / p95 over all turns                                                                                                                                                                            |
+| Barge-in detection                        | 696, 601, 1,177 ms | 790, 758, 729 ms | p50 729 ms                                                                                                                                                                                                           |
+| Continuous conversation, context, overlap | pass               | pass             |                                                                                                                                                                                                                      |
+| Soak                                      |                    |                  | 30 minutes, but its 82 turns spanned only 26, so it misses the 30-minute target. 24 turns had no reply and the recognizer reconnected once. Median first audio 2,706 ms in the first 5 minutes, 3,033 ms in the last |
+| Peak GPU memory, whole GPU                |                    |                  | 9,465 MiB, with the competing loop at 63 tokens per second                                                                                                                                                           |
 
 The stack fits comfortably in memory. It fails on latency, barge-in and stability:
 
@@ -145,6 +146,9 @@ The soak opens one call in English, so Italian soak turns were recognized and sp
 - **Playback stop.** The harness measures when the provider hears a barge-in, not when audio stops on a device.
 - **Spoken acknowledgment.** #218's 800 ms target for a simple acknowledgment was not measured separately from first audio.
 - **CPU and RAM use** were not sampled. Only GPU memory was, together with the host specification.
+- **Audio route and cold start.** Audio went straight from the harness to the server over loopback, with no device route, Bluetooth or encoding. Every run was warm.
+- **Overlap** is one backchannel per language, and the check only requires the conversation to continue.
+- **The cascade with a hosted Agent** was not measured. It would remove the local Agent's delay, but barge-in through the recognizer (600–800 ms) would still miss the 300 ms target.
 - **One host, one session.** Sophon was configured for two sessions, but only one was exercised.
 - **The Agent model in the competing run.** Ornith-1.0-9B was the only local model on the host. It is heavier than the Nemotron 3.5 Bolt E2B Alfred recommends. Its GGUF carries no license metadata, and its license was not verified. It only served as load and as the cascade's Agent, and is not proposed for Alfred.
 
