@@ -688,8 +688,9 @@ describe("Spoken Approval in Voice mode", () => {
     await attempt({ transcript: "don't approve" }, "ambiguous_utterance");
     await attempt({ transcript: "maybe approve" }, "ambiguous_utterance");
     await attempt({ transcript: "approve?" }, "ambiguous_utterance");
-    // Combined remember phrase (#223) must not downgrade
-    await attempt({ transcript: "approve and don't ask again" }, "remember_not_supported");
+    // Combined remember phrase when Standing Approval is not allowed must not half-execute
+    await attempt({ transcript: "approve and don't ask again" }, "remember_forbidden");
+    await attempt({ transcript: "approve and remember for all tools" }, "remember_scope_unclear");
     // Changed digest
     await attempt({ digest: "b".repeat(64) }, "approval_mismatch");
     // Wrong voice session or thread binding

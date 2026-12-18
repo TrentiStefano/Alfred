@@ -13,6 +13,7 @@ import {
   type EffectiveRuleSource,
   type EffectiveRuleSummary,
   type RuleChange,
+  type RuleChangeChannel,
   type RuleChangeRefusalCode,
   type RuleChangeRequest,
   type RuleKind,
@@ -235,6 +236,7 @@ interface HistoryRow {
   from_value: string;
   to_value: string;
   target_id: string | null;
+  channel: RuleChangeChannel | null;
   scope_json: string | null;
 }
 
@@ -268,6 +270,7 @@ export interface ActionPreferenceDecisionInput {
   choice: ActionPreferenceChoice;
   unattended?: boolean | undefined;
   expiresAt?: string | null | undefined;
+  channel?: RuleChangeChannel | undefined;
 }
 
 /**
@@ -315,6 +318,7 @@ export function createApprovalRules(
       profile_id TEXT,
       from_value TEXT NOT NULL,
       to_value TEXT NOT NULL,
+      channel TEXT,
       scope_json TEXT
     );
     CREATE TABLE IF NOT EXISTS action_preferences (
@@ -356,6 +360,9 @@ export function createApprovalRules(
       }[]
     ).map((column) => column.name),
   );
+  if (!historyColumns.has("channel")) {
+    db.exec("ALTER TABLE rule_changes ADD COLUMN channel TEXT");
+  }
   if (!historyColumns.has("scope_json")) {
     db.exec("ALTER TABLE rule_changes ADD COLUMN scope_json TEXT");
   }
@@ -514,7 +521,7 @@ export function createApprovalRules(
   const historySelect = `
     SELECT c.id, c.at, CASE WHEN c.actor_id IS NULL THEN NULL ELSE COALESCE(a.username, c.actor_id) END AS actor,
       c.tool, c.kind, CASE WHEN c.profile_id IS NULL THEN NULL ELSE COALESCE(p.username, c.profile_id) END AS profile,
-      c.from_value, c.to_value, c.profile_id AS target_id, c.scope_json
+      c.from_value, c.to_value, c.profile_id AS target_id, c.channel, c.scope_json
     FROM rule_changes c
     LEFT JOIN profiles a ON a.id = c.actor_id
     LEFT JOIN profiles p ON p.id = c.profile_id`;
@@ -531,6 +538,7 @@ export function createApprovalRules(
       profile: row.profile,
       from: JSON.parse(row.from_value) as RuleValue,
       to: JSON.parse(row.to_value) as RuleValue,
+      ...(row.channel === null ? {} : { channel: row.channel }),
       ...(scope === undefined ? {} : { scope }),
     };
   }
@@ -544,11 +552,13 @@ export function createApprovalRules(
     from: RuleValue,
     to: RuleValue,
     scope?: ActionPreferenceScope,
+    channel?: RuleChangeChannel,
   ): number {
+    const effectiveChannel: RuleChangeChannel = channel ?? (actor === "alfred" ? "system" : "ui");
     const inserted = db
       .prepare(
-        `INSERT INTO rule_changes (at, actor_id, tool, kind, profile_id, from_value, to_value, scope_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO rule_changes (at, actor_id, tool, kind, profile_id, from_value, to_value, channel, scope_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         new Date(now()).toISOString(),
@@ -558,6 +568,7 @@ export function createApprovalRules(
         profileId,
         JSON.stringify(from),
         JSON.stringify(to),
+        effectiveChannel,
         scope === undefined ? null : JSON.stringify(scope),
       );
     return Number(inserted.lastInsertRowid);
@@ -808,6 +819,7 @@ export function createApprovalRules(
     unattended?: boolean | undefined;
     expiresAt?: string | null | undefined;
     existingRow?: ActionPreferenceRow | undefined;
+    channel?: RuleChangeChannel | undefined;
   }): { recorded: number[]; preferenceId?: string } {
     const scopeKey = scopeKeyOf({
       agentId: params.scope.agentId,
@@ -836,6 +848,7 @@ export function createApprovalRules(
           existing.preference,
           null,
           params.scope,
+          params.channel,
         ),
       ];
       return { recorded };
@@ -885,6 +898,7 @@ export function createApprovalRules(
         prevMode,
         targetMode,
         params.scope,
+        params.channel,
       );
       recorded.push(changeId);
       if (targetMode === "remember") grantChangeId = changeId;
@@ -900,6 +914,7 @@ export function createApprovalRules(
           false,
           true,
           params.scope,
+          params.channel,
         ),
       );
     }
@@ -963,7 +978,11 @@ export function createApprovalRules(
   }
 
   /** Applies `request` and returns the history row, or `undefined` when nothing changed. */
-  function apply(actor: RuleActor, request: RuleChangeRequest): number | undefined {
+  function apply(
+    actor: RuleActor,
+    request: RuleChangeRequest,
+    channel?: RuleChangeChannel,
+  ): number | undefined {
     switch (request.kind) {
       case "risk_level": {
         ownerOnly(actor);
@@ -974,7 +993,16 @@ export function createApprovalRules(
         } else {
           writeRiskLevel(request.tool, request.risk, OWNER_BASELINE);
         }
-        return record(actor, request.tool, "risk_level", null, from, request.risk);
+        return record(
+          actor,
+          request.tool,
+          "risk_level",
+          null,
+          from,
+          request.risk,
+          undefined,
+          channel,
+        );
       }
       case "owner_explicit": {
         ownerOnly(actor);
@@ -982,7 +1010,16 @@ export function createApprovalRules(
         if (from === request.required) return undefined;
         if (request.required) refuseForRead(baselineRisk(request.tool));
         writeOwnerExplicit(request.tool, request.required);
-        return record(actor, request.tool, "owner_explicit", null, from, request.required);
+        return record(
+          actor,
+          request.tool,
+          "owner_explicit",
+          null,
+          from,
+          request.required,
+          undefined,
+          channel,
+        );
       }
       case "profile_risk_level": {
         // Only a Profile has calls of its own to make stricter.
@@ -997,7 +1034,16 @@ export function createApprovalRules(
           }
           writeRiskLevel(request.tool, request.risk, actor.id);
         }
-        return record(actor, request.tool, "profile_risk_level", actor.id, from, request.risk);
+        return record(
+          actor,
+          request.tool,
+          "profile_risk_level",
+          actor.id,
+          from,
+          request.risk,
+          undefined,
+          channel,
+        );
       }
       case "standing_allowed": {
         ownerOnly(actor);
@@ -1009,7 +1055,16 @@ export function createApprovalRules(
         } else {
           db.prepare("DELETE FROM tool_standing_allowed WHERE tool = ?").run(request.tool);
         }
-        return record(actor, request.tool, "standing_allowed", null, from, request.allowed);
+        return record(
+          actor,
+          request.tool,
+          "standing_allowed",
+          null,
+          from,
+          request.allowed,
+          undefined,
+          channel,
+        );
       }
       case "standing_approval": {
         const profileId = standingTarget(actor, request.profile, request.granted);
@@ -1031,7 +1086,16 @@ export function createApprovalRules(
             request.tool,
           );
         }
-        return record(actor, request.tool, "standing_approval", profileId, from, request.granted);
+        return record(
+          actor,
+          request.tool,
+          "standing_approval",
+          profileId,
+          from,
+          request.granted,
+          undefined,
+          channel,
+        );
       }
       case "standing_unattended": {
         if (actor === "alfred") throw new RuleChangeRefusal("rule_not_allowed");
@@ -1049,7 +1113,16 @@ export function createApprovalRules(
         db.prepare(
           "UPDATE tool_standing_approvals SET unattended = ? WHERE profile_id = ? AND tool = ?",
         ).run(request.allowed ? 1 : 0, actor.id, request.tool);
-        return record(actor, request.tool, "standing_unattended", actor.id, from, request.allowed);
+        return record(
+          actor,
+          request.tool,
+          "standing_unattended",
+          actor.id,
+          from,
+          request.allowed,
+          undefined,
+          channel,
+        );
       }
       case "action_preference": {
         let existingRow: ActionPreferenceRow | undefined;
@@ -1100,6 +1173,7 @@ export function createApprovalRules(
           unattended: request.unattended,
           expiresAt: request.expiresAt,
           existingRow,
+          channel,
         });
         return recorded.at(-1);
       }
@@ -1137,6 +1211,7 @@ export function createApprovalRules(
           from,
           request.allowed,
           scopeOfRow(existing),
+          channel,
         );
       }
     }
@@ -1200,12 +1275,16 @@ export function createApprovalRules(
   }
 
   /** Checks, applies and records `request` inside the caller's transaction. */
-  function applyChange(actor: RuleActor, request: RuleChangeRequest): number | undefined {
+  function applyChange(
+    actor: RuleActor,
+    request: RuleChangeRequest,
+    channel?: RuleChangeChannel,
+  ): number | undefined {
     if (!known(request.tool)) throw new RuleChangeRefusal("rule_unknown_tool");
     if (catalog.get(request.tool) !== undefined && !catalog.isGoverned(request.tool)) {
       throw new RuleChangeRefusal("rule_not_governed");
     }
-    return apply(actor, request);
+    return apply(actor, request, channel);
   }
 
   function announceRecorded(recorded: number | undefined): void {
@@ -1220,7 +1299,11 @@ export function createApprovalRules(
    * rule as it was records nothing. Never settles a waiting Approval: the gate reads the rules in
    * force when each call runs. Returns the Tool's rules as `actor` now sees them.
    */
-  function change(actor: RuleActor, request: RuleChangeRequest): StoredToolRules {
+  function change(
+    actor: RuleActor,
+    request: RuleChangeRequest,
+    options?: { channel?: RuleChangeChannel },
+  ): StoredToolRules {
     const beforeId = (
       db.prepare("SELECT COALESCE(MAX(id), 0) AS maxId FROM rule_changes").get() as {
         maxId: number;
@@ -1229,7 +1312,7 @@ export function createApprovalRules(
     db.exec("BEGIN IMMEDIATE");
     let recorded: number | undefined;
     try {
-      recorded = applyChange(actor, request);
+      recorded = applyChange(actor, request, options?.channel);
       db.exec("COMMIT");
     } catch (error) {
       db.exec("ROLLBACK");
@@ -1280,11 +1363,16 @@ export function createApprovalRules(
      * entry to pass to `announceRecorded` once the transaction commits, or `undefined` when the
      * Profile already had it.
      */
-    grantStandingWithin: (profileId: string, tool: string): number | undefined => {
+    grantStandingWithin: (
+      profileId: string,
+      tool: string,
+      channel?: RuleChangeChannel,
+    ): number | undefined => {
       if (ownerExplicit(tool)) throw new RuleChangeRefusal("rule_not_allowed");
       return applyChange(
         { id: profileId, owner: profileId === OWNER_ID },
         { kind: "standing_approval", tool, granted: true },
+        channel,
       );
     },
 
@@ -1387,6 +1475,7 @@ export function createApprovalRules(
         choice: input.choice,
         unattended: input.unattended,
         expiresAt: input.expiresAt,
+        channel: input.channel,
       }).recorded;
     },
 

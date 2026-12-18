@@ -8,6 +8,7 @@ import type {
   ApprovalStatus,
   AttachmentRef,
   ProtocolErrorCode,
+  RuleChangeChannel,
 } from "@alfred/protocol";
 import { MAIN_AGENT_ID, OWNER_ID, type AgentOrigin } from "./agent-config.ts";
 import { SHOPPING_BATCH_TOOL, createToolCatalog, type ToolCatalog } from "./tool-catalog.ts";
@@ -450,6 +451,7 @@ export function createApprovalStore(
     deciderId: string,
     decision: ApprovalDecision,
     preference: ApprovalDecisionPreference,
+    channel?: RuleChangeChannel,
   ): number[] {
     if (row.profile_id !== deciderId) {
       throw new ApprovalRefusal("approval_standing_unavailable");
@@ -469,6 +471,7 @@ export function createApprovalStore(
         choice: preference.choice,
         ...(preference.unattended === undefined ? {} : { unattended: preference.unattended }),
         ...(preference.expiresAt === undefined ? {} : { expiresAt: preference.expiresAt }),
+        ...(channel === undefined ? {} : { channel }),
       });
     } catch (error) {
       if (error instanceof RuleChangeRefusal) {
@@ -482,12 +485,17 @@ export function createApprovalStore(
    * Grants the decider's Standing Approval for the Tool behind `row`, inside `claim`'s transaction.
    * Only an approval of a `write` call from the decider's own Agent can carry it.
    */
-  function grantStanding(row: Row, deciderId: string, decision: ApprovalDecision) {
+  function grantStanding(
+    row: Row,
+    deciderId: string,
+    decision: ApprovalDecision,
+    channel?: RuleChangeChannel,
+  ) {
     if (decision !== "approve" || row.profile_id !== deciderId || row.risk !== "write") {
       throw new ApprovalRefusal("approval_standing_unavailable");
     }
     try {
-      return grantStandingWithin(deciderId, row.tool);
+      return grantStandingWithin(deciderId, row.tool, channel);
     } catch (error) {
       if (error instanceof RuleChangeRefusal) {
         throw new ApprovalRefusal("approval_standing_unavailable");
@@ -816,7 +824,7 @@ export function createApprovalStore(
         allowFromNowOn?: boolean;
         preference?: ApprovalDecisionPreference;
       },
-      checks: { passwordVerified: boolean },
+      checks: { passwordVerified: boolean; channel?: RuleChangeChannel },
     ): ClaimedAnswer & { source: ApprovalSource } {
       db.exec("BEGIN IMMEDIATE");
       let claimed: ClaimedAnswer & { source: ApprovalSource };
@@ -838,11 +846,13 @@ export function createApprovalStore(
           throw new ApprovalRefusal("approval_standing_unavailable");
         }
         if (answer.allowFromNowOn === true) {
-          const granted = grantStanding(row, deciderId, answer.decision);
+          const granted = grantStanding(row, deciderId, answer.decision, checks.channel);
           if (granted !== undefined) grantedIds.push(granted);
         }
         if (answer.preference !== undefined) {
-          grantedIds.push(...applyPreference(row, deciderId, answer.decision, answer.preference));
+          grantedIds.push(
+            ...applyPreference(row, deciderId, answer.decision, answer.preference, checks.channel),
+          );
         }
         const settler = row.source_ref === null ? undefined : settlers.get(row.source);
         const outcome =

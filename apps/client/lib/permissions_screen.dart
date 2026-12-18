@@ -468,6 +468,7 @@ class _RuleHistory extends StatelessWidget {
                           Text(
                             'For ${change.profile ?? 'every Profile'}'
                             ' · by ${change.actor ?? 'Alfred'}'
+                            '${change.channel == 'voice' ? ' via Voice' : ''}'
                             ' · ${_changeTime(change.at)}',
                             style: text.bodySmall,
                           ),

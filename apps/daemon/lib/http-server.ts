@@ -181,6 +181,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       });
       return;
     }
+    if (method === "POST" && path === "/voice/approval/rules" && voiceApproval !== undefined) {
+      void voiceApproval.handleRules(req, res).catch(() => {
+        sendFailure(res);
+      });
+      return;
+    }
     if (method === "POST" && path === "/voice/reply" && voiceReply !== undefined) {
       void voiceReply(req, res).catch(() => {
         sendFailure(res);

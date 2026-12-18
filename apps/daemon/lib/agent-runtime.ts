@@ -5,6 +5,7 @@ import {
   type DeltaEvent,
   type Interruption,
   type ProtocolErrorCode,
+  type RuleChangeChannel,
   type SurfaceActionMessage,
   type ThreadMessage,
   type ThreadSnapshot,
@@ -82,7 +83,9 @@ export interface FollowUpRunInput {
 }
 
 /** A Profile's answer to one of its pending Approvals, as it was shown (`digest`). */
-export type ApprovalAnswer = Omit<ApprovalDecisionMessage, "type">;
+export type ApprovalAnswer = Omit<ApprovalDecisionMessage, "type"> & {
+  channel?: RuleChangeChannel;
+};
 
 /** Where the Profile stopped listening to a spoken reply, for the Thread to keep. */
 export interface RecordInterruptionInput {

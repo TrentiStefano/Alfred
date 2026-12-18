@@ -220,8 +220,10 @@ class VoiceInput extends ChangeNotifier {
   int _captureRun = 0;
   int _replyRun = 0;
   int _approvalRun = 0;
+  int _ruleRun = 0;
   int _sessionCounter = 0;
   bool _promptInterrupted = false;
+  bool _ruleInterrupted = false;
   bool _disposed = false;
 
   bool get active => _stage != _Stage.idle;
@@ -388,6 +390,21 @@ class VoiceInput extends ChangeNotifier {
     }
   }
 
+  static final RegExp _ruleCommandHintPattern = RegExp(
+    r'\b(?:what is allowed|what\x27s allowed|what (?:action )?rules|what (?:actions? )?have i remembered|which (?:actions?|rules)|list (?:my )?(?:standing |action |approval )?rules|show (?:my )?(?:standing |action |approval )?rules|cosa e permesso|cos\x27e permesso|quali regole|cosa ho ricordato|quali azioni|elenca (?:le |le mie )?regole|mostra (?:le |le mie )?regole|revoke|stop remembering|restore (?:the )?default|use (?:the )?default|reset (?:the )?(?:rule|preference)|always ask|require a fresh decision|ask (?:me )?every time|never skip asking|standing approval|revoca|smetti di ricordare|ripristina|usa predefinit|chiedi sempre|richiedi .*conferma|approvazione permanente|(?:delete|remove|forget|cancella|rimuovi|dimentica).*\b(?:rule|rules|preference|preferences|regola|regole|preferenza|preferenze))\b',
+  );
+
+  static bool _looksLikeVoiceRuleCommand(String text) {
+    final String normalized = text
+        .toLowerCase()
+        .replaceAll('è', 'e')
+        .replaceAll('é', 'e')
+        .replaceAll('ù', 'u')
+        .replaceAll('’', "'")
+        .trim();
+    return _ruleCommandHintPattern.hasMatch(normalized);
+  }
+
   void _acceptTranscript(String text, String? detectedLanguage) {
     if (!handsFree || text.isEmpty) {
       _end();
@@ -399,6 +416,16 @@ class VoiceInput extends ChangeNotifier {
     // The reply wait has a different lifetime from that recording.
     _captureRun++;
     _closeRecording();
+    if (spokenApprovalEnabled && _looksLikeVoiceRuleCommand(text)) {
+      _stage = _Stage.waiting;
+      notifyListeners();
+      unawaited(_handleSpokenRuleCommand(text, detectedLanguage));
+      return;
+    }
+    _dispatchVoiceTurn(text, detectedLanguage);
+  }
+
+  void _dispatchVoiceTurn(String text, String? detectedLanguage) {
     _stage = _Stage.waiting;
     final String? requestId = onVoiceTurn(text);
     if (requestId == null) {
@@ -411,6 +438,59 @@ class VoiceInput extends ChangeNotifier {
         (PlatformDispatcher.instance.locale.languageCode == 'it' ? 'it' : 'en');
     notifyListeners();
     unawaited(_playReply(requestId, language.code, fallbackLanguage));
+  }
+
+  Future<void> _handleSpokenRuleCommand(
+    String text,
+    String? detectedLanguage,
+  ) async {
+    final int ruleRun = ++_ruleRun;
+    _ruleInterrupted = false;
+    final String sessionId = _voiceSessionId ?? 'rule-${++_sessionCounter}';
+    final String fallbackLanguage =
+        detectedLanguage ??
+        (PlatformDispatcher.instance.locale.languageCode == 'it' ? 'it' : 'en');
+    VoiceRuleCommandResponse? result;
+    try {
+      result = await _profileClient.submitVoiceRuleCommand(
+        token,
+        voiceSessionId: sessionId,
+        transcript: text,
+        isFinal: true,
+        source: 'asr_final',
+        language: language.code,
+        fallbackLanguage: fallbackLanguage,
+        muted: muted,
+        speak: conversationEnabled,
+      );
+    } on Object {
+      result = null;
+    }
+
+    if (_disposed || !active || !handsFree || ruleRun != _ruleRun) return;
+    if (result == null) {
+      _dispatchVoiceTurn(text, detectedLanguage);
+      return;
+    }
+    if (!result.handled) {
+      _dispatchVoiceTurn(text, detectedLanguage);
+      return;
+    }
+
+    preview = result.message;
+    notifyListeners();
+    await _playVoiceApprovalSentences(
+      result.sentences,
+      cancelled: () =>
+          _disposed ||
+          !active ||
+          !handsFree ||
+          muted ||
+          _ruleInterrupted ||
+          ruleRun != _ruleRun,
+    );
+    if (_disposed || !active || !handsFree || ruleRun != _ruleRun) return;
+    await _afterReply();
   }
 
   /// One request per reply: the daemon streams newline-delimited JSON frames,
@@ -578,6 +658,12 @@ class VoiceInput extends ChangeNotifier {
   void interrupt() {
     if (_spokenApproval?.phase == SpokenApprovalPhase.readingPrompt) {
       _promptInterrupted = true;
+      currentSentence = null;
+      _audio.interrupt();
+      return;
+    }
+    if (speaking && _replyRequestId == null) {
+      _ruleInterrupted = true;
       currentSentence = null;
       _audio.interrupt();
       return;
@@ -791,6 +877,59 @@ class VoiceInput extends ChangeNotifier {
     unawaited(_beginSpokenApproval(threadId: threadId, approval: target));
   }
 
+  Future<void> _playVoiceApprovalSentences(
+    List<VoiceApprovalSentence> sentences, {
+    String? windowId,
+    required bool Function() cancelled,
+  }) async {
+    final bool hasAudio = sentences.any((s) => s.audio != null);
+    final String? sessionId = _voiceSessionId;
+    if (hasAudio && windowId != null && sessionId != null) {
+      unawaited(
+        _profileClient
+            .updateVoiceApprovalState(
+              token,
+              voiceSessionId: sessionId,
+              windowId: windowId,
+              playbackActive: true,
+            )
+            .catchError((Object _) {}),
+      );
+    }
+
+    for (final VoiceApprovalSentence sentence in sentences) {
+      if (cancelled()) break;
+      if (sentence.audio != null) {
+        currentSentence = VoiceSentence(
+          index: sentence.index,
+          text: sentence.text,
+          duration: Duration(milliseconds: sentence.durationMs),
+        );
+        _stage = _Stage.speaking;
+        notifyListeners();
+        try {
+          await _audio.play(base64Decode(sentence.audio!));
+        } on Object {
+          break;
+        }
+      }
+    }
+    currentSentence = null;
+
+    if (hasAudio && windowId != null && sessionId != null) {
+      try {
+        await _profileClient.updateVoiceApprovalState(
+          token,
+          voiceSessionId: sessionId,
+          windowId: windowId,
+          playbackActive: false,
+        );
+      } on Object {
+        // Decision endpoint revalidates playback state too.
+      }
+    }
+  }
+
   Future<void> _beginSpokenApproval({
     required String threadId,
     required Approval approval,
@@ -911,62 +1050,17 @@ class VoiceInput extends ChangeNotifier {
     );
     notifyListeners();
 
-    final bool hasAudio = prompt.sentences.any((s) => s.audio != null);
-    if (hasAudio && prompt.windowId != null) {
-      unawaited(
-        _profileClient
-            .updateVoiceApprovalState(
-              token,
-              voiceSessionId: sessionId,
-              windowId: prompt.windowId,
-              playbackActive: true,
-            )
-            .catchError((Object _) {}),
-      );
-    }
-
-    for (final VoiceApprovalSentence sentence in prompt.sentences) {
-      if (_disposed ||
+    await _playVoiceApprovalSentences(
+      prompt.sentences,
+      windowId: prompt.windowId,
+      cancelled: () =>
+          _disposed ||
           !active ||
           !handsFree ||
           muted ||
           _promptInterrupted ||
-          approvalRun != _approvalRun) {
-        break;
-      }
-      if (sentence.audio != null) {
-        currentSentence = VoiceSentence(
-          index: sentence.index,
-          text: sentence.text,
-          duration: Duration(milliseconds: sentence.durationMs),
-        );
-        _stage = _Stage.speaking;
-        notifyListeners();
-        try {
-          await _audio.play(base64Decode(sentence.audio!));
-        } on Object {
-          break;
-        }
-      }
-    }
-    currentSentence = null;
-
-    if (_disposed || !active || !handsFree || approvalRun != _approvalRun) {
-      return;
-    }
-
-    if (hasAudio && prompt.windowId != null) {
-      try {
-        await _profileClient.updateVoiceApprovalState(
-          token,
-          voiceSessionId: sessionId,
-          windowId: prompt.windowId,
-          playbackActive: false,
-        );
-      } on Object {
-        // Decision endpoint revalidates playback state too.
-      }
-    }
+          approvalRun != _approvalRun,
+    );
 
     if (_disposed || !active || !handsFree || approvalRun != _approvalRun) {
       return;
@@ -1020,6 +1114,7 @@ class VoiceInput extends ChangeNotifier {
         isFinal: true,
         source: 'asr_final',
         language: detectedLanguage ?? language.code,
+        speak: conversationEnabled,
       );
     } on Object {
       result = null;
@@ -1036,6 +1131,12 @@ class VoiceInput extends ChangeNotifier {
         message: result.message,
       );
       notifyListeners();
+      if (result.sentences.isNotEmpty) {
+        await _playVoiceApprovalSentences(
+          result.sentences,
+          cancelled: () => _disposed || !active || !handsFree || muted,
+        );
+      }
       return;
     }
 
@@ -1048,7 +1149,8 @@ class VoiceInput extends ChangeNotifier {
         const <String>{
           'ambiguous_utterance',
           'unrelated_affirmation',
-          'remember_not_supported',
+          'remember_forbidden',
+          'remember_scope_unclear',
           'partial_transcript',
           'playback_active',
         }.contains(result.reason);
@@ -1059,6 +1161,26 @@ class VoiceInput extends ChangeNotifier {
         message: result.message,
         captureStopped: false,
       );
+      notifyListeners();
+      if (result.sentences.isNotEmpty) {
+        await _playVoiceApprovalSentences(
+          result.sentences,
+          windowId: state.windowId,
+          cancelled: () =>
+              _disposed ||
+              !active ||
+              !handsFree ||
+              muted ||
+              approvalRun != _approvalRun,
+        );
+      }
+      if (_disposed ||
+          !active ||
+          !handsFree ||
+          muted ||
+          approvalRun != _approvalRun) {
+        return;
+      }
       await _openRecording(approvalWindowId: state.windowId);
       return;
     }
