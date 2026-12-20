@@ -138,3 +138,9 @@ export {
   type NegotiateDuplexOptions,
   type VoiceDuplexControllerOptions,
 } from "./lib/voice-duplex-stream.ts";
+export {
+  buildVoiceThreadContext,
+  type BuildVoiceThreadContextOptions,
+  type BuiltVoiceThreadContext,
+} from "./lib/voice-thread-context.ts";
+export { createVoiceTurnLedger, type VoiceTurnLedgerOptions } from "./lib/voice-turn-ledger.ts";

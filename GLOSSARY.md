@@ -69,7 +69,7 @@ _Avoid_: upload, media, document
 Speech transcribed as an editable draft for a **Thread**.
 
 **Voice mode**:
-A foreground interaction in a **Thread** where spoken turns are sent as text and the **Agent**'s replies are read aloud.
+A continuous foreground call in an interactive **Thread** where speech and full-duplex audio stream through the host, the Profile can overlap or interrupt aloud or by tap, confirmed heard positions and live **Surfaces** sync across devices, and typed follow-ups resume the same **Thread**, **Agent**, and **Approval** rules.
 
 **Surface**:
 An interactive A2UI interface that an **Agent** renders inside a **Thread** (inline or expanded) and keeps updated across the **Profile**'s devices.

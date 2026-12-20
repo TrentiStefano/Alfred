@@ -27,6 +27,10 @@ export const InterruptionSchema = z.strictObject({
    * messages answering the turn, each trimmed, joined with a blank line.
    */
   offset: z.number().int().nonnegative(),
+  /** True when the reply came from a partial interrupted spontaneous turn rather than a complete answer. */
+  partial: z.boolean().exactOptional(),
+  /** True when exact heard position could not be confirmed (late or missing playback ack). */
+  uncertain: z.boolean().exactOptional(),
 });
 export type Interruption = z.infer<typeof InterruptionSchema>;
 

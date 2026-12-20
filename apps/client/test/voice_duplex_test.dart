@@ -6,6 +6,7 @@ import 'package:alfred_client/agent_appearance.dart';
 import 'package:alfred_client/voice_audio.dart';
 import 'package:alfred_client/voice_input.dart';
 import 'package:alfred_client/voice_mode_screen.dart';
+import 'package:alfred_client/ws_protocol.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -239,6 +240,94 @@ void main() {
     expect(voice.safetyPaused, isFalse);
     expect(voice.listening, isTrue);
     expect(audio.startCount, 2);
+  });
+
+  test('RealtimeVoiceController emits playback_ack with heardOffset and Interruption parses partial/uncertain', () async {
+    final _FakeDuplexAudio audio = _FakeDuplexAudio();
+    final _DuplexSocket socket = _DuplexSocket()..attachTap();
+    addTearDown(socket.dispose);
+    final http.Client client = MockClient((http.Request req) async {
+      if (req.url.path == '/voice/status') {
+        return http.Response(
+          jsonEncode(<String, Object?>{
+            'dictation': true,
+            'conversation': true,
+            'realtime': true,
+          }),
+          200,
+        );
+      }
+      return http.Response('{}', 404);
+    });
+    final VoiceInput? voice = VoiceInput.available(
+      daemon: Uri.parse('http://127.0.0.1:8080'),
+      token: 'owner-tok',
+      httpClient: client,
+      audio: audio,
+      channelFactory: (_) => socket,
+      onFinal: (_) {},
+      onVoiceTurn: (_) => 'req-1',
+      onDraft: (_) {},
+    );
+    expect(voice, isNotNull);
+    addTearDown(voice!.dispose);
+
+    await voice.checkAvailability();
+    await voice.start(handsFree: true);
+    socket.sendFromServer(<String, Object?>{
+      'type': 'ready',
+      'providerId': 'local-pcm',
+      'playbackEpoch': 0,
+    });
+    await Future<void>.delayed(Duration.zero);
+
+    socket.sendFromServer(<String, Object?>{
+      'type': 'audio_out',
+      'playbackEpoch': 0,
+      'turnId': 'rt-turn-1',
+      'text': 'Hello there',
+      'pcm16Base64': base64Encode(Uint8List.fromList(<int>[1, 2, 3, 4])),
+      'sampleRateHz': 16000,
+    });
+    await Future<void>.delayed(Duration.zero);
+    audio.finishCurrentChunk();
+    await Future<void>.delayed(Duration.zero);
+
+    final List<Map<String, Object?>> acks = socket.clientSent
+        .whereType<String>()
+        .map((String s) => jsonDecode(s) as Map<String, Object?>)
+        .where((Map<String, Object?> m) => m['type'] == 'playback_ack')
+        .toList();
+    expect(acks, hasLength(1));
+    expect(acks.first['turnId'], 'rt-turn-1');
+    expect(acks.first['playbackEpoch'], 0);
+    expect(acks.first['heardOffset'], 'Hello there'.length);
+    expect(acks.first['heardText'], 'Hello there');
+
+    voice.interrupt();
+    await Future<void>.delayed(Duration.zero);
+    final List<Map<String, Object?>> allFrames = socket.clientSent
+        .whereType<String>()
+        .map((String s) => jsonDecode(s) as Map<String, Object?>)
+        .toList();
+    final Map<String, Object?> stopAck = allFrames.lastWhere(
+      (Map<String, Object?> m) => m['type'] == 'playback_ack',
+    );
+    expect(stopAck['turnId'], 'rt-turn-1');
+    expect(stopAck['heardOffset'], 'Hello there'.length);
+    expect(stopAck['completed'], isFalse);
+
+    final Interruption parsed = Interruption.fromJsonObject(<String, Object?>{
+      'requestId': 'req-1',
+      'afterSentence': 0,
+      'offset': 11,
+      'partial': true,
+      'uncertain': true,
+    }, 'interruption');
+    expect(parsed.partial, isTrue);
+    expect(parsed.uncertain, isTrue);
+    expect(parsed.toJson()['partial'], isTrue);
+    expect(parsed.toJson()['uncertain'], isTrue);
   });
 
   for (final ({String label, Size size}) viewport

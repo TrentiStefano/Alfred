@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   NormalizedVoiceEventSchema,
+  VoicePlaybackAckSchema,
   VoiceProviderPublicSchema,
   VoiceProviderSelectRequestSchema,
   VoiceProviderTestRequestSchema,
@@ -148,6 +149,22 @@ describe("voice provider schemas", () => {
       reason: "route_lost",
       discardedInboundFrames: 3,
       discardedOutboundFrames: 5,
+    });
+
+    expect(
+      VoicePlaybackAckSchema.parse({
+        type: "playback_ack",
+        turnId: "turn-1",
+        requestId: "voice-turn:turn-1",
+        playbackEpoch: 2,
+        heardOffset: 42,
+        afterSentence: 0,
+        completed: false,
+      }),
+    ).toMatchObject({
+      type: "playback_ack",
+      turnId: "turn-1",
+      heardOffset: 42,
     });
   });
 });

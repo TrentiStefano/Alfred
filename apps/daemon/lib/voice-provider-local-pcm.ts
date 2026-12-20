@@ -106,6 +106,7 @@ export function createLocalPcmVoiceAdapter(config: VoiceProviderConfig): VoicePr
       };
 
       let closed = false;
+      let activeResponseText: string[] = [];
       let pendingSpeech: PendingSpeech | undefined;
 
       const rejectPending = (message: string) => {
@@ -252,7 +253,16 @@ export function createLocalPcmVoiceAdapter(config: VoiceProviderConfig): VoicePr
                 pcm16Base64: payload.pcm16Base64,
                 sampleRateHz: rate,
                 ...(typeof payload.text === "string" ? { text: payload.text } : {}),
+                ...(typeof payload.turnId === "string" ? { turnId: payload.turnId } : {}),
               });
+              if (typeof payload.text === "string" && pendingSpeech === undefined) {
+                activeResponseText.push(payload.text);
+                emit({
+                  type: "response_delta",
+                  text: payload.text,
+                  ...(typeof payload.turnId === "string" ? { turnId: payload.turnId } : {}),
+                });
+              }
               if (pendingSpeech !== undefined) {
                 pendingSpeech.sampleRateHz = rate;
                 pendingSpeech.pcmChunks.push(Buffer.from(payload.pcm16Base64, "base64"));
@@ -279,15 +289,41 @@ export function createLocalPcmVoiceAdapter(config: VoiceProviderConfig): VoicePr
                   audioBase64: wav === null ? null : wav.toString("base64"),
                   durationMs,
                 });
+              } else {
+                const text =
+                  (typeof payload.text === "string" ? payload.text : "") ||
+                  activeResponseText.join("");
+                activeResponseText = [];
+                emit({
+                  type: "response_done",
+                  text,
+                  completed: true,
+                  ...(typeof payload.turnId === "string" ? { turnId: payload.turnId } : {}),
+                });
               }
               break;
             }
             case "interrupted":
-              emit({
-                type: "interrupted",
-                ...(typeof payload.reason === "string" ? { reason: payload.reason } : {}),
-              });
-              rejectPending("Speech was interrupted.");
+              {
+                const interruptedText =
+                  typeof payload.text === "string" ? payload.text : activeResponseText.join("");
+                activeResponseText = [];
+                if (pendingSpeech === undefined) {
+                  emit({
+                    type: "response_done",
+                    text: interruptedText,
+                    completed: false,
+                    ...(typeof payload.turnId === "string" ? { turnId: payload.turnId } : {}),
+                  });
+                }
+                emit({
+                  type: "interrupted",
+                  ...(typeof payload.reason === "string" ? { reason: payload.reason } : {}),
+                  ...(typeof payload.turnId === "string" ? { turnId: payload.turnId } : {}),
+                });
+                rejectPending("Speech was interrupted.");
+                break;
+              }
               break;
             case "error": {
               const message =

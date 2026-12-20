@@ -167,6 +167,19 @@ export const VoiceProviderTestResultSchema = z.strictObject({
 });
 export type VoiceProviderTestResult = z.infer<typeof VoiceProviderTestResultSchema>;
 
+/** Client playback acknowledgment tying audio output cleanly to stable turn & epoch identities. */
+export const VoicePlaybackAckSchema = z.strictObject({
+  type: z.literal("playback_ack"),
+  turnId: z.string().min(1).max(200).exactOptional(),
+  requestId: z.string().min(1).max(200).exactOptional(),
+  playbackEpoch: z.number().int().nonnegative(),
+  heardOffset: z.number().int().nonnegative().exactOptional(),
+  afterSentence: z.number().int().min(-1).max(100_000).exactOptional(),
+  heardText: z.string().max(4000).exactOptional(),
+  completed: z.boolean().exactOptional(),
+});
+export type VoicePlaybackAck = z.infer<typeof VoicePlaybackAckSchema>;
+
 /** Normalized realtime provider session event emitted inside the daemon host. */
 export const NormalizedVoiceEventSchema = z.discriminatedUnion("type", [
   z.strictObject({
@@ -190,12 +203,25 @@ export const NormalizedVoiceEventSchema = z.discriminatedUnion("type", [
     type: z.literal("transcript_final"),
     text: z.string(),
     language: VoiceSpokenLanguageSchema.exactOptional(),
+    turnId: z.string().min(1).max(200).exactOptional(),
+  }),
+  z.strictObject({
+    type: z.literal("response_delta"),
+    text: z.string(),
+    turnId: z.string().min(1).max(200).exactOptional(),
+  }),
+  z.strictObject({
+    type: z.literal("response_done"),
+    text: z.string(),
+    turnId: z.string().min(1).max(200).exactOptional(),
+    completed: z.boolean(),
   }),
   z.strictObject({
     type: z.literal("audio_out"),
     pcm16Base64: z.string().min(1),
     sampleRateHz: z.number().int().min(8000).max(48000),
     text: z.string().exactOptional(),
+    turnId: z.string().min(1).max(200).exactOptional(),
     playbackEpoch: z.number().int().nonnegative().exactOptional(),
     sequence: z.number().int().nonnegative().exactOptional(),
   }),
@@ -203,18 +229,21 @@ export const NormalizedVoiceEventSchema = z.discriminatedUnion("type", [
     type: z.literal("flush"),
     playbackEpoch: z.number().int().nonnegative(),
     reason: z.string().min(1).max(200),
+    turnId: z.string().min(1).max(200).exactOptional(),
   }),
   z.strictObject({
     type: z.literal("playback_mark"),
     itemId: z.string().min(1).exactOptional(),
     offsetMs: z.number().int().nonnegative(),
     playbackEpoch: z.number().int().nonnegative().exactOptional(),
+    turnId: z.string().min(1).max(200).exactOptional(),
   }),
   z.strictObject({
     type: z.literal("interrupted"),
     reason: z.string().min(1).max(200).exactOptional(),
     playbackEpoch: z.number().int().nonnegative().exactOptional(),
     preservedSpeech: z.boolean().exactOptional(),
+    turnId: z.string().min(1).max(200).exactOptional(),
   }),
   z.strictObject({
     type: z.literal("safety_stop"),
