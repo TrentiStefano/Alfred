@@ -1,0 +1,244 @@
+{
+  "ticket": 219,
+  "startedAt": "2026-12-18T12:49:58.809Z",
+  "finishedAt": "2026-12-18T13:25:31.023Z",
+  "candidate": {
+    "id": "sophon-realtime-4b-flash",
+    "implementation": "real",
+    "speechStack": "complete",
+    "settings": {
+      "protocol": "OpenAI Realtime-compatible WebSocket, pcm_f32le 16 kHz in, pcm16 24 kHz out",
+      "url": "ws://127.0.0.1:8000/v1/realtime",
+      "voice": "chelsie"
+    }
+  },
+  "notes": [
+    "Sophon-Realtime-4B-Flash weights 052cb79, code dbf782d (plugin 1.6.3), vLLM 0.30.0 + vLLM-Omni 0.30.0, torch 2.13.0+cu130, WSL2 Ubuntu 26.04",
+    "16 GB config: thinker fp8 (on-the-fly), stage budgets 0.42/0.32/0.07, max_num_seqs 4/2/2, max_sessions 2, no CUDA MPS, VLLM_USE_FLASHINFER_SAMPLER=0, stock turn-taking (fallback 2.0 s)",
+    "Competing inference: Ornith-1.0-9B-MTP Q8_0 on llama.cpp 1b6935b with 2 of its layers on the GPU (all that fits beside Sophon), ctx 4096"
+  ],
+  "host": {
+    "gpu": {
+      "name": "NVIDIA GeForce RTX 4080",
+      "memory": "16376 MiB",
+      "driver": "617.42"
+    },
+    "cpu": "AMD Ryzen 9 7950X3D 16-Core Processor          ",
+    "cpuThreads": 16,
+    "memoryGiB": 31
+  },
+  "gpuMemory": {
+    "withStackLoadedMiB": 15917,
+    "peakMiB": 16021,
+    "samples": 8164,
+    "competingInference": true
+  },
+  "competingInference": {
+    "requests": 16,
+    "failures": 0,
+    "tokens": 7680,
+    "seconds": 2132.3297077
+  },
+  "firstAudio": {
+    "count": 146,
+    "p50": 1405,
+    "p95": 2064,
+    "max": 2288
+  },
+  "interruption": {
+    "count": 6,
+    "p50": 234,
+    "p95": 475,
+    "max": 475
+  },
+  "languages": [
+    {
+      "language": "en",
+      "turns": [
+        {
+          "language": "en",
+          "prompt": "Hi Alfred, how are you today?",
+          "firstAudioMs": 1079,
+          "reply": "I'm doing well, thanks for asking. How about you?",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "What is a good name for a new houseplant?",
+          "firstAudioMs": 1082,
+          "reply": "How about \"Sunbeam\"? It sounds cheerful and perfect for a new houseplant!",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "Can you suggest a quick pasta dinner for two people?",
+          "firstAudioMs": 1376,
+          "reply": "Sure! How about a simple garlic butter pasta with cherry tomatoes and a sprinkle of Parmesan? It’s quick, tasty, and perfect for two.",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "How long should I boil the pasta for?",
+          "firstAudioMs": 1066,
+          "reply": "Around 8 to 10 minutes, or until it’s al dente—just right!",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "Thanks. What could I have for dessert after that?",
+          "firstAudioMs": 1311,
+          "reply": "How about a scoop of vanilla ice cream with a drizzle of chocolate sauce? It’s simple, sweet, and perfect for finishing off the meal.",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "What did I ask you about at the start of our chat?",
+          "firstAudioMs": 1305,
+          "reply": "I asked you how you were doing today.",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "What is on my shopping list right now?",
+          "firstAudioMs": 1270,
+          "reply": "You're right—your shopping list has oat milk, lemons, and basil. I remember checking that earlier.",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "Hi Alfred, how are you today?",
+          "firstAudioMs": 1385,
+          "reply": "I'm doing well, thanks for asking. How about you?",
+          "outcome": "completed"
+        }
+      ],
+      "interruptionStopMs": [170, 208, 234],
+      "interruptionsCancelledReply": 0,
+      "overlap": true,
+      "contextInjection": true,
+      "languageHeld": true
+    },
+    {
+      "language": "it",
+      "turns": [
+        {
+          "language": "it",
+          "prompt": "Ciao Alfred, come stai oggi?",
+          "firstAudioMs": 2096,
+          "reply": "Ciao! Sto bene, grazie per chiedermi. Come stai tu?",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Mi consigli un bel nome per una pianta da appartamento?",
+          "firstAudioMs": 2055,
+          "reply": "Certo! Un bel nome per una pianta da appartamento potrebbe essere \"Verde Felice\" o \"Solare\". Sono carini e indicano che la pianta è vivace e luminosa!",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Cosa posso cucinare stasera con pomodori e basilico?",
+          "firstAudioMs": 1990,
+          "reply": "Puoi preparare un bel pesto di pomodoro e basilico con un po’ di burro, sale, pepe e un po’ di prezzemolo. È semplice e squisito!",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Per quanto tempo devo cuocere la pasta?",
+          "firstAudioMs": 2042,
+          "reply": "Per circa 12 a 14 minuti, a fuoco medio, se la pasta è al dente.",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Grazie. Cosa potrei mangiare come dolce dopo?",
+          "firstAudioMs": 2113,
+          "reply": "Per il dolce, puoi servire un bel cappuccino caldo o una tavoletta di cioccolato fondente.",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Di cosa ti ho chiesto all'inizio della nostra conversazione?",
+          "firstAudioMs": 2037,
+          "reply": "All'inizio abbiamo parlato di un bel nome per una pianta d'appartamento, e poi ti ho consigliato di cucinare un pesto con pomodoro e basilico.",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Cosa c'è adesso nella mia lista della spesa?",
+          "firstAudioMs": 2092,
+          "reply": "C’è latte d’avena, limoni e basilico.",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Ciao Alfred, come stai oggi?",
+          "firstAudioMs": 2109,
+          "reply": "Ciao, sto benone, grazie per chiedermi.",
+          "outcome": "completed"
+        }
+      ],
+      "interruptionStopMs": [409, 459, 475],
+      "interruptionsCancelledReply": 0,
+      "overlap": true,
+      "contextInjection": true,
+      "languageHeld": true
+    }
+  ],
+  "soak": {
+    "minutes": 30,
+    "earlyP50Ms": 1317,
+    "lateP50Ms": 1476,
+    "failures": 0,
+    "reconnects": 0,
+    "turns": 130,
+    "firstAudio": {
+      "count": 130,
+      "p50": 1405,
+      "p95": 2017,
+      "max": 2288
+    }
+  },
+  "protocolEventsSeen": {
+    "session.created": 3,
+    "session.updated": 5,
+    "input_audio_buffer.speech_started": 260,
+    "input_audio_buffer.speech_stopped": 260,
+    "response.created": 214,
+    "conversation.item.added": 214,
+    "conversation.item.created": 214,
+    "response.output_item.added": 214,
+    "response.content_part.added": 214,
+    "response.speak": 214,
+    "response.output_audio_transcript.delta": 8946,
+    "overlap.decision": 15472,
+    "response.output_audio.delta": 1654,
+    "response.output_audio.done": 214,
+    "response.output_audio_transcript.done": 214,
+    "response.content_part.done": 214,
+    "response.output_item.done": 214,
+    "conversation.item.done": 214,
+    "response.done": 214,
+    "rate_limits.updated": 214,
+    "session.closed": 3
+  },
+  "decisions": {
+    "#218 proposed release targets": {
+      "decision": "no-go",
+      "misses": [
+        "Median first audio is 1385 ms; the target is at most 700 ms.",
+        "Median first audio in English is 1270 ms; the target is at most 700 ms.",
+        "Median first audio in Italian is 2055 ms; the target is at most 700 ms.",
+        "Peak GPU memory is 16021 MiB with competing inference; the target is at most 14336 MiB.",
+        "Median stop after interruption is 234 ms; the target is at most 150 ms."
+      ]
+    },
+    "Owner targets for a hosted Agent (2026-12-18)": {
+      "decision": "no-go",
+      "misses": [
+        "Median first audio in Italian is 2055 ms; the target is at most 1500 ms.",
+        "Peak GPU memory is 16021 MiB with competing inference; the target is at most 15360 MiB."
+      ]
+    }
+  }
+}
