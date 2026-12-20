@@ -330,6 +330,70 @@ void main() {
     expect(parsed.toJson()['uncertain'], isTrue);
   });
 
+  test('shows the acknowledgment, a clarifying question and the exact Agent result in realtime Voice mode', () async {
+    final _FakeDuplexAudio audio = _FakeDuplexAudio();
+    final _DuplexSocket socket = _DuplexSocket()..attachTap();
+    addTearDown(socket.dispose);
+    final http.Client client = MockClient((http.Request req) async {
+      if (req.url.path == '/voice/status') {
+        return http.Response(
+          jsonEncode(<String, Object?>{
+            'dictation': true,
+            'conversation': true,
+            'realtime': true,
+          }),
+          200,
+        );
+      }
+      return http.Response('{}', 404);
+    });
+    final VoiceInput? voice = VoiceInput.available(
+      daemon: Uri.parse('http://127.0.0.1:8080'),
+      token: 'owner-tok',
+      httpClient: client,
+      audio: audio,
+      channelFactory: (_) => socket,
+      onFinal: (_) {},
+      onVoiceTurn: (_) => 'req-1',
+      onDraft: (_) {},
+    );
+    addTearDown(voice!.dispose);
+    await voice.checkAvailability();
+    await voice.start(handsFree: true);
+    socket.sendFromServer(<String, Object?>{
+      'type': 'ready',
+      'providerId': 'local-pcm',
+      'playbackEpoch': 0,
+    });
+    await Future<void>.delayed(Duration.zero);
+
+    socket.sendFromServer(<String, Object?>{
+      'type': 'work_status',
+      'requestId': 'voice:call:input:u1',
+      'status': 'submitted',
+      'caption': "I've asked Alfred.",
+    });
+    await Future<void>.delayed(Duration.zero);
+    expect(voice.preview, "I've asked Alfred.");
+
+    socket.sendFromServer(<String, Object?>{
+      'type': 'clarify',
+      'question': 'Sorry, what would you like me to do?',
+    });
+    await Future<void>.delayed(Duration.zero);
+    expect(voice.preview, 'Sorry, what would you like me to do?');
+
+    socket.sendFromServer(<String, Object?>{
+      'type': 'work_result',
+      'requestId': 'voice:call:input:u1',
+      'outcome': 'completed',
+      'display': 'Payment of 40 units is scheduled for Friday.',
+    });
+    await Future<void>.delayed(Duration.zero);
+    expect(voice.preview, 'Payment of 40 units is scheduled for Friday.');
+    expect(voice.error, isNull);
+  });
+
   for (final ({String label, Size size}) viewport
       in <({String label, Size size})>[
         (label: 'desktop 1280x800', size: const Size(1280, 800)),

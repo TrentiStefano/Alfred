@@ -81,6 +81,7 @@ import {
   ALFRED_TRIGGER_RUN_ENTRY_KIND,
   applySurfaceProjection,
   declaredWriteOf,
+  extractRequestId,
   interruptionNote,
   interruptionOf,
   latestSurfaceOf,
@@ -123,6 +124,12 @@ import {
 } from "./delegation.ts";
 import { createHandoffTool } from "./handoff-tool.ts";
 import { createSurfaceTool } from "./surface-tool.ts";
+import {
+  SPOKEN_REQUEST_NOTE,
+  VOICE_SUMMARY_TOOL_NAME,
+  createVoiceSummaryTool,
+  voiceSummaryDetailsOf,
+} from "./voice-summary-tool.ts";
 import { createAttachmentTools } from "./attachment-tools.ts";
 import { createNotifyExtension } from "./notify-tool.ts";
 import { agentActivity } from "./activity.ts";
@@ -672,6 +679,8 @@ export async function createPiDurableAgentRuntime(
       return latestSurfaceOf(await readAllEntries(target), surfaceId);
     }),
   );
+  // Every Agent can say how its answer to a spoken request should be spoken in Voice mode.
+  registry.install(createVoiceSummaryTool());
   // Only a Main Agent suggests a Handoff, to any of its Profile's Subagents.
   const handoffTargets = agentId === MAIN_AGENT_ID ? (options.agent?.subagents ?? []) : [];
   if (handoffTargets.length > 0) {
@@ -1518,6 +1527,8 @@ export async function createPiDurableAgentRuntime(
     requestId: string;
     readOnlyMessage: string;
     promptText: string;
+    /** A note only the Agent gets, after the daemon's own context notes. */
+    agentNote?: string;
     entryKind: string;
     entryData: (hasContextNote: boolean) => Exclude<EntryRecord["data"], undefined>;
     attachments?: SubmitInput["attachments"];
@@ -1544,6 +1555,7 @@ export async function createPiDurableAgentRuntime(
     const contextNotes = [
       ...(interrupted === undefined ? [] : [interruptionNote(interrupted)]),
       ...(triggerCards.length === 0 ? [] : [triggerCardsNote(triggerCards)]),
+      ...(options.agentNote === undefined ? [] : [options.agentNote]),
     ];
     const note = contextNotes.length === 0 ? undefined : contextNotes.join("\n\n");
     const said = note === undefined ? options.promptText : `${note}\n\n${options.promptText}`;
@@ -1607,6 +1619,7 @@ export async function createPiDurableAgentRuntime(
         readOnlyMessage:
           "This Thread is read-only: it shows the questions the Main Agent delegated.",
         promptText: input.text,
+        ...(input.spoken === true ? { agentNote: SPOKEN_REQUEST_NOTE } : {}),
         entryKind: ALFRED_OWNER_ENTRY_KIND,
         // The Thread shows what the Owner said and sent; the note is only for the Agent.
         entryData: (hasNote) =>
@@ -1668,6 +1681,25 @@ export async function createPiDurableAgentRuntime(
           ...(declaredWrite !== undefined ? { declaredWrite } : {}),
         }),
       });
+    },
+
+    async spokenRendition(threadId: string, requestId: string): Promise<unknown> {
+      if (threadId !== mainThreadId) return undefined;
+      let rendition: unknown;
+      let inRequest = false;
+      for (const entry of await readAllEntries(conversation)) {
+        if (entry.kind === ALFRED_OWNER_ENTRY_KIND || UserEntry.is(entry)) {
+          if (inRequest) break;
+          inRequest = extractRequestId(entry.data) === requestId;
+          continue;
+        }
+        if (!inRequest || !ToolResultEntry.is(entry)) continue;
+        const result = entry.model?.[0];
+        if (result?.role !== "toolResult" || result.isError) continue;
+        if (result.toolName !== VOICE_SUMMARY_TOOL_NAME) continue;
+        rendition = voiceSummaryDetailsOf(result.details);
+      }
+      return rendition;
     },
 
     async recordInterruption(input: RecordInterruptionInput): Promise<{ deduplicated: boolean }> {

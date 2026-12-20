@@ -163,6 +163,25 @@ export function createVoiceTurnLedger(options: VoiceTurnLedgerOptions) {
       return turn;
     },
 
+    /**
+     * The turn went to the Agent (or was ignored): its words reach the Thread through the Agent's
+     * own admission, so the ledger never records it as a spoken exchange.
+     */
+    handOff(turnId: string): void {
+      const turn = turns.get(turnId);
+      if (turn === undefined) return;
+      turn.persisted = true;
+      if (activeTurnId === turnId) activeTurnId = undefined;
+    },
+
+    /** Alfred answered the turn itself with fixed words, such as a clarifying question. */
+    async answerWith(turnId: string, text: string): Promise<void> {
+      const turn = turns.get(turnId);
+      if (turn === undefined) return;
+      turn.replyParts = [text];
+      await this.finalizeTurn({ turnId, text, completed: true });
+    },
+
     noteReplyDelta(delta: string, turnId?: string): string {
       const turn = ensureTurn(turnId);
       if (delta.length > 0) turn.replyParts.push(delta);

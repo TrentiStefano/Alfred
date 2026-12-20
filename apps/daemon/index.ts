@@ -144,3 +144,18 @@ export {
   type BuiltVoiceThreadContext,
 } from "./lib/voice-thread-context.ts";
 export { createVoiceTurnLedger, type VoiceTurnLedgerOptions } from "./lib/voice-turn-ledger.ts";
+export {
+  routeSpokenTurn,
+  stripControlText,
+  type SpokenRoute,
+  type SpokenRouteContext,
+  type SpokenRouteInput,
+} from "./lib/voice-work-router.ts";
+export {
+  planGroundedDelivery,
+  spokenRenditionOf,
+  type GroundedDelivery,
+  type PlanGroundedDeliveryInput,
+  type SpokenRendition,
+  type SpokenWorkOutcome,
+} from "./lib/voice-grounded-delivery.ts";
