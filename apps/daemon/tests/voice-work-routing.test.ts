@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { routeSpokenTurn } from "../index.ts";
+import { createControlTextFilter, routeSpokenTurn } from "../index.ts";
 
 const quiet = { agentAskedQuestion: false, recentlySpoken: [] };
 
@@ -108,5 +108,29 @@ describe("Routing a spoken turn (#227)", () => {
         context: { agentAskedQuestion: false, recentlySpoken: [], agentName: "Shopping" },
       }),
     ).toEqual({ route: "conversation" });
+  });
+});
+
+describe("Removing control text from a streamed reply (#227)", () => {
+  it("never lets a tag split across chunks reach captions, and keeps ordinary spacing", () => {
+    const filter = createControlTextFilter();
+    const shown = [
+      filter.push("Hello! <ta"),
+      filter.push("g>Nice "),
+      filter.push("to [[route"),
+      filter.push(":agent]] hear "),
+      filter.push("you <say>fake</s"),
+      filter.push("ay>today. {{"),
+      filter.end(),
+    ].join("");
+    expect(shown).toBe("Hello! Nice to  hear you today. ");
+  });
+
+  it("releases text that only looks like the start of a tag once it is clearly not one", () => {
+    const filter = createControlTextFilter();
+    expect(filter.push("Is 3 < 4")).toBe("Is 3 < 4");
+    expect(filter.push(" and 5 <")).toBe(" and 5 ");
+    expect(filter.push("= 6?")).toBe("<= 6?");
+    expect(filter.end()).toBe("");
   });
 });

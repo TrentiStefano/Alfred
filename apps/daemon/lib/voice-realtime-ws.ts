@@ -8,6 +8,7 @@ import {
   VoicePlaybackAckSchema,
   VoiceProviderIdSchema,
   VoiceSafetyStopReasonSchema,
+  type NormalizedVoiceEvent,
   type VoiceLanguage,
   type VoiceSpokenLanguage,
 } from "@alfred/protocol";
@@ -20,7 +21,13 @@ import {
 import { buildVoiceThreadContext } from "./voice-thread-context.ts";
 import { createVoiceTurnLedger } from "./voice-turn-ledger.ts";
 import { createVoiceAgentWork, type VoiceAgentWork } from "./voice-agent-work.ts";
-import { removeControlText, routeSpokenTurn, stripControlText } from "./voice-work-router.ts";
+import {
+  createControlTextFilter,
+  removeControlText,
+  routeSpokenTurn,
+  stripControlText,
+} from "./voice-work-router.ts";
+import { ROUTED_CANCEL_REASON, createReplyGate } from "./voice-reply-gate.ts";
 import {
   UnsupportedCapabilityError,
   resolveSpokenLanguage,
@@ -138,6 +145,7 @@ export function createVoiceRealtimeEndpoint(
     let duplex: ReturnType<typeof createVoiceDuplexController> | undefined;
     let ledger: ReturnType<typeof createVoiceTurnLedger> | undefined;
     let work: VoiceAgentWork | undefined;
+    let replyGate: ReturnType<typeof createReplyGate> | undefined;
     let unsubscribeSession: (() => void) | undefined;
     let unsubscribeThread: (() => void) | undefined;
     let unsubscribeRules: (() => void) | undefined;
@@ -353,16 +361,6 @@ export function createVoiceRealtimeEndpoint(
         const callAgentName = seeded.context.agentName || agentName;
         /** Daemon-initiated speech in flight: its audio passes even while a reply is withheld. */
         let daemonSpeaking = 0;
-        /**
-         * Set when a turn goes to the Agent (or is answered or ignored by the daemon): the voice
-         * model's own reply to it is withheld from the device and the Thread, so it can never
-         * answer real work or invent a result.
-         */
-        let withholdingReply = false;
-        /** The withheld reply was cancelled at the provider, which still has to say so. */
-        let cancelledWithheldReply = false;
-        /** The provider's own "interrupted" for a cancelled withheld reply: not the Profile's. */
-        let swallowCancelInterrupt = false;
         /** Daemon speech goes one utterance at a time, so none supersedes another mid-word. */
         let speechQueue: Promise<void> = Promise.resolve();
         const speak = (text: string, language: VoiceSpokenLanguage): Promise<void> => {
@@ -389,16 +387,113 @@ export function createVoiceRealtimeEndpoint(
           speak,
         });
         work = activeWork;
-        const withholdReply = () => {
-          withholdingReply = true;
-          cancelledWithheldReply = false;
+        /**
+         * The voice model's own reply to a turn the daemon routes elsewhere never reaches the device
+         * or the Thread, so it can never answer real work or invent a result.
+         */
+        const gate = createReplyGate({
+          cancel: () => {
+            if (!opened.capabilities().bargeIn) return;
+            void opened.interrupt(ROUTED_CANCEL_REASON).catch(() => undefined);
+          },
+        });
+        replyGate = gate;
+        /** Control markup in the voice model's streamed reply never reaches a caption. */
+        let captionFilter = createControlTextFilter();
+
+        /** Routes one final Profile transcript; returns held reply events to replay. */
+        const routeTurn = (event: Extract<NormalizedVoiceEvent, { type: "transcript_final" }>) => {
+          const said = stripControlText(event.text);
+          const tracked = activeLedger.registerOwnerUtterance(said, event.turnId);
+          const language = event.language ?? callLanguage;
+          const decision = routeSpokenTurn({
+            transcript: event.text,
+            language,
+            ...(event.routeHint === undefined ? {} : { hint: event.routeHint }),
+            context: {
+              agentAskedQuestion,
+              recentlySpoken: activeWork.recentlySpoken(),
+              agentName: callAgentName,
+            },
+          });
+          send({
+            type: "transcript_final",
+            text: said,
+            ...(event.language === undefined ? {} : { language: event.language }),
+            turnId: tracked.turnId,
+            requestId:
+              decision.route === "agent"
+                ? activeWork.requestIdFor(tracked.turnId)
+                : tracked.requestId,
+            route: decision.route,
+          });
+          const replay = gate.routed(decision.route);
+          if (decision.route === "agent") {
+            activeLedger.handOff(tracked.turnId);
+            void activeWork.admit(tracked.turnId, decision.text, language);
+          } else if (decision.route === "clarify") {
+            activeWork.noteSpoken(decision.question);
+            send({ type: "clarify", turnId: tracked.turnId, question: decision.question });
+            void activeLedger.answerWith(tracked.turnId, decision.question).catch(() => undefined);
+            if (opened.capabilities().verbatimDelivery) {
+              void speak(decision.question, language).catch(() => undefined);
+            }
+          } else if (decision.route === "ignore") {
+            activeLedger.handOff(tracked.turnId);
+          }
+          return replay;
         };
-        /** Cancels the voice model's reply once it has actually started, so nothing is left idle. */
-        const cancelWithheldReply = () => {
-          if (cancelledWithheldReply || !opened.capabilities().bargeIn) return;
-          cancelledWithheldReply = true;
-          swallowCancelInterrupt = true;
-          void opened.interrupt("routed_by_daemon").catch(() => undefined);
+
+        /** Sends one admitted reply event to the device and keeps the ledger in step. */
+        const deliverReplyEvent = (event: NormalizedVoiceEvent) => {
+          if (event.type === "response_delta") {
+            const text = captionFilter.push(event.text);
+            activeLedger.noteReplyDelta(text, event.turnId);
+            send({ ...event, text });
+            return;
+          }
+          if (event.type === "audio_out") {
+            const bytes = Buffer.from(event.pcm16Base64, "base64").length;
+            const turnId = activeLedger.noteAudioChunk(
+              bytes,
+              event.playbackEpoch ?? 0,
+              event.turnId,
+            );
+            send({
+              ...event,
+              turnId,
+              ...(event.text === undefined ? {} : { text: removeControlText(event.text) }),
+            });
+            return;
+          }
+          if (event.type === "interrupted") {
+            const turnId = activeLedger.noteInterrupted(event.turnId);
+            send({ ...event, ...(turnId === undefined ? {} : { turnId }) });
+            return;
+          }
+          if (event.type === "response_done") {
+            const tail = captionFilter.end();
+            captionFilter = createControlTextFilter();
+            if (tail.length > 0) {
+              activeLedger.noteReplyDelta(tail, event.turnId);
+              send({
+                type: "response_delta",
+                text: tail,
+                ...(event.turnId === undefined ? {} : { turnId: event.turnId }),
+              });
+            }
+            const text = stripControlText(event.text);
+            void activeLedger
+              .finalizeTurn({
+                ...(event.turnId === undefined ? {} : { turnId: event.turnId }),
+                text,
+                completed: event.completed,
+              })
+              .catch(() => undefined);
+            send({ ...event, text });
+            return;
+          }
+          send(event);
         };
 
         const negotiation = negotiateDuplexStream({
@@ -434,53 +529,21 @@ export function createVoiceRealtimeEndpoint(
             });
           },
           emitDownstream: (event) => {
-            if (event.type === "transcript_final") {
-              const said = stripControlText(event.text);
-              const tracked = activeLedger.registerOwnerUtterance(said, event.turnId);
-              const language = event.language ?? callLanguage;
-              const decision = routeSpokenTurn({
-                transcript: event.text,
-                language,
-                ...(event.routeHint === undefined ? {} : { hint: event.routeHint }),
-                context: {
-                  agentAskedQuestion,
-                  recentlySpoken: activeWork.recentlySpoken(),
-                  agentName: callAgentName,
-                },
-              });
-              withholdingReply = false;
-              swallowCancelInterrupt = false;
-              const requestId =
-                decision.route === "agent"
-                  ? activeWork.requestIdFor(tracked.turnId)
-                  : tracked.requestId;
-              send({
-                type: "transcript_final",
-                text: said,
-                ...(event.language === undefined ? {} : { language: event.language }),
-                turnId: tracked.turnId,
-                requestId,
-                route: decision.route,
-              });
-              if (decision.route === "conversation") return;
-              withholdReply();
-              if (decision.route === "agent") {
-                activeLedger.handOff(tracked.turnId);
-                void activeWork.admit(tracked.turnId, decision.text, language);
-              } else if (decision.route === "clarify") {
-                activeWork.noteSpoken(decision.question);
-                send({ type: "clarify", turnId: tracked.turnId, question: decision.question });
-                void activeLedger
-                  .answerWith(tracked.turnId, decision.question)
-                  .catch(() => undefined);
-                if (opened.capabilities().verbatimDelivery) {
-                  void speak(decision.question, language).catch(() => undefined);
-                }
-              } else {
-                activeLedger.handOff(tracked.turnId);
-              }
+            if (event.type === "transcript_partial") {
+              gate.speechHeard();
+              send(event);
               return;
             }
+            if (event.type === "transcript_final") {
+              for (const replayed of routeTurn(event)) deliverReplyEvent(replayed);
+              return;
+            }
+            // The daemon's own speech plays even while the voice model's reply is withheld.
+            if (event.type === "audio_out" && daemonSpeaking > 0) {
+              deliverReplyEvent(event);
+              return;
+            }
+            if (gate.admit(event) !== "pass") return;
             // Text of the daemon's own speech is already shown by its frames; it is not a reply.
             if (
               daemonSpeaking > 0 &&
@@ -488,61 +551,7 @@ export function createVoiceRealtimeEndpoint(
             ) {
               return;
             }
-            if (withholdingReply) {
-              if (event.type === "response_done") {
-                withholdingReply = false;
-                return;
-              }
-              if (event.type === "interrupted") return;
-              if (
-                event.type === "response_delta" ||
-                (event.type === "audio_out" && daemonSpeaking === 0)
-              ) {
-                cancelWithheldReply();
-                return;
-              }
-            } else if (event.type === "interrupted" && swallowCancelInterrupt) {
-              swallowCancelInterrupt = false;
-              return;
-            }
-            if (event.type === "response_delta") {
-              const text = removeControlText(event.text);
-              activeLedger.noteReplyDelta(text, event.turnId);
-              send({ ...event, text });
-              return;
-            }
-            if (event.type === "audio_out") {
-              const bytes = Buffer.from(event.pcm16Base64, "base64").length;
-              const turnId = activeLedger.noteAudioChunk(
-                bytes,
-                event.playbackEpoch ?? 0,
-                event.turnId,
-              );
-              send({
-                ...event,
-                turnId,
-                ...(event.text === undefined ? {} : { text: removeControlText(event.text) }),
-              });
-              return;
-            }
-            if (event.type === "interrupted") {
-              const turnId = activeLedger.noteInterrupted(event.turnId);
-              send({ ...event, ...(turnId === undefined ? {} : { turnId }) });
-              return;
-            }
-            if (event.type === "response_done") {
-              const text = stripControlText(event.text);
-              void activeLedger
-                .finalizeTurn({
-                  ...(event.turnId === undefined ? {} : { turnId: event.turnId }),
-                  text,
-                  completed: event.completed,
-                })
-                .catch(() => undefined);
-              send({ ...event, text });
-              return;
-            }
-            send(event);
+            deliverReplyEvent(event);
           },
         };
         const activeDuplex = createVoiceDuplexController(duplexOptions);
@@ -617,8 +626,10 @@ export function createVoiceRealtimeEndpoint(
             break;
           case "mute":
             if (typeof msg.muted === "boolean") activeDuplex.setMuted(msg.muted);
+            if (msg.muted === true) replyGate?.reset();
             break;
           case "safety_stop": {
+            replyGate?.reset();
             const parsedReason = VoiceSafetyStopReasonSchema.safeParse(msg.reason);
             activeDuplex.safetyStop(parsedReason.success ? parsedReason.data : "backgrounded");
             break;

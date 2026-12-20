@@ -47,6 +47,66 @@ export function removeControlText(text: string): string {
   return text.replace(CONTROL_ELEMENT, "").replace(CONTROL_TEXT, "");
 }
 
+/** The longest stretch a streamed reply is held back while it might still be control markup. */
+const MAX_HELD_CHARS = 400;
+
+/** Where trailing text could still turn out to be control markup, or the text's length. */
+function heldFrom(text: string): number {
+  let from = text.length;
+  const hold = (index: number) => {
+    if (index >= 0 && index < from) from = index;
+  };
+  // A '<' that may still open a tag or a <|token|>.
+  const lastAngle = text.lastIndexOf("<");
+  if (lastAngle >= 0 && !text.slice(lastAngle).includes(">")) {
+    const next = text.charAt(lastAngle + 1);
+    if (next === "" || next === "/" || next === "|" || /\p{L}/u.test(next)) hold(lastAngle);
+  }
+  // An opening <tag> whose element may still close, taking its content with it.
+  for (const open of text.matchAll(/<([a-z][\w:-]*)(?:\s[^<>]*)?>/giu)) {
+    const name = open[1] ?? "";
+    const rest = text.slice(open.index + open[0].length);
+    if (!new RegExp(`</${name}\\s*>`, "iu").test(rest)) hold(open.index);
+  }
+  for (const [opener, closer] of [
+    ["[[", "]]"],
+    ["{{", "}}"],
+  ] as const) {
+    const at = text.lastIndexOf(opener);
+    if (at >= 0 && !text.slice(at).includes(closer)) hold(at);
+  }
+  if (text.endsWith("[") || text.endsWith("{")) hold(text.length - 1);
+  return from;
+}
+
+/** Unclosed control markup left at the very end of a reply. */
+const UNCLOSED_CONTROL_TAIL = /(?:<\|[^|]*|<\/?[a-z][\w:-]*(?:\s[^<>]*)?|\[\[[^\]]*|\{\{[^}]*)$/iu;
+
+/**
+ * Removes control markup from a reply that arrives in pieces: text that may still become a tag is
+ * held back until it is complete, so a tag split across pieces never reaches a caption.
+ */
+export function createControlTextFilter() {
+  let held = "";
+  return {
+    /** Adds the next piece and returns what is safe to show now. */
+    push(piece: string): string {
+      held += piece;
+      let cut = heldFrom(held);
+      if (held.length - cut > MAX_HELD_CHARS) cut = held.length;
+      const ready = held.slice(0, cut);
+      held = held.slice(cut);
+      return removeControlText(ready);
+    },
+    /** The reply ended: returns the rest, without any markup left unclosed. */
+    end(): string {
+      const rest = removeControlText(held).replace(UNCLOSED_CONTROL_TAIL, "");
+      held = "";
+      return rest;
+    },
+  };
+}
+
 /** Removes control markup and squeezes whitespace, keeping what a person would say. */
 export function stripControlText(text: string): string {
   return text.replace(CONTROL_ELEMENT, " ").replace(CONTROL_TEXT, " ").replace(/\s+/gu, " ").trim();

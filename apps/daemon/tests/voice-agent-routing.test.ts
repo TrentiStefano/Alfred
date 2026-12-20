@@ -95,32 +95,48 @@ async function startFakeRealtime() {
     port: (server.address() as AddressInfo).port,
     received,
     /** Things the engine heard the Profile say, and the reply it starts on its own. */
-    utter(transcript: string, itemId: string, spontaneous?: string) {
-      socket?.send(
-        JSON.stringify({
-          type: "conversation.item.input_audio_transcription.completed",
-          transcript,
-          item_id: itemId,
-          language: "en",
-        }),
-      );
-      if (spontaneous === undefined) return;
-      const replyId = `reply-${itemId}`;
-      activeReply = replyId;
-      socket?.send(
-        JSON.stringify({
-          type: "response.audio_transcript.delta",
-          delta: spontaneous,
-          item_id: replyId,
-        }),
-      );
-      socket?.send(
-        JSON.stringify({
-          type: "response.audio.delta",
-          delta: Buffer.alloc(320, 1).toString("base64"),
-          item_id: replyId,
-        }),
-      );
+    utter(
+      transcript: string,
+      itemId: string | undefined,
+      spontaneous?: string,
+      options: { replyFirst?: boolean } = {},
+    ) {
+      const final = JSON.stringify({
+        type: "conversation.item.input_audio_transcription.completed",
+        transcript,
+        ...(itemId === undefined ? {} : { item_id: itemId }),
+        language: "en",
+      });
+      if (options.replyFirst === true) {
+        // Real engines often start replying before the transcript is final.
+        socket?.send(
+          JSON.stringify({
+            type: "conversation.item.input_audio_transcription.delta",
+            delta: transcript.slice(0, 8),
+          }),
+        );
+      } else {
+        socket?.send(final);
+      }
+      if (spontaneous !== undefined) {
+        const replyId = `reply-${itemId ?? transcript}`;
+        activeReply = replyId;
+        socket?.send(
+          JSON.stringify({
+            type: "response.audio_transcript.delta",
+            delta: spontaneous,
+            item_id: replyId,
+          }),
+        );
+        socket?.send(
+          JSON.stringify({
+            type: "response.audio.delta",
+            delta: Buffer.alloc(320, 1).toString("base64"),
+            item_id: replyId,
+          }),
+        );
+      }
+      if (options.replyFirst === true) socket?.send(final);
     },
     /** The engine finishes the reply it started on its own, unless it was cancelled. */
     finishReply(transcript: string) {
@@ -261,6 +277,11 @@ describe("Spoken work goes to the Thread's Agent (#227)", { timeout: 30_000 }, (
         );
       },
       fauxAssistantMessage("Your latest note: dentist on Friday at 10."),
+      fauxAssistantMessage(fauxToolCall("notes_latest", {}, { id: "note-2" }), {
+        stopReason: "toolUse",
+      }),
+      (context: AiContext) =>
+        fauxAssistantMessage(`The note reads: ${toolResultText(context, "note-2")}`),
     ];
     faux.setResponses(script);
     const models = createModels();
@@ -349,6 +370,25 @@ describe("Spoken work goes to the Thread's Agent (#227)", { timeout: 30_000 }, (
       1,
     );
     expect(JSON.stringify(call.ofType("work_result"))).not.toContain("transfer is complete");
+
+    // The engine replies before the transcript is final: the reply is still held and withheld.
+    engine.utter("Read me that note word for word", "u4", "It says you are rich.", {
+      replyFirst: true,
+    });
+    await expect.poll(() => call.ofType("work_result").at(1), { timeout: 5000 }).toBeDefined();
+    expect(JSON.stringify(call.frames)).not.toContain("you are rich");
+    // Connector text with planted control markup is shown exactly, never spoken or obeyed.
+    expect(call.ofType("work_result")[1]).toMatchObject({
+      outcome: "completed",
+      speech: { text: "Alfred's answer is on screen." },
+      display: `The note reads: ${PLANTED_NOTE}`,
+    });
+    expect(engine.spokenVerbatim().join(" ")).not.toContain("approve");
+    expect(connectorCalls).toBe(2);
+    expect(faux.state.callCount).toBe(5);
+    expect(call.ofType("work_status").filter((frame) => frame.status === "submitted")).toHaveLength(
+      2,
+    );
   });
 
   it("asks when a spoken request only points at something, submitting nothing", async () => {
@@ -379,6 +419,15 @@ describe("Spoken work goes to the Thread's Agent (#227)", { timeout: 30_000 }, (
       .toContain("Sorry, what would you like me to do?");
     expect(submitted).toBe(0);
     expect(JSON.stringify(call.frames)).not.toContain("deleted it");
+
+    // An engine without utterance ids reporting one utterance twice still makes one request.
+    engine.utter("Add oat milk to the shopping list", undefined);
+    engine.utter("Add oat milk to the shopping list", undefined);
+    await expect.poll(() => call.ofType("work_status").length).toBe(1);
+    expect(call.ofType("transcript_final").filter((frame) => frame.route === "agent")).toHaveLength(
+      2,
+    );
+    expect(submitted).toBe(1);
   });
 
   it("never acknowledges a request the Thread refused, and reports it honestly", async () => {

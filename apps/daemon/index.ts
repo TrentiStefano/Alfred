@@ -145,6 +145,7 @@ export {
 } from "./lib/voice-thread-context.ts";
 export { createVoiceTurnLedger, type VoiceTurnLedgerOptions } from "./lib/voice-turn-ledger.ts";
 export {
+  createControlTextFilter,
   routeSpokenTurn,
   stripControlText,
   type SpokenRoute,
@@ -159,3 +160,4 @@ export {
   type SpokenRendition,
   type SpokenWorkOutcome,
 } from "./lib/voice-grounded-delivery.ts";
+export { createReplyGate, type ReplyGateOptions } from "./lib/voice-reply-gate.ts";

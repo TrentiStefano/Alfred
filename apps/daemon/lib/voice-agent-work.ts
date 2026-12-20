@@ -76,8 +76,11 @@ export interface VoiceAgentWorkOptions {
 
 interface TrackedRequest {
   turnId: string;
+  /** The Profile's words as submitted, to recognize the same utterance reported again. */
+  text: string;
   language: VoiceSpokenLanguage;
-  phase: "submitting" | "submitted" | "waiting_for_approval" | "settled";
+  /** Lifecycle beyond admission and settling is tracked by later slices (#228). */
+  phase: "submitting" | "submitted" | "settled";
 }
 
 const ACKNOWLEDGMENTS: Record<VoiceSpokenLanguage, (agent: string) => string> = {
@@ -100,7 +103,7 @@ export function createVoiceAgentWork(options: VoiceAgentWorkOptions) {
   let closed = false;
   /** Read through a call so a close during an await is seen. */
   const isClosed = () => closed;
-  let checking: Promise<void> = Promise.resolve();
+  let delivering: Promise<void> = Promise.resolve();
 
   const remember = (text: string) => {
     if (text.trim().length === 0) return;
@@ -155,51 +158,33 @@ export function createVoiceAgentWork(options: VoiceAgentWorkOptions) {
     );
   };
 
-  const check = async () => {
+  /** Delivers every submitted request whose work the Thread shows as settled. */
+  const deliverSettledRequests = async () => {
     if (closed) return;
-    const open = [...requests].filter(
-      ([, request]) => request.phase === "submitted" || request.phase === "waiting_for_approval",
-    );
+    const open = [...requests].filter(([, request]) => request.phase === "submitted");
     if (open.length === 0) return;
     const snapshot = await runtime.getSnapshot(threadId);
     for (const [requestId, request] of open) {
       const outcome = outcomeOf(snapshot, requestId);
       if (outcome === "superseded") {
+        // A newer turn replaced it: nothing to say about it here.
         request.phase = "settled";
-        options.send({
-          type: "work_status",
-          requestId,
-          turnId: request.turnId,
-          status: "superseded",
-        });
-        continue;
-      }
-      if (outcome !== undefined) {
+      } else if (outcome !== undefined) {
         await settle(requestId, request, outcome);
-        continue;
-      }
-      const waiting = (snapshot.approvals ?? []).some((approval) => approval.status === "pending");
-      if (waiting && request.phase === "submitted") {
-        request.phase = "waiting_for_approval";
-        options.send({
-          type: "work_status",
-          requestId,
-          turnId: request.turnId,
-          status: "waiting_for_approval",
-        });
       }
     }
   };
 
-  const scheduleCheck = () => {
-    checking = checking.then(check).catch(() => undefined);
-    return checking;
+  /** Runs one delivery pass after the ones already queued, never two at once. */
+  const queueDeliveryPass = () => {
+    delivering = delivering.then(deliverSettledRequests).catch(() => undefined);
+    return delivering;
   };
 
   const watch = () => {
     subscription ??= runtime
       .subscribeThread(threadId, () => {
-        void scheduleCheck();
+        void queueDeliveryPass();
       })
       .then((sub) => {
         if (closed) {
@@ -212,11 +197,11 @@ export function createVoiceAgentWork(options: VoiceAgentWorkOptions) {
     return subscription;
   };
 
+  /** The request id a spoken turn gets, stable for the originating utterance. */
+  const requestIdFor = (turnId: string): string => `voice:${callId}:${turnId}`;
+
   return {
-    /** The request id a spoken turn gets, stable for the originating utterance. */
-    requestIdFor(turnId: string): string {
-      return `voice:${callId}:${turnId}`;
-    },
+    requestIdFor,
 
     /** Texts Alfred said or showed recently in this call, for echo detection. */
     recentlySpoken(): readonly string[] {
@@ -233,9 +218,16 @@ export function createVoiceAgentWork(options: VoiceAgentWorkOptions) {
      * Thread admitted or refused it; delivery follows on its own.
      */
     async admit(turnId: string, text: string, language: VoiceSpokenLanguage): Promise<void> {
-      const requestId = this.requestIdFor(turnId);
+      const requestId = requestIdFor(turnId);
       if (closed || requests.has(requestId)) return;
-      const request: TrackedRequest = { turnId, language, phase: "submitting" };
+      // A provider without utterance ids may report one utterance twice: while the same words are
+      // still being worked on, they are the same request.
+      const words = text.trim().toLowerCase();
+      const repeated = [...requests.values()].some(
+        (open) => open.phase !== "settled" && open.text === words,
+      );
+      if (repeated) return;
+      const request: TrackedRequest = { turnId, text: words, language, phase: "submitting" };
       requests.set(requestId, request);
       await watch();
       try {
@@ -271,7 +263,7 @@ export function createVoiceAgentWork(options: VoiceAgentWorkOptions) {
         caption: acknowledgment,
       });
       await say(acknowledgment, language);
-      await scheduleCheck();
+      await queueDeliveryPass();
     },
 
     /** Stops delivering; admitted work stays in the Thread. */
