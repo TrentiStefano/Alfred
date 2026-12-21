@@ -137,8 +137,8 @@ describe("Parsing a spoken reference", () => {
       kind: "selection",
       single: false,
     });
-    expect(parseSpokenReference("Summarize those emails from Anna")).toBeUndefined();
-    expect(parseSpokenReference("Riassumi quelle mail che mi ha mandato Anna")).toBeUndefined();
+    expect(parseSpokenReference("Summarize those emails from the team")).toBeUndefined();
+    expect(parseSpokenReference("Riassumi quelle mail che mi ha mandato il team")).toBeUndefined();
   });
 
   it("does not take a unit of time or a general question for a reference", () => {

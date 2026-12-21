@@ -285,7 +285,7 @@ export function parseSpokenReference(transcript: string): SpokenReference | unde
     return { kind: "selection", single: false };
   }
   // A bare "these" or "those" points at the list only in a short command or before an item noun;
-  // "summarize those emails from Anna" is ordinary work for the Agent.
+  // "summarize those emails from the team" is ordinary work for the Agent.
   const plural = said.findIndex((word) => PLURAL_POINTERS.has(word));
   if (plural >= 0) {
     const next = said[plural + 1];

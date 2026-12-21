@@ -386,7 +386,7 @@ describe("Spoken references to the visible Surface (#230)", { timeout: 30_000 },
     await expect.poll(() => surfaces.submits.length).toBe(2);
     expect(surfaces.submits[1]?.contextNote).toBeUndefined();
 
-    call.engine.final("Summarize those emails from Anna", "u3");
+    call.engine.final("Summarize those emails from the team", "u3");
     await expect.poll(() => surfaces.submits.length).toBe(3);
     expect(surfaces.submits[2]?.contextNote).toBeUndefined();
   });
