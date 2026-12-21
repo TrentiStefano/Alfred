@@ -43,6 +43,10 @@ ALFRED_DEFAULT_VOICE_PROVIDER=openai-realtime
 - In **Settings → Voice engine**, the **Owner** can inspect normalized capabilities and unsupported-feature notes, click **Test exchange** to hear a short synthesized verification reply, switch engines for the next call (ongoing calls remain pinned until they finish), **Roll back** to the previous selection, or explicitly select the **Classic ASR + TTS** fallback when a realtime endpoint is unset or unavailable.
 - Changing voice engines never alters any **Agent**'s reasoning model, **Threads**, **Surfaces**, **Approval** rules, or editable **Dictation**.
 
+### What the realtime engine answers
+
+In a realtime call the voice engine only converses: greetings, thanks and short acknowledgments. Alfred routes every other spoken turn (personal data, facts, the web, Briefings, Tools, Surfaces, actions) to the Thread's own **Agent**, cancels the engine's own reply to it, and says "I've asked …" once the Thread has admitted the request. When the work finishes, Alfred speaks the Agent's `voice_summary` (or its short answer as it is) and shows the exact text; wording that must be exact is only shown when the engine cannot speak it exactly. A request that only points at something ("do that one again") gets a question instead. See [ADR 0013](adr/0013-spoken-work-goes-to-the-thread-agent.md). An adapter may set `routeHint` on `transcript_final`, but it is advisory and can never keep work from the Agent.
+
 > Live hardware swap validation with real GPU realtime engines is tracked against `#219`; current automated suites exercise two selectable local protocols (`openai-realtime` and `local-pcm`) plus classic fallback over local fake endpoints.
 
 ## Adding a voice provider adapter

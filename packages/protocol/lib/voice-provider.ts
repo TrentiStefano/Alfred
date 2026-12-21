@@ -204,6 +204,11 @@ export const NormalizedVoiceEventSchema = z.discriminatedUnion("type", [
     text: z.string(),
     language: VoiceSpokenLanguageSchema.exactOptional(),
     turnId: z.string().min(1).max(200).exactOptional(),
+    /**
+     * The provider's own guess at whether the Thread's Agent should handle the turn. Advisory: the
+     * daemon routes from the transcript and the Thread, and a hint can never keep work from the Agent.
+     */
+    routeHint: z.enum(["conversation", "agent"]).exactOptional(),
   }),
   z.strictObject({
     type: z.literal("response_delta"),

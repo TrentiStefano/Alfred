@@ -22,6 +22,8 @@ export interface SubmitInput {
   text: string;
   /** Attachments sent with the message, already read from the Profile's store. */
   attachments?: MessageAttachments;
+  /** Said aloud in Voice mode: the Agent is asked for a spoken summary of its answer. */
+  spoken?: boolean;
 }
 
 export interface SurfaceActionInput {
@@ -137,6 +139,11 @@ export interface AgentRuntime {
   recordInterruption?(input: RecordInterruptionInput): Promise<{ deduplicated: boolean }>;
   /** Persist a completed or partial interrupted voice exchange idempotently in the same Thread. */
   recordSpokenExchange?(input: RecordSpokenExchangeInput): Promise<RecordSpokenExchangeResult>;
+  /**
+   * How the Agent asked for its answer to the spoken request `requestId` to be spoken, as its last
+   * successful `voice_summary` call recorded it: unvalidated, or undefined when it made none.
+   */
+  spokenRendition?(threadId: string, requestId: string): Promise<unknown>;
   /** Resolves after the Thread has no active or queued Agent work. */
   waitForIdle?(): Promise<void>;
   /** Wake a parked Tool call after its Approval was answered or expired; the gate reads the outcome. */

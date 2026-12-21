@@ -181,18 +181,18 @@ describe("Durable Thread continuity across Voice mode and typed turns (#226)", (
             engineContexts.push(sessionObj.instructions);
           }
         } else if (msg.type === "input_audio_buffer.commit") {
-          // Simulate completed spontaneous reply + audio + interruption before second sentence.
+          // Simulate a completed spontaneous greeting + audio + interruption before second sentence.
           ws.send(
             JSON.stringify({
               type: "conversation.item.input_audio_transcription.completed",
-              transcript: "Summarize today",
+              transcript: "Good morning Alfred",
               language: "en",
             }),
           );
           ws.send(
             JSON.stringify({
               type: "response.audio_transcript.delta",
-              delta: "You have two meetings. And three overdue tasks.",
+              delta: "Good morning to you. It is good to hear you.",
               item_id: "item-spont-1",
             }),
           );
@@ -207,7 +207,7 @@ describe("Durable Thread continuity across Voice mode and typed turns (#226)", (
           ws.send(
             JSON.stringify({
               type: "response.done",
-              transcript: "You have two meetings. And three overdue tasks.",
+              transcript: "Good morning to you. It is good to hear you.",
               item_id: "item-spont-1",
             }),
           );
@@ -291,7 +291,7 @@ describe("Durable Thread continuity across Voice mode and typed turns (#226)", (
         type: "playback_ack",
         turnId: audioFrame?.turnId,
         playbackEpoch: 0,
-        heardOffset: "You have two meetings.".length,
+        heardOffset: "Good morning to you.".length,
         afterSentence: 0,
         completed: false,
       }),
@@ -305,7 +305,7 @@ describe("Durable Thread continuity across Voice mode and typed turns (#226)", (
           .map((f) => (f.type === "delta" && f.event.kind === "text_delta" ? f.event.delta : ""))
           .join(""),
       )
-      .toContain("You have two meetings. And three overdue tasks.");
+      .toContain("Good morning to you. It is good to hear you.");
 
     // Permission rule change refreshes live voice context automatically!
     const countBeforeRule = engineContexts.length;
@@ -351,7 +351,7 @@ describe("Durable Thread continuity across Voice mode and typed turns (#226)", (
     const rt2 = await profiles2.runtimeFor(OWNER_ID);
     const resumedSnap = await rt2.getSnapshot();
     const ownerTexts = resumedSnap.messages.filter((m) => m.role === "owner").map((m) => m.text);
-    expect(ownerTexts).toEqual(["Summarize today", "Okay tell me the overdue tasks now"]);
+    expect(ownerTexts).toEqual(["Good morning Alfred", "Okay tell me the overdue tasks now"]);
     await profiles2.close();
   });
 });

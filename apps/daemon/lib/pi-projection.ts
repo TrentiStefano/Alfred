@@ -263,7 +263,8 @@ function extractAssistantText(content: AssistantMessage["content"]): string {
     .join("");
 }
 
-function extractRequestId(data: EntryRecord["data"]): string | undefined {
+/** The `requestId` an entry carries in its data, when it has one. */
+export function extractRequestId(data: EntryRecord["data"]): string | undefined {
   if (typeof data !== "object" || data === null || Array.isArray(data)) {
     return undefined;
   }

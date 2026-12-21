@@ -448,6 +448,28 @@ class VoiceInput extends ChangeNotifier {
             preview = text;
             notifyListeners();
           }
+        // Spoken work the daemon routed to the Thread's Agent: the
+        // acknowledgment after admission, a clarifying question, and the
+        // grounded result shown exactly, also when it cannot be spoken.
+        case 'work_status':
+          if (event['caption'] case final String caption) {
+            preview = caption;
+            notifyListeners();
+          }
+        case 'clarify':
+          if (event['question'] case final String question) {
+            preview = question;
+            notifyListeners();
+          }
+        case 'work_result':
+          if (event['display'] case final String display
+              when display.isNotEmpty) {
+            preview = display;
+            notifyListeners();
+          } else if (event['speech'] case {'text': final String text}) {
+            preview = text;
+            notifyListeners();
+          }
         case 'flush':
         case 'interrupted':
           final int nextEpoch =

@@ -233,6 +233,10 @@ export function createOpenAiRealtimeVoiceAdapter(
                 type: "transcript_final",
                 text: payload.transcript.trim(),
                 ...(language === undefined ? {} : { language }),
+                // The input item is the utterance's identity, so a repeated final stays one turn.
+                ...(typeof payload.item_id === "string" && payload.item_id.length <= 190
+                  ? { turnId: `input:${payload.item_id}` }
+                  : {}),
               });
               break;
             }
