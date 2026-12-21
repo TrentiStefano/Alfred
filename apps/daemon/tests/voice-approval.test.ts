@@ -681,6 +681,11 @@ describe("Spoken Approval in Voice mode", () => {
     await attempt({ source: "agent_reply" }, "untrusted_source");
     // Prompt echo text
     await attempt({ transcript: prompt.promptText }, "ambiguous_utterance");
+    // Most of the prompt heard back is echo too; the choice it offers is not.
+    await attempt(
+      { transcript: prompt.promptText.split(". ").slice(0, 3).join(". ") },
+      "ambiguous_utterance",
+    );
     // Unrelated "yes"
     await attempt({ transcript: "yes" }, "unrelated_affirmation");
     await attempt({ transcript: "sì grazie" }, "unrelated_affirmation");

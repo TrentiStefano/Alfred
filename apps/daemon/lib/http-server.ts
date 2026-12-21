@@ -164,7 +164,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   const voiceRealtime =
     options.profiles === undefined || voiceProviderRegistry === undefined
       ? undefined
-      : createVoiceRealtimeEndpoint(voiceProviderRegistry, options.profiles);
+      : createVoiceRealtimeEndpoint(voiceProviderRegistry, options.profiles, voiceApproval);
   // The API always answers first; the web app only serves what no API route claims.
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const method = req.method ?? "GET";

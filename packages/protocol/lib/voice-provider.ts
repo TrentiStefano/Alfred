@@ -45,6 +45,7 @@ export type VoiceDuplexNegotiation = z.infer<typeof VoiceDuplexNegotiationSchema
 
 /** Observable safety-stop triggers that close mic capture and flush buffered audio. */
 export const VoiceSafetyStopReasonSchema = z.enum([
+  "password_required",
   "locked",
   "backgrounded",
   "route_lost",

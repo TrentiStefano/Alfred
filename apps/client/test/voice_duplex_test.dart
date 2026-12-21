@@ -453,6 +453,117 @@ void main() {
     expect(voice.error, isNull);
   });
 
+  test('follows a hands-free decision window during a realtime call', () async {
+    final _FakeDuplexAudio audio = _FakeDuplexAudio();
+    final _DuplexSocket socket = _DuplexSocket()..attachTap();
+    addTearDown(socket.dispose);
+    final List<String> requested = <String>[];
+    final http.Client client = MockClient((http.Request req) async {
+      requested.add(req.url.path);
+      if (req.url.path == '/voice/status') {
+        return http.Response(
+          jsonEncode(<String, Object?>{
+            'dictation': true,
+            'conversation': true,
+            'realtime': true,
+          }),
+          200,
+        );
+      }
+      return http.Response('{}', 404);
+    });
+    final VoiceInput? voice = VoiceInput.available(
+      daemon: Uri.parse('http://127.0.0.1:8080'),
+      token: 'owner-tok',
+      httpClient: client,
+      audio: audio,
+      channelFactory: (_) => socket,
+      onFinal: (_) {},
+      onVoiceTurn: (_) => 'req-1',
+      onDraft: (_) {},
+    );
+    addTearDown(voice!.dispose);
+    await voice.checkAvailability();
+    await voice.start(handsFree: true);
+    socket.sendFromServer(<String, Object?>{
+      'type': 'ready',
+      'providerId': 'local-pcm',
+      'playbackEpoch': 0,
+    });
+    await Future<void>.delayed(Duration.zero);
+
+    const Map<String, Object?> approval = <String, Object?>{
+      'approvalId': 'apv-1',
+      'digest': 'd1',
+      'threadId': 'main',
+      'toolLabel': 'Save a note',
+    };
+    socket.sendFromServer(<String, Object?>{
+      'type': 'approval_window',
+      'state': 'reading',
+      'promptText': 'Waiting for your approval. Say approve or reject.',
+      ...approval,
+    });
+    await Future<void>.delayed(Duration.zero);
+    expect(voice.spokenApproval?.phase, SpokenApprovalPhase.readingPrompt);
+
+    socket.sendFromServer(<String, Object?>{
+      'type': 'approval_window',
+      'state': 'open',
+      'windowId': 'vaw-1',
+      'expiresInMs': 20000,
+      ...approval,
+    });
+    await Future<void>.delayed(Duration.zero);
+    expect(
+      voice.spokenApproval?.phase,
+      SpokenApprovalPhase.listeningForDecision,
+    );
+    expect(voice.spokenApproval?.windowId, 'vaw-1');
+    expect(voice.spokenApproval?.expiresAt, isNotNull);
+
+    socket.sendFromServer(<String, Object?>{
+      'type': 'approval_decision',
+      'accepted': false,
+      'clarify': true,
+      'approvalId': 'apv-1',
+      'message': 'Unclear decision. Say approve or reject.',
+    });
+    await Future<void>.delayed(Duration.zero);
+    expect(voice.spokenApproval?.phase, SpokenApprovalPhase.clarify);
+
+    // Another device tapped: the window closes and nothing is listened for.
+    socket.sendFromServer(<String, Object?>{
+      'type': 'approval_window',
+      'state': 'closed',
+      'reason': 'decided_elsewhere',
+      ...approval,
+    });
+    await Future<void>.delayed(Duration.zero);
+    expect(voice.spokenApproval, isNull);
+
+    // A password-bound call is never decided by voice.
+    socket.sendFromServer(<String, Object?>{
+      'type': 'approval_window',
+      'state': 'unavailable',
+      'status': 'password_required',
+      'message': 'Password required.',
+      ...approval,
+    });
+    await Future<void>.delayed(Duration.zero);
+    expect(voice.spokenApproval?.phase, SpokenApprovalPhase.passwordRequired);
+    expect(voice.spokenApproval?.captureStopped, isTrue);
+
+    // The client never opens its own classic decision window in the call,
+    // and clears the banner once nothing is pending.
+    voice.syncApprovals(threadId: 'main', approvals: const <Approval>[]);
+    expect(voice.spokenApproval, isNull);
+    expect(
+      requested.where((String path) => path.startsWith('/voice/approval')),
+      isEmpty,
+    );
+  });
+
   for (final ({String label, Size size}) viewport
       in <({String label, Size size})>[
         (label: 'desktop 1280x800', size: const Size(1280, 800)),

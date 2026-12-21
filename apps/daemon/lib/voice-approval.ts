@@ -12,7 +12,9 @@ import {
   type ActionPreferenceScope,
   type Approval,
   type EffectiveRuleSummary,
+  type VoiceApprovalDecisionRequest,
   type VoiceApprovalDecisionResponse,
+  type VoiceApprovalPromptRequest,
   type VoiceApprovalPromptResponse,
   type VoiceApprovalRefusalCode,
   type VoiceApprovalSentence,
@@ -57,6 +59,30 @@ interface DecisionWindow {
   playbackActive: boolean;
   consumed: boolean;
   inFlight: boolean;
+}
+
+/** A pending Approval a voice session offers to decide by voice. */
+type SpokenPromptRequest = Pick<
+  VoiceApprovalPromptRequest,
+  | "voiceSessionId"
+  | "threadId"
+  | "approvalId"
+  | "digest"
+  | "language"
+  | "fallbackLanguage"
+  | "muted"
+>;
+
+/** Whether a pending Approval may be decided by voice now, and what is read back if so. */
+type PromptCheck =
+  | { kind: "forbidden"; error: "voice_not_allowed_in_thread" | "voice_session_forbidden" }
+  | { kind: "ineligible"; reason: VoiceApprovalRefusalCode; payload: VoiceApprovalPromptResponse }
+  | { kind: "eligible"; language: VoiceSpokenLanguage; sentences: string[]; promptText: string };
+
+/** What a spoken decision came to, with the HTTP status the classic Voice mode answers with. */
+export interface SpokenDecisionOutcome {
+  httpStatus: 200 | 403 | 409;
+  body: VoiceApprovalDecisionResponse;
 }
 
 interface SessionState {
@@ -190,7 +216,11 @@ function normalizeForEcho(text: string): string {
     .trim();
 }
 
-function refusalMessage(reason: VoiceApprovalRefusalCode, language: VoiceSpokenLanguage): string {
+/** What Alfred says when a spoken decision cannot be taken, in the Profile's language. */
+export function refusalMessage(
+  reason: VoiceApprovalRefusalCode,
+  language: VoiceSpokenLanguage,
+): string {
   if (language === "it") {
     switch (reason) {
       case "partial_transcript":
@@ -279,6 +309,14 @@ export function createVoiceApproval(profiles: ProfileAccess, options: VoiceAppro
   const sessions = new Map<string, SessionState>();
   const stopListeners = new Map<string, Set<() => void>>();
   const inFlightApprovals = new Set<string>();
+  /** Told when a window stops taking decisions because its Approval was decided or changed. */
+  const windowListeners = new Map<string, Set<() => void>>();
+
+  function notifyWindowClosed(windowId: string): void {
+    const listeners = windowListeners.get(windowId);
+    windowListeners.delete(windowId);
+    for (const listener of listeners ?? []) listener();
+  }
 
   function isVoiceAllowed(tool: string, profileId: string): boolean {
     if (policyOverrides.get(tool) === false) return false;
@@ -290,6 +328,7 @@ export function createVoiceApproval(profiles: ProfileAccess, options: VoiceAppro
     for (const window of windows.values()) {
       if (window.approvalId === approvalId) {
         window.consumed = true;
+        notifyWindowClosed(window.windowId);
       }
     }
   }
@@ -298,6 +337,7 @@ export function createVoiceApproval(profiles: ProfileAccess, options: VoiceAppro
     for (const window of windows.values()) {
       if (window.profileId === profileId) {
         window.consumed = true;
+        notifyWindowClosed(window.windowId);
       }
     }
   }
@@ -428,34 +468,26 @@ export function createVoiceApproval(profiles: ProfileAccess, options: VoiceAppro
     };
   }
 
-  async function handlePrompt(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const signedIn = voiceAccount(profiles.store, req, res);
-    if (signedIn === undefined) return;
-    const { account, token } = signedIn;
-
-    const parsed = VoiceApprovalPromptRequestSchema.safeParse(await readJson(req, 8192));
-    if (!parsed.success) {
-      sendJson(res, 400, { error: "invalid_voice_approval_prompt" });
-      return;
-    }
-    const data = parsed.data;
-    const threadAgent = profiles.agentOfThread(account.id, data.threadId);
+  /**
+   * Checks whether `profileId` may answer this pending Approval by voice now, and what to read
+   * back. Changes no decision; a destructive or password-bound call stops capture for the session.
+   */
+  function checkPrompt(profileId: string, data: SpokenPromptRequest): PromptCheck {
+    const threadAgent = profiles.agentOfThread(profileId, data.threadId);
     if (
       threadAgent === undefined ||
       threadAgent.trigger === true ||
       threadAgent.delegatedFrom !== undefined
     ) {
-      sendJson(res, 403, { error: "voice_not_allowed_in_thread" });
-      return;
+      return { kind: "forbidden", error: "voice_not_allowed_in_thread" };
     }
 
     const existingSession = sessions.get(data.voiceSessionId);
-    if (existingSession !== undefined && existingSession.profileId !== account.id) {
-      sendJson(res, 403, { error: "voice_session_forbidden" });
-      return;
+    if (existingSession !== undefined && existingSession.profileId !== profileId) {
+      return { kind: "forbidden", error: "voice_session_forbidden" };
     }
     const session: SessionState = existingSession ?? {
-      profileId: account.id,
+      profileId,
       muted: false,
       playbackActive: false,
       blockedForPassword: false,
@@ -464,12 +496,13 @@ export function createVoiceApproval(profiles: ProfileAccess, options: VoiceAppro
     sessions.set(data.voiceSessionId, session);
 
     const language = resolveLanguage(data.language, data.fallbackLanguage);
-    const sendIneligible = (
+    const ineligible = (
       status: Exclude<VoiceApprovalPromptResponse["status"], "eligible">,
       reason: VoiceApprovalRefusalCode,
-      promptText: string,
-    ) => {
-      const payload: VoiceApprovalPromptResponse = {
+    ): PromptCheck => ({
+      kind: "ineligible",
+      reason,
+      payload: {
         eligible: false,
         status,
         captureAllowed: false,
@@ -478,24 +511,17 @@ export function createVoiceApproval(profiles: ProfileAccess, options: VoiceAppro
         threadId: data.threadId,
         digest: data.digest,
         language,
-        promptText,
+        promptText: refusalMessage(reason, language),
         message: refusalMessage(reason, language),
-      };
-      sendJson(res, 200, payload);
-    };
+      },
+    });
 
-    const rawTarget = profiles.store.approvals.pendingFor(account.id, data.approvalId);
+    const rawTarget = profiles.store.approvals.pendingFor(profileId, data.approvalId);
     if (rawTarget === undefined) {
-      if (isOwnerOnlyBlocked(account.id, data.approvalId)) {
-        sendIneligible("owner_only", "owner_only", refusalMessage("owner_only", language));
-        return;
+      if (isOwnerOnlyBlocked(profileId, data.approvalId)) {
+        return ineligible("owner_only", "owner_only");
       }
-      sendIneligible(
-        "unavailable",
-        "approval_unavailable",
-        refusalMessage("approval_unavailable", language),
-      );
-      return;
+      return ineligible("unavailable", "approval_unavailable");
     }
 
     const target = profiles.store.approvals.current(rawTarget);
@@ -504,25 +530,15 @@ export function createVoiceApproval(profiles: ProfileAccess, options: VoiceAppro
       target.requestedBy !== undefined ||
       (target.threadId !== data.threadId && target.delegatedFrom !== data.threadId)
     ) {
-      sendIneligible(
-        "unavailable",
-        "approval_unavailable",
-        refusalMessage("approval_unavailable", language),
-      );
-      return;
+      return ineligible("unavailable", "approval_unavailable");
     }
 
     if (target.digest !== data.digest) {
-      sendIneligible(
-        "unavailable",
-        "approval_mismatch",
-        refusalMessage("approval_mismatch", language),
-      );
-      return;
+      return ineligible("unavailable", "approval_mismatch");
     }
 
     const currentRoute = profiles.store.approvals.route(
-      account.id,
+      profileId,
       target.tool,
       target.risk,
       false,
@@ -538,67 +554,119 @@ export function createVoiceApproval(profiles: ProfileAccess, options: VoiceAppro
     ) {
       session.blockedForPassword = true;
       triggerStopCapture(data.voiceSessionId);
-      sendIneligible(
-        "password_required",
-        "password_required",
-        refusalMessage("password_required", language),
-      );
-      return;
+      return ineligible("password_required", "password_required");
     }
 
     if (
       outdated &&
       currentRoute.ask &&
       currentRoute.deciderId === OWNER_ID &&
-      account.id !== OWNER_ID
+      profileId !== OWNER_ID
     ) {
-      sendIneligible("owner_only", "owner_only", refusalMessage("owner_only", language));
-      return;
+      return ineligible("owner_only", "owner_only");
     }
 
-    const pendingInThread = pendingInForegroundThread(account.id, data.threadId);
+    const pendingInThread = pendingInForegroundThread(profileId, data.threadId);
     if (pendingInThread.length > 1) {
-      sendIneligible(
-        "multiple_pending",
-        "multiple_pending",
-        refusalMessage("multiple_pending", language),
-      );
-      return;
+      return ineligible("multiple_pending", "multiple_pending");
     }
 
-    if (!isVoiceAllowed(target.tool, account.id)) {
-      sendIneligible(
-        "voice_disabled",
-        "voice_disabled",
-        refusalMessage("voice_disabled", language),
-      );
-      return;
+    if (!isVoiceAllowed(target.tool, profileId)) {
+      return ineligible("voice_disabled", "voice_disabled");
     }
 
     if (session.muted) {
       triggerStopCapture(data.voiceSessionId);
-      sendIneligible("muted", "muted", refusalMessage("muted", language));
-      return;
+      return ineligible("muted", "muted");
     }
 
     session.blockedForPassword = false;
-    const policy = policyForTarget(account.id, target);
-    const { sentences: texts, promptText } = buildPromptSentences(
-      target,
+    const policy = policyForTarget(profileId, target);
+    const { sentences, promptText } = buildPromptSentences(target, language, policy.canRemember);
+    return { kind: "eligible", language, sentences, promptText };
+  }
+
+  /**
+   * Opens the decision window once the prompt was read back, if the Approval is still pending and
+   * unchanged. Only the session's latest window is open.
+   */
+  function openWindow(
+    profileId: string,
+    data: SpokenPromptRequest,
+    language: VoiceSpokenLanguage,
+    promptText: string,
+  ):
+    | { kind: "open"; windowId: string; expiresAt: number; expiresInMs: number }
+    | { kind: "unavailable" } {
+    const latest = profiles.store.approvals.pendingFor(profileId, data.approvalId);
+    const latestCurrent =
+      latest === undefined ? undefined : profiles.store.approvals.current(latest);
+    if (
+      latestCurrent === undefined ||
+      latestCurrent.status !== "pending" ||
+      latestCurrent.digest !== data.digest
+    ) {
+      return { kind: "unavailable" };
+    }
+
+    for (const prior of windows.values()) {
+      if (prior.voiceSessionId === data.voiceSessionId) prior.consumed = true;
+    }
+
+    const session = sessions.get(data.voiceSessionId);
+    const createdAt = now();
+    const expiresAt = Math.min(createdAt + decisionWindowMs, Date.parse(latestCurrent.expiresAt));
+    const windowId = `vaw-${randomUUID()}`;
+    windows.set(windowId, {
+      windowId,
+      voiceSessionId: data.voiceSessionId,
+      profileId,
+      threadId: data.threadId,
+      approvalId: data.approvalId,
+      digest: data.digest,
       language,
-      policy.canRemember,
-    );
+      promptText,
+      createdAt,
+      expiresAt,
+      muted: session?.muted ?? false,
+      playbackActive: session?.playbackActive ?? false,
+      consumed: false,
+      inFlight: false,
+    });
+    return { kind: "open", windowId, expiresAt, expiresInMs: Math.max(0, expiresAt - createdAt) };
+  }
+
+  async function handlePrompt(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const signedIn = voiceAccount(profiles.store, req, res);
+    if (signedIn === undefined) return;
+    const { account, token } = signedIn;
+
+    const parsed = VoiceApprovalPromptRequestSchema.safeParse(await readJson(req, 8192));
+    if (!parsed.success) {
+      sendJson(res, 400, { error: "invalid_voice_approval_prompt" });
+      return;
+    }
+    const data = parsed.data;
+    const check = checkPrompt(account.id, data);
+    if (check.kind === "forbidden") {
+      sendJson(res, 403, { error: check.error });
+      return;
+    }
+    if (check.kind === "ineligible") {
+      sendJson(res, 200, check.payload);
+      return;
+    }
+
     const aborted = new AbortController();
     const stop = () => {
       aborted.abort();
     };
     res.once("close", stop);
-
     let synthesizedSentences: VoiceApprovalSentence[];
     try {
       synthesizedSentences = await synthesizeList(
-        texts,
-        language,
+        check.sentences,
+        check.language,
         data.speak !== false,
         aborted.signal,
       );
@@ -616,79 +684,49 @@ export function createVoiceApproval(profiles: ProfileAccess, options: VoiceAppro
       return;
     }
 
-    // Re-check that the Approval is still pending and unchanged after synthesis.
-    const latest = profiles.store.approvals.pendingFor(account.id, data.approvalId);
-    const latestCurrent =
-      latest === undefined ? undefined : profiles.store.approvals.current(latest);
-    if (
-      latestCurrent === undefined ||
-      latestCurrent.status !== "pending" ||
-      latestCurrent.digest !== data.digest
-    ) {
-      sendIneligible(
-        "unavailable",
-        "approval_unavailable",
-        refusalMessage("approval_unavailable", language),
-      );
+    const opened = openWindow(account.id, data, check.language, check.promptText);
+    if (opened.kind === "unavailable") {
+      const message = refusalMessage("approval_unavailable", check.language);
+      sendJson(res, 200, {
+        eligible: false,
+        status: "unavailable",
+        captureAllowed: false,
+        voiceSessionId: data.voiceSessionId,
+        approvalId: data.approvalId,
+        threadId: data.threadId,
+        digest: data.digest,
+        language: check.language,
+        promptText: message,
+        message,
+      } satisfies VoiceApprovalPromptResponse);
       return;
     }
-
-    // Supersede any prior windows for this session so only the latest prompt is active.
-    for (const prior of windows.values()) {
-      if (prior.voiceSessionId === data.voiceSessionId) {
-        prior.consumed = true;
-      }
-    }
-
-    const createdAt = now();
-    const approvalExpiry = Date.parse(latestCurrent.expiresAt);
-    const expiresAt = Math.min(createdAt + decisionWindowMs, approvalExpiry);
-    const windowId = `vaw-${randomUUID()}`;
-    windows.set(windowId, {
-      windowId,
-      voiceSessionId: data.voiceSessionId,
-      profileId: account.id,
-      threadId: data.threadId,
-      approvalId: data.approvalId,
-      digest: data.digest,
-      language,
-      promptText,
-      createdAt,
-      expiresAt,
-      muted: session.muted,
-      playbackActive: session.playbackActive,
-      consumed: false,
-      inFlight: false,
-    });
 
     const response: VoiceApprovalPromptResponse = {
       eligible: true,
       status: "eligible",
       captureAllowed: true,
       voiceSessionId: data.voiceSessionId,
-      windowId,
+      windowId: opened.windowId,
       approvalId: data.approvalId,
       threadId: data.threadId,
       digest: data.digest,
-      language,
-      promptText,
-      expiresAt: new Date(expiresAt).toISOString(),
+      language: check.language,
+      promptText: check.promptText,
+      expiresAt: new Date(opened.expiresAt).toISOString(),
       sentences: synthesizedSentences,
     };
     sendJson(res, 200, response);
   }
 
-  async function handleDecide(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const signedIn = voiceAccount(profiles.store, req, res);
-    if (signedIn === undefined) return;
-    const { account } = signedIn;
-
-    const parsed = VoiceApprovalDecisionRequestSchema.safeParse(await readJson(req, 8192));
-    if (!parsed.success) {
-      sendJson(res, 400, { error: "invalid_voice_approval_decision" });
-      return;
-    }
-    const data = parsed.data;
+  /**
+   * Decides one pending Approval from the Profile's final spoken words in an open decision window.
+   * Classic Voice mode and realtime calls both decide here: one policy and consent path.
+   */
+  async function decideSpoken(
+    profileId: string,
+    data: VoiceApprovalDecisionRequest,
+  ): Promise<SpokenDecisionOutcome> {
     const fallbackLanguage: VoiceSpokenLanguage = data.language === "it" ? "it" : "en";
 
     const refuse = (
@@ -696,73 +734,63 @@ export function createVoiceApproval(profiles: ProfileAccess, options: VoiceAppro
       reason: VoiceApprovalRefusalCode,
       language: VoiceSpokenLanguage = fallbackLanguage,
       clarify = false,
-    ) => {
-      const payload: VoiceApprovalDecisionResponse = {
+    ): SpokenDecisionOutcome => ({
+      httpStatus,
+      body: {
         accepted: false,
         approvalId: data.approvalId,
         reason,
         message: refusalMessage(reason, language),
         ...(clarify ? { clarify: true } : {}),
-      };
-      sendJson(res, httpStatus, payload);
-    };
+      },
+    });
 
     if (!data.isFinal) {
-      refuse(409, "partial_transcript", fallbackLanguage, true);
-      return;
+      return refuse(409, "partial_transcript", fallbackLanguage, true);
     }
     if (data.source !== "asr_final") {
-      refuse(409, "untrusted_source", fallbackLanguage);
-      return;
+      return refuse(409, "untrusted_source", fallbackLanguage);
     }
 
     const window = windows.get(data.windowId);
     if (
       window === undefined ||
-      window.profileId !== account.id ||
+      window.profileId !== profileId ||
       window.voiceSessionId !== data.voiceSessionId ||
       window.threadId !== data.threadId ||
       window.approvalId !== data.approvalId
     ) {
-      refuse(409, "window_unavailable", fallbackLanguage);
-      return;
+      return refuse(409, "window_unavailable", fallbackLanguage);
     }
 
     const language =
       data.language === "en" || data.language === "it" ? data.language : window.language;
     if (window.consumed) {
-      refuse(409, "window_consumed", language);
-      return;
+      return refuse(409, "window_consumed", language);
     }
     if (window.digest !== data.digest) {
-      refuse(409, "approval_mismatch", language);
-      return;
+      return refuse(409, "approval_mismatch", language);
     }
     if (now() >= window.expiresAt) {
       window.consumed = true;
-      refuse(409, "window_expired", language);
-      return;
+      return refuse(409, "window_expired", language);
     }
 
     const session = sessions.get(data.voiceSessionId);
     if (window.muted || session?.muted === true) {
-      refuse(409, "muted", language);
-      return;
+      return refuse(409, "muted", language);
     }
     if (window.playbackActive || session?.playbackActive === true) {
-      refuse(409, "playback_active", language, true);
-      return;
+      return refuse(409, "playback_active", language, true);
     }
 
-    const rawApproval = profiles.store.approvals.pendingFor(account.id, data.approvalId);
+    const rawApproval = profiles.store.approvals.pendingFor(profileId, data.approvalId);
     if (rawApproval === undefined) {
       window.consumed = true;
-      if (isOwnerOnlyBlocked(account.id, data.approvalId)) {
-        refuse(403, "owner_only", language);
-        return;
+      if (isOwnerOnlyBlocked(profileId, data.approvalId)) {
+        return refuse(403, "owner_only", language);
       }
-      refuse(409, "approval_unavailable", language);
-      return;
+      return refuse(409, "approval_unavailable", language);
     }
 
     const approval = profiles.store.approvals.current(rawApproval);
@@ -772,16 +800,14 @@ export function createVoiceApproval(profiles: ProfileAccess, options: VoiceAppro
       (approval.threadId !== data.threadId && approval.delegatedFrom !== data.threadId)
     ) {
       window.consumed = true;
-      refuse(409, "approval_unavailable", language);
-      return;
+      return refuse(409, "approval_unavailable", language);
     }
     if (approval.digest !== data.digest) {
       window.consumed = true;
-      refuse(409, "approval_mismatch", language);
-      return;
+      return refuse(409, "approval_mismatch", language);
     }
 
-    const route = profiles.store.approvals.route(account.id, approval.tool, approval.risk, false, {
+    const route = profiles.store.approvals.route(profileId, approval.tool, approval.risk, false, {
       agentId: approval.agentId ?? MAIN_AGENT_ID,
       arguments: approval.arguments,
     });
@@ -793,44 +819,40 @@ export function createVoiceApproval(profiles: ProfileAccess, options: VoiceAppro
       window.consumed = true;
       if (session !== undefined) session.blockedForPassword = true;
       triggerStopCapture(data.voiceSessionId);
-      refuse(403, "password_required", language);
-      return;
+      return refuse(403, "password_required", language);
     }
-    if (outdated && route.ask && route.deciderId === OWNER_ID && account.id !== OWNER_ID) {
+    if (outdated && route.ask && route.deciderId === OWNER_ID && profileId !== OWNER_ID) {
       window.consumed = true;
-      refuse(403, "owner_only", language);
-      return;
+      return refuse(403, "owner_only", language);
     }
-    if (!isVoiceAllowed(approval.tool, account.id)) {
+    if (!isVoiceAllowed(approval.tool, profileId)) {
       window.consumed = true;
-      refuse(403, "voice_disabled", language);
-      return;
+      return refuse(403, "voice_disabled", language);
     }
 
-    const pendingInThread = pendingInForegroundThread(account.id, data.threadId);
+    const pendingInThread = pendingInForegroundThread(profileId, data.threadId);
     if (pendingInThread.length > 1) {
-      refuse(409, "multiple_pending", language, true);
-      return;
+      return refuse(409, "multiple_pending", language, true);
     }
 
     const normalizedTranscript = normalizeForEcho(data.transcript);
     const normalizedPrompt = normalizeForEcho(window.promptText);
+    // Echo is the prompt heard back, or most of it; the choice it offers is a real answer.
     if (
       normalizedTranscript.length > 0 &&
       (normalizedTranscript === normalizedPrompt ||
-        (normalizedTranscript.length >= 16 && normalizedPrompt.includes(normalizedTranscript)))
+        (normalizedTranscript.length >= Math.max(16, normalizedPrompt.length / 2) &&
+          normalizedPrompt.includes(normalizedTranscript)))
     ) {
-      refuse(409, "ambiguous_utterance", language, true);
-      return;
+      return refuse(409, "ambiguous_utterance", language, true);
     }
 
     const spokenDecision = parseSpokenApprovalDecision(data.transcript);
     if (!spokenDecision.ok) {
-      refuse(409, spokenDecision.reason, language, true);
-      return;
+      return refuse(409, spokenDecision.reason, language, true);
     }
 
-    const policy = policyForTarget(account.id, approval);
+    const policy = policyForTarget(profileId, approval);
     if (spokenDecision.preference === "remember" && !policy.canRemember) {
       const msg = rememberForbiddenExplanation(
         policy.rememberUnavailableReason,
@@ -840,26 +862,27 @@ export function createVoiceApproval(profiles: ProfileAccess, options: VoiceAppro
         data.speak === true
           ? await synthesizeBestEffort([msg], spokenDecision.language)
           : undefined;
-      sendJson(res, 409, {
-        accepted: false,
-        approvalId: data.approvalId,
-        reason: "remember_forbidden",
-        message: msg,
-        clarify: true,
-        ...(sentences === undefined ? {} : { sentences }),
-      } satisfies VoiceApprovalDecisionResponse);
-      return;
+      return {
+        httpStatus: 409,
+        body: {
+          accepted: false,
+          approvalId: data.approvalId,
+          reason: "remember_forbidden",
+          message: msg,
+          clarify: true,
+          ...(sentences === undefined ? {} : { sentences }),
+        },
+      };
     }
 
     if (window.inFlight || inFlightApprovals.has(data.approvalId)) {
-      refuse(409, "window_consumed", language);
-      return;
+      return refuse(409, "window_consumed", language);
     }
 
     window.inFlight = true;
     inFlightApprovals.add(data.approvalId);
     try {
-      await answerApproval(profiles, account.id, {
+      await answerApproval(profiles, profileId, {
         requestId: data.windowId,
         approvalId: data.approvalId,
         digest: data.digest,
@@ -876,8 +899,8 @@ export function createVoiceApproval(profiles: ProfileAccess, options: VoiceAppro
       let message: string;
       if (spokenDecision.preference === "remember") {
         const viewerPrefs = profiles.store.approvals.actionPreferences({
-          id: account.id,
-          owner: account.id === OWNER_ID,
+          id: profileId,
+          owner: profileId === OWNER_ID,
         });
         savedPreference = viewerPrefs.find(
           (pref) =>
@@ -918,39 +941,52 @@ export function createVoiceApproval(profiles: ProfileAccess, options: VoiceAppro
         message,
         ...(sentences === undefined ? {} : { sentences }),
       };
-      sendJson(res, 200, payload);
+      return { httpStatus: 200, body: payload };
     } catch (error) {
       if (error instanceof ApprovalRefusal) {
         if (error.code === "approval_password_required") {
           window.consumed = true;
-          refuse(403, "password_required", language);
-          return;
+          return refuse(403, "password_required", language);
         }
         if (error.code === "approval_mismatch") {
           window.consumed = true;
-          refuse(409, "approval_mismatch", language);
-          return;
+          return refuse(409, "approval_mismatch", language);
         }
         if (error.code === "approval_standing_unavailable") {
           const msg = rememberForbiddenExplanation(undefined, spokenDecision.language);
-          sendJson(res, 409, {
-            accepted: false,
-            approvalId: data.approvalId,
-            reason: "remember_forbidden",
-            message: msg,
-            clarify: true,
-          } satisfies VoiceApprovalDecisionResponse);
-          return;
+          return {
+            httpStatus: 409,
+            body: {
+              accepted: false,
+              approvalId: data.approvalId,
+              reason: "remember_forbidden",
+              message: msg,
+              clarify: true,
+            },
+          };
         }
         window.consumed = true;
-        refuse(409, "approval_unavailable", language);
-        return;
+        return refuse(409, "approval_unavailable", language);
       }
       throw error;
     } finally {
       window.inFlight = false;
       inFlightApprovals.delete(data.approvalId);
     }
+  }
+
+  async function handleDecide(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const signedIn = voiceAccount(profiles.store, req, res);
+    if (signedIn === undefined) return;
+    const { account } = signedIn;
+
+    const parsed = VoiceApprovalDecisionRequestSchema.safeParse(await readJson(req, 8192));
+    if (!parsed.success) {
+      sendJson(res, 400, { error: "invalid_voice_approval_decision" });
+      return;
+    }
+    const outcome = await decideSpoken(account.id, parsed.data);
+    sendJson(res, outcome.httpStatus, outcome.body);
   }
 
   async function handleState(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -1569,6 +1605,49 @@ export function createVoiceApproval(profiles: ProfileAccess, options: VoiceAppro
     handleRules,
     canStartCapture,
     onStopCapture,
+    checkPrompt,
+    openWindow,
+    decideSpoken,
+    /** Calls `listener` once if the window closes because its Approval was decided or changed. */
+    onWindowClosed(windowId: string, listener: () => void): () => void {
+      const set = windowListeners.get(windowId) ?? new Set<() => void>();
+      set.add(listener);
+      windowListeners.set(windowId, set);
+      return () => {
+        set.delete(listener);
+        if (set.size === 0 && windowListeners.get(windowId) === set)
+          windowListeners.delete(windowId);
+      };
+    },
+    /** A realtime call began: password-bound Approvals stop its capture from now on. */
+    beginSession(voiceSessionId: string, profileId: string, muted: boolean): void {
+      sessions.set(voiceSessionId, {
+        profileId,
+        muted,
+        playbackActive: false,
+        blockedForPassword: false,
+      });
+    },
+    /** Records a realtime call's microphone state; muting stops its open decision window. */
+    setSessionMuted(voiceSessionId: string, profileId: string, muted: boolean): void {
+      const session = sessions.get(voiceSessionId);
+      if (session === undefined || session.profileId !== profileId) return;
+      session.muted = muted;
+      for (const window of windows.values()) {
+        if (window.voiceSessionId === voiceSessionId) window.muted = muted;
+      }
+    },
+    /** The call ended or left the decision: its windows take no more decisions. */
+    endSession(voiceSessionId: string): void {
+      for (const window of windows.values()) {
+        if (window.voiceSessionId === voiceSessionId) {
+          window.consumed = true;
+          windowListeners.delete(window.windowId);
+        }
+      }
+      sessions.delete(voiceSessionId);
+      stopListeners.delete(voiceSessionId);
+    },
     onApprovalResolved: invalidateWindowsForApproval,
     setVoiceAllowed(tool: string, allowed: boolean) {
       policyOverrides.set(tool, allowed);
@@ -1580,6 +1659,7 @@ export function createVoiceApproval(profiles: ProfileAccess, options: VoiceAppro
       sessions.clear();
       stopListeners.clear();
       inFlightApprovals.clear();
+      windowListeners.clear();
     },
   };
 }
