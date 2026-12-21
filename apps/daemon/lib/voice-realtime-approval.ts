@@ -1,5 +1,16 @@
 import type { Approval, VoiceApprovalRefusalCode, VoiceSpokenLanguage } from "@alfred/protocol";
-import { spokenRefusal, type VoiceApprovalController } from "./voice-approval.ts";
+import { refusalMessage, type VoiceApprovalController } from "./voice-approval.ts";
+
+/** Why a spoken decision ended, as the `approval_window` frame reports it. */
+export type DecisionEnd =
+  | VoiceApprovalRefusalCode
+  | "decided"
+  | "decided_elsewhere"
+  | "refused"
+  | "cancelled"
+  | "call_ended"
+  | "safety_stop"
+  | "ended";
 
 export interface RealtimeDecisionOptions {
   approvals: VoiceApprovalController;
@@ -49,6 +60,8 @@ export function createRealtimeDecision(options: RealtimeDecisionOptions) {
       };
   let phase: Phase = { kind: "idle" };
   let closed = false;
+  /** A spoken decision is being checked: further words wait for its outcome. */
+  let deciding = false;
   /** The phase now: a tap, mute or cancel may change it while words are spoken. */
   const current = (): Phase => phase;
   const isClosed = () => closed;
@@ -61,7 +74,7 @@ export function createRealtimeDecision(options: RealtimeDecisionOptions) {
   });
 
   /** Ends the decision; nothing more is decided by voice for it. */
-  const finish = (reason: string) => {
+  const finish = (reason: DecisionEnd) => {
     if (phase.kind === "idle") return;
     const { approval } = phase;
     if (phase.kind === "open") {
@@ -75,7 +88,7 @@ export function createRealtimeDecision(options: RealtimeDecisionOptions) {
 
   /** Ends the decision, says why, then lets ordinary dialogue resume. */
   const finishSaying = async (
-    reason: string,
+    reason: DecisionEnd,
     message: string | undefined,
     language: VoiceSpokenLanguage,
   ) => {
@@ -148,7 +161,7 @@ export function createRealtimeDecision(options: RealtimeDecisionOptions) {
       if (opened.kind === "unavailable") {
         await finishSaying(
           "approval_unavailable",
-          spokenRefusal("approval_unavailable", check.language),
+          refusalMessage("approval_unavailable", check.language),
           check.language,
         );
         return true;
@@ -163,7 +176,7 @@ export function createRealtimeDecision(options: RealtimeDecisionOptions) {
       const timer = setTimeout(() => {
         void finishSaying(
           "window_expired",
-          spokenRefusal("window_expired", check.language),
+          refusalMessage("window_expired", check.language),
           check.language,
         );
       }, opened.expiresInMs);
@@ -193,21 +206,26 @@ export function createRealtimeDecision(options: RealtimeDecisionOptions) {
      * decides; words over the read-back decide nothing.
      */
     async hear(transcript: string, language: VoiceSpokenLanguage): Promise<void> {
-      if (phase.kind !== "open") return;
+      if (phase.kind !== "open" || deciding) return;
       const { approval, windowId } = phase;
       // This decision closes the window itself: that is not a decision made elsewhere.
       phase.unsubscribe();
-      const outcome = await approvals.decideSpoken(profileId, {
-        voiceSessionId: callId,
-        windowId,
-        threadId,
-        approvalId: approval.id,
-        digest: approval.digest,
-        transcript,
-        isFinal: true,
-        source: "asr_final",
-        language,
-      });
+      deciding = true;
+      const outcome = await approvals
+        .decideSpoken(profileId, {
+          voiceSessionId: callId,
+          windowId,
+          threadId,
+          approvalId: approval.id,
+          digest: approval.digest,
+          transcript,
+          isFinal: true,
+          source: "asr_final",
+          language,
+        })
+        .finally(() => {
+          deciding = false;
+        });
       const decided = outcome.body;
       options.send({
         type: "approval_decision",
@@ -215,7 +233,8 @@ export function createRealtimeDecision(options: RealtimeDecisionOptions) {
         threadId,
         toolLabel: approval.toolLabel,
       });
-      const spokenIn = decided.message.length > 0 ? language : phase.language;
+      // Answered in the language the Profile spoke; the window may have closed meanwhile.
+      const spokenIn = language;
       if (decided.accepted) {
         await finishSaying("decided", decided.message, spokenIn);
         return;
@@ -243,13 +262,13 @@ export function createRealtimeDecision(options: RealtimeDecisionOptions) {
     setMuted(muted: boolean): void {
       approvals.setSessionMuted(callId, profileId, muted);
       if (muted && phase.kind !== "idle") {
-        finish("muted" satisfies VoiceApprovalRefusalCode);
+        finish("muted");
         options.onDone();
       }
     },
 
     /** The Profile cancelled the work or stopped the call: the decision ends unanswered. */
-    abandon(reason: string): void {
+    abandon(reason: DecisionEnd): void {
       if (phase.kind === "idle") return;
       finish(reason);
       options.onDone();

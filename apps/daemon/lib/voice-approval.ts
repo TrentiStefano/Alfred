@@ -217,14 +217,10 @@ function normalizeForEcho(text: string): string {
 }
 
 /** What Alfred says when a spoken decision cannot be taken, in the Profile's language. */
-export function spokenRefusal(
+export function refusalMessage(
   reason: VoiceApprovalRefusalCode,
   language: VoiceSpokenLanguage,
 ): string {
-  return refusalMessage(reason, language);
-}
-
-function refusalMessage(reason: VoiceApprovalRefusalCode, language: VoiceSpokenLanguage): string {
   if (language === "it") {
     switch (reason) {
       case "partial_transcript":
@@ -1619,6 +1615,8 @@ export function createVoiceApproval(profiles: ProfileAccess, options: VoiceAppro
       windowListeners.set(windowId, set);
       return () => {
         set.delete(listener);
+        if (set.size === 0 && windowListeners.get(windowId) === set)
+          windowListeners.delete(windowId);
       };
     },
     /** A realtime call began: password-bound Approvals stop its capture from now on. */

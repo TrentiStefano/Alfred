@@ -581,8 +581,10 @@ export function createVoiceRealtimeEndpoint(
               void spokenDecision.hear(said, language);
               return [];
             }
-            // Cancelling the work or ending the call leaves the decision unanswered.
-            if (controlled.kind !== "stop_playback") spokenDecision.abandon(controlled.kind);
+            // Cancelling the work or ending the call leaves the decision unanswered; "stop
+            // talking" and a cancel with nothing to cancel leave it open.
+            if (controlled.kind === "cancel") spokenDecision.abandon("cancelled");
+            if (controlled.kind === "end_call") spokenDecision.abandon("call_ended");
           }
           if (controlled.kind !== "none") {
             if (controlled.kind !== "stop_playback") quiet = false;

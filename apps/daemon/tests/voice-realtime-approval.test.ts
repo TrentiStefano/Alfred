@@ -330,4 +330,58 @@ describe("Hands-free Approvals in a realtime call (#229)", { timeout: 30_000 }, 
     expect(call.ofType("approval_decision")).toHaveLength(0);
     expect(profiles.store.demoNotes.list("owner")).toEqual([]);
   });
+
+  it("offers the one-time choice when remembering is not allowed, and approves once without a second window", async () => {
+    const engine = await startFakeRealtime();
+    cleanups.push(() => engine.close());
+    const profiles = piProfiles(
+      toolRuns({ name: "alfred_save_note", arguments: { text: "Buy milk" } }, 1),
+    );
+    const call = await startCall(profiles, engine);
+
+    engine.utter("Save a note to buy milk", "u1");
+    await expect.poll(() => call.windowStates()).toContain("open");
+    engine.utter("Approve it and don't ask me again for this action", "u2");
+    await expect.poll(() => call.ofType("approval_decision").length).toBe(1);
+    expect(call.ofType("approval_decision")[0]).toMatchObject({
+      accepted: false,
+      reason: "remember_forbidden",
+      clarify: true,
+    });
+    expect(call.windowStates().at(-1)).toBe("open");
+
+    engine.utter("Approve", "u3");
+    await expect.poll(() => call.ofType("approval_decision").length).toBe(2);
+    expect(call.ofType("approval_decision")[1]).toMatchObject({
+      accepted: true,
+      decision: "approve",
+    });
+    await expect.poll(() => call.ofType("work_result").length).toBe(1);
+    expect(profiles.store.demoNotes.list("owner")).toEqual(["Buy milk"]);
+    expect(call.ofType("approval_window").filter((frame) => frame.state === "open")).toHaveLength(
+      1,
+    );
+  });
+
+  it("cancels the pending Approval with the work when the Profile says cancel that", async () => {
+    const engine = await startFakeRealtime();
+    cleanups.push(() => engine.close());
+    const profiles = piProfiles(
+      toolRuns({ name: "alfred_save_note", arguments: { text: "Buy milk" } }, 1),
+    );
+    const call = await startCall(profiles, engine);
+
+    engine.utter("Save a note to buy milk", "u1");
+    await expect.poll(() => call.windowStates()).toContain("open");
+    const open = call.ofType("approval_window").find((frame) => frame.state === "open");
+    engine.utter("Cancel that", "u2");
+    await expect.poll(() => call.windowStates().at(-1)).toBe("closed");
+    expect(call.ofType("approval_window").at(-1)).toMatchObject({ reason: "cancelled" });
+    expect(call.ofType("transcript_final").at(-1)).toMatchObject({ route: "control" });
+    await expect
+      .poll(() => profiles.store.approvals.waiting("owner").map((approval) => approval.id))
+      .not.toContain(open?.approvalId);
+    expect(call.ofType("approval_decision")).toHaveLength(0);
+    expect(profiles.store.demoNotes.list("owner")).toEqual([]);
+  });
 });

@@ -50,4 +50,4 @@ A realtime call decides Approvals through the same consent path as classic **Voi
 6. A `destructive` or password-bound call never opens a window: capture stops with a `password_required` safety stop, and the password is entered on screen.
 7. After "Stop talking", nothing is read back until the Profile speaks again: the decision waits on screen. An engine that cannot speak exact words has no hands-free decisions; the **Approval** is announced and decided by touch.
 
-Limits: a read-back counts as heard once the engine accepted it, not once the device finished playing it. Only the first of several pending **Approvals** is offered, and with more than one waiting, the existing `multiple_pending` refusal asks the Profile to tap.
+Limits: a read-back counts as heard once the engine accepted it, not once the device finished playing it, so the decision window (20 s) starts while the read-back may still be playing. The prompt echo check refuses the read-back heard back. Only the first of several pending **Approvals** is offered, and with more than one waiting, the existing `multiple_pending` refusal asks the Profile to tap.
