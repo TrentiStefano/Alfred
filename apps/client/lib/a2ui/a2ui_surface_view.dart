@@ -32,6 +32,11 @@ class A2uiSurfaceController extends ChangeNotifier {
   final Map<String, Set<int>> expandedAccordionItems = <String, Set<int>>{};
   final Map<String, A2uiTableState> tableStates = <String, A2uiTableState>{};
 
+  /// Items the Profile selected on this device, by component id. Local to this
+  /// device: it is never written to the Surface and is what spoken references
+  /// such as "these two" resolve against.
+  final Map<String, Set<String>> selections = <String, Set<String>>{};
+
   Map<String, Object?> get surface => _surface;
   Map<String, Object?> get dataModel => _dataModel;
 
@@ -48,6 +53,7 @@ class A2uiSurfaceController extends ChangeNotifier {
       tabIndices.clear();
       expandedAccordionItems.clear();
       tableStates.clear();
+      selections.clear();
       _surface = nextSurface;
       _dataModel = deepCopyMap(incoming);
       _lastServerDataModel = deepCopyMap(incoming);
@@ -91,6 +97,30 @@ class A2uiSurfaceController extends ChangeNotifier {
       expanded.add(index);
     }
     notifyListeners();
+  }
+
+  void toggleSelection(String componentId, String itemId) {
+    final Set<String> selected = selections.putIfAbsent(
+      componentId,
+      () => <String>{},
+    );
+    if (!selected.remove(itemId)) selected.add(itemId);
+    notifyListeners();
+  }
+
+  /// A stable id for each table row: its own `id` when it has one, else `#index`.
+  static List<String> tableRowIds(List<Map<String, Object?>> rows) {
+    return <String>[
+      for (int i = 0; i < rows.length; i++)
+        switch (rows[i]['id']) {
+          final String own when own.isNotEmpty => own,
+          final num own =>
+            own is int || own == own.truncate()
+                ? own.truncate().toString()
+                : own.toString(),
+          _ => '#$i',
+        },
+    ];
   }
 
   void setTableState(String componentId, A2uiTableState state) {
@@ -859,6 +889,9 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
           tableState: _controller.tableStates[id] ?? const A2uiTableState(),
           onTableStateChanged: (A2uiTableState next) =>
               _controller.setTableState(id, next),
+          rowIds: A2uiSurfaceController.tableRowIds(rows),
+          selectedRowIds: _controller.selections[id] ?? const <String>{},
+          onToggleRow: (String rowId) => _controller.toggleSelection(id, rowId),
         );
 
       case 'Chart':

@@ -248,6 +248,10 @@ class VoiceInput extends ChangeNotifier {
   bool _streamDone = false;
   bool _draining = false;
   bool _drainingRealtime = false;
+  bool _realtimeReady = false;
+  int _surfaceViewSeq = 0;
+  bool _hasSurfaceView = false;
+  Map<String, Object?>? _surfaceShown;
   Completer<void>? _drainWaiter;
   WebSocketChannel? _socket;
   StreamSubscription<Object?>? _subscription;
@@ -340,6 +344,30 @@ class VoiceInput extends ChangeNotifier {
     );
   }
 
+  /// Tells a realtime call what this device shows of the Thread's Surfaces
+  /// (`null` when none is visible) so spoken references such as "the second
+  /// one" mean what is on this screen. The view is local to this call: it holds
+  /// ids, order, filters and selection, never typed field values.
+  void reportSurfaceView(Map<String, Object?>? shown) {
+    if (_hasSurfaceView && jsonEncode(shown) == jsonEncode(_surfaceShown)) {
+      return;
+    }
+    _hasSurfaceView = true;
+    _surfaceShown = shown;
+    _sendSurfaceView();
+  }
+
+  void _sendSurfaceView() {
+    if (!realtimeCall || !_realtimeReady || !_hasSurfaceView) return;
+    _socket?.sink.add(
+      jsonEncode(<String, Object?>{
+        'type': 'surface_view',
+        'seq': ++_surfaceViewSeq,
+        'shown': _surfaceShown,
+      }),
+    );
+  }
+
   void _flushAudioPlayback() {
     if (_audio case final DuplexVoiceAudio duplex) {
       duplex.flushPlayback();
@@ -351,6 +379,8 @@ class VoiceInput extends ChangeNotifier {
   Future<void> _openRealtimeCall() async {
     final int captureRun = ++_captureRun;
     realtimeCall = true;
+    _realtimeReady = false;
+    _surfaceViewSeq = 0;
     _stage = _Stage.opening;
     error = null;
     preview = '';
@@ -433,6 +463,8 @@ class VoiceInput extends ChangeNotifier {
         case 'ready':
           playbackEpoch = (event['playbackEpoch'] as num?)?.toInt() ?? 0;
           _stage = muted || safetyPaused ? _Stage.paused : _Stage.listening;
+          _realtimeReady = true;
+          _sendSurfaceView();
           notifyListeners();
         case 'transcript_partial':
           if (event['text'] case final String text) {
@@ -1838,6 +1870,9 @@ class VoiceInput extends ChangeNotifier {
     _stage = _Stage.idle;
     handsFree = false;
     realtimeCall = false;
+    _realtimeReady = false;
+    _hasSurfaceView = false;
+    _surfaceShown = null;
     muted = false;
     safetyStopReason = null;
     _approvalHeld = false;

@@ -348,6 +348,9 @@ class A2uiTable extends StatefulWidget {
     this.emptyText,
     this.tableState,
     this.onTableStateChanged,
+    this.rowIds,
+    this.selectedRowIds = const <String>{},
+    this.onToggleRow,
   });
 
   final List<A2uiTableColumn> columns;
@@ -357,6 +360,50 @@ class A2uiTable extends StatefulWidget {
   final String? emptyText;
   final A2uiTableState? tableState;
   final ValueChanged<A2uiTableState>? onTableStateChanged;
+
+  /// A stable id for each of [rows], in the same order, so a tapped row can be
+  /// selected and spoken about ("the second one").
+  final List<String>? rowIds;
+  final Set<String> selectedRowIds;
+  final ValueChanged<String>? onToggleRow;
+
+  /// The indexes into [rows] of the rows [state] shows, in display order:
+  /// filtered by the query, then sorted by the chosen column.
+  static List<int> visibleRowIndexes(
+    List<Map<String, Object?>> rows,
+    List<A2uiTableColumn> columns,
+    A2uiTableState state,
+  ) {
+    final String query = state.filterQuery.trim().toLowerCase();
+    final List<int> filtered = <int>[
+      for (int i = 0; i < rows.length; i++)
+        if (query.isEmpty ||
+            columns.any((A2uiTableColumn col) {
+              final Object? cell = rows[i][col.key];
+              return cell != null &&
+                  cell.toString().toLowerCase().contains(query);
+            }))
+          i,
+    ];
+    final String? sortKey = state.sortKey;
+    if (sortKey == null) return filtered;
+    // A stable sort: equal cells keep their stored order.
+    return List<int>.of(filtered)..sort((int a, int b) {
+      final int cmp = _compareCells(rows[a][sortKey], rows[b][sortKey]);
+      final int directed = state.sortAscending ? cmp : -cmp;
+      return directed != 0 ? directed : a.compareTo(b);
+    });
+  }
+
+  static int _compareCells(Object? a, Object? b) {
+    if (a == null && b == null) return 0;
+    if (a == null) return -1;
+    if (b == null) return 1;
+    final num? aNum = a is num ? a : num.tryParse(a.toString());
+    final num? bNum = b is num ? b : num.tryParse(b.toString());
+    if (aNum != null && bNum != null) return aNum.compareTo(bNum);
+    return a.toString().toLowerCase().compareTo(b.toString().toLowerCase());
+  }
 
   @override
   State<A2uiTable> createState() => _A2uiTableState();
@@ -410,50 +457,18 @@ class _A2uiTableState extends State<A2uiTable> {
     }
   }
 
-  List<Map<String, Object?>> _visibleRows() {
-    final A2uiTableState state = _state;
-    final String query = state.filterQuery.trim().toLowerCase();
-    final List<Map<String, Object?>> filtered = query.isEmpty
-        ? List<Map<String, Object?>>.of(widget.rows)
-        : widget.rows
-              .where((Map<String, Object?> row) {
-                return widget.columns.any((A2uiTableColumn col) {
-                  final Object? cell = row[col.key];
-                  return cell != null &&
-                      cell.toString().toLowerCase().contains(query);
-                });
-              })
-              .toList(growable: false);
-
-    final String? sortKey = state.sortKey;
-    if (sortKey == null) return filtered;
-
-    final List<Map<String, Object?>> sorted = List<Map<String, Object?>>.of(
-      filtered,
-    );
-    sorted.sort((Map<String, Object?> a, Map<String, Object?> b) {
-      final int cmp = _compareCells(a[sortKey], b[sortKey]);
-      return state.sortAscending ? cmp : -cmp;
-    });
-    return sorted;
-  }
-
-  static int _compareCells(Object? a, Object? b) {
-    if (a == null && b == null) return 0;
-    if (a == null) return -1;
-    if (b == null) return 1;
-    final num? aNum = a is num ? a : num.tryParse(a.toString());
-    final num? bNum = b is num ? b : num.tryParse(b.toString());
-    if (aNum != null && bNum != null) return aNum.compareTo(bNum);
-    return a.toString().toLowerCase().compareTo(b.toString().toLowerCase());
-  }
+  List<int> _visibleIndexes() =>
+      A2uiTable.visibleRowIndexes(widget.rows, widget.columns, _state);
 
   @override
   Widget build(BuildContext context) {
     final AlfredTokens tokens = context.tokens;
     final TextTheme textTheme = Theme.of(context).textTheme;
     final A2uiTableState state = _state;
-    final List<Map<String, Object?>> visible = _visibleRows();
+    final List<int> visible = _visibleIndexes();
+    final List<String>? rowIds = widget.rowIds;
+    final ValueChanged<String>? onToggleRow = widget.onToggleRow;
+    final bool selectable = rowIds != null && onToggleRow != null;
 
     return Container(
       decoration: BoxDecoration(
@@ -513,6 +528,7 @@ class _A2uiTableState extends State<A2uiTable> {
                       dataRowMaxHeight: 48,
                       horizontalMargin: 12,
                       columnSpacing: 16,
+                      showCheckboxColumn: false,
                       headingTextStyle: textTheme.labelMedium?.copyWith(
                         color: tokens.textSecondary,
                         fontWeight: FontWeight.w600,
@@ -551,11 +567,22 @@ class _A2uiTableState extends State<A2uiTable> {
                           ),
                       ],
                       rows: <DataRow>[
-                        for (final Map<String, Object?> row in visible)
+                        for (final int index in visible)
                           DataRow(
+                            selected:
+                                selectable &&
+                                widget.selectedRowIds.contains(rowIds[index]),
+                            onSelectChanged: selectable
+                                ? (_) => onToggleRow(rowIds[index])
+                                : null,
                             cells: <DataCell>[
                               for (final A2uiTableColumn col in widget.columns)
-                                DataCell(Text(row[col.key]?.toString() ?? '')),
+                                DataCell(
+                                  Text(
+                                    widget.rows[index][col.key]?.toString() ??
+                                        '',
+                                  ),
+                                ),
                             ],
                           ),
                       ],

@@ -112,7 +112,8 @@ export function stripControlText(text: string): string {
   return text.replace(CONTROL_ELEMENT, " ").replace(CONTROL_TEXT, " ").replace(/\s+/gu, " ").trim();
 }
 
-function words(text: string): string[] {
+/** Lowercase, accent-free words of a transcript. */
+export function words(text: string): string[] {
   return text
     .toLowerCase()
     .normalize("NFKD")

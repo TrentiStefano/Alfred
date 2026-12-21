@@ -1620,7 +1620,16 @@ export async function createPiDurableAgentRuntime(
         readOnlyMessage:
           "This Thread is read-only: it shows the questions the Main Agent delegated.",
         promptText: input.text,
-        ...(input.spoken === true ? { agentNote: SPOKEN_REQUEST_NOTE } : {}),
+        ...(input.spoken === true || input.contextNote !== undefined
+          ? {
+              agentNote: [
+                input.spoken === true ? SPOKEN_REQUEST_NOTE : undefined,
+                input.contextNote,
+              ]
+                .filter((note) => note !== undefined)
+                .join("\n\n"),
+            }
+          : {}),
         entryKind: ALFRED_OWNER_ENTRY_KIND,
         // The Thread shows what the Owner said and sent; the note is only for the Agent.
         entryData: (hasNote) =>

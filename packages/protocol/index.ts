@@ -445,3 +445,16 @@ export {
   type VoiceProvidersState,
   type VoiceSafetyStopReason,
 } from "./lib/voice-provider.ts";
+export {
+  VoiceSurfaceItemIdSchema,
+  VoiceSurfaceListKindSchema,
+  VoiceSurfaceListViewSchema,
+  VoiceSurfaceTabViewSchema,
+  VoiceSurfaceViewFrameSchema,
+  VoiceSurfaceViewSchema,
+  type VoiceSurfaceListKind,
+  type VoiceSurfaceListView,
+  type VoiceSurfaceTabView,
+  type VoiceSurfaceView,
+  type VoiceSurfaceViewFrame,
+} from "./lib/voice-surface.ts";

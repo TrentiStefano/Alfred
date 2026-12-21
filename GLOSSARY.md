@@ -75,6 +75,10 @@ A continuous foreground call in an interactive **Thread** where speech and full-
 An interactive A2UI interface that an **Agent** renders inside a **Thread** (inline or expanded) and keeps updated across the **Profile**'s devices.
 _Avoid_: canvas, widget, artifact
 
+**Surface view**:
+What one device shows of a **Surface** during a call: the tab, the order of the visible items, filters, sort and selection. It is local to that device and call, never part of the **Surface**, and lets "the second one" mean what the Profile could see.
+_Avoid_: layout, local state
+
 ### Data and integrations
 
 **Shopping List**:

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:alfred_client/a2ui/a2ui_surface_view.dart';
 import 'package:alfred_client/agent_appearance.dart';
 import 'package:alfred_client/voice_audio.dart';
 import 'package:alfred_client/voice_input.dart';
@@ -545,4 +546,162 @@ void main() {
       },
     );
   }
+
+  group('realtime Voice mode reports what the device shows', () {
+    final Map<String, Object?> tasks = <String, Object?>{
+      'surfaceId': 'tasks',
+      'root': 'table',
+      'components': <Object?>[
+        <String, Object?>{
+          'id': 'table',
+          'component': 'Table',
+          'columns': <Object?>[
+            <String, Object?>{'key': 'title', 'label': 'Title'},
+          ],
+          'rows': <Object?>[
+            <String, Object?>{'id': 't-1', 'title': 'Pay the invoice'},
+            <String, Object?>{'id': 't-2', 'title': 'Book the dentist'},
+          ],
+        },
+      ],
+      'dataModel': <String, Object?>{},
+    };
+
+    Future<(_DuplexSocket, VoiceInput)> openCall() async {
+      final _DuplexSocket socket = _DuplexSocket()..attachTap();
+      addTearDown(socket.dispose);
+      final VoiceInput voice = VoiceInput.available(
+        daemon: Uri.parse('http://127.0.0.1:8080'),
+        token: 'owner-tok',
+        httpClient: MockClient(
+          (_) async => http.Response(
+            jsonEncode(<String, Object?>{
+              'dictation': true,
+              'conversation': true,
+              'realtime': true,
+            }),
+            200,
+          ),
+        ),
+        audio: _FakeDuplexAudio(),
+        channelFactory: (_) => socket,
+        onFinal: (_) {},
+        onVoiceTurn: (_) => 'req-1',
+        onDraft: (_) {},
+      )!;
+      addTearDown(voice.dispose);
+      await voice.checkAvailability();
+      await voice.start(handsFree: true);
+      return (socket, voice);
+    }
+
+    List<Map<String, Object?>> views(_DuplexSocket socket) =>
+        <Map<String, Object?>>[
+          for (final Object? sent in socket.clientSent)
+            if (sent is String &&
+                jsonDecode(sent) is Map<String, Object?> &&
+                (jsonDecode(sent) as Map<String, Object?>)['type'] ==
+                    'surface_view')
+              jsonDecode(sent) as Map<String, Object?>,
+        ];
+
+    test(
+      'sends the view only once the call is ready, then only changes',
+      () async {
+        final (_DuplexSocket socket, VoiceInput voice) = await openCall();
+        voice.reportSurfaceView(<String, Object?>{'surfaceId': 'tasks'});
+        expect(views(socket), isEmpty);
+
+        socket.sendFromServer(<String, Object?>{
+          'type': 'ready',
+          'playbackEpoch': 0,
+        });
+        await Future<void>.delayed(Duration.zero);
+        expect(views(socket), hasLength(1));
+        expect(views(socket).single['seq'], 1);
+        expect(
+          (views(socket).single['shown']! as Map<String, Object?>)['surfaceId'],
+          'tasks',
+        );
+
+        voice.reportSurfaceView(<String, Object?>{'surfaceId': 'tasks'});
+        expect(views(socket), hasLength(1));
+        voice.reportSurfaceView(null);
+        expect(views(socket), hasLength(2));
+        expect(views(socket).last, <String, Object?>{
+          'type': 'surface_view',
+          'seq': 2,
+          'shown': null,
+        });
+      },
+    );
+
+    for (final ({String label, Size size}) viewport
+        in <({String label, Size size})>[
+          (label: 'desktop 1280x800', size: const Size(1280, 800)),
+          (label: 'iPhone 390x844', size: const Size(390, 844)),
+        ]) {
+      testWidgets(
+        'docked Surface reports its order and a tapped selection, and none once dismissed on ${viewport.label}',
+        (WidgetTester tester) async {
+          tester.view.physicalSize = viewport.size;
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(tester.view.resetPhysicalSize);
+          addTearDown(tester.view.resetDevicePixelRatio);
+          final (_DuplexSocket socket, VoiceInput voice) = await openCall();
+          socket.sendFromServer(<String, Object?>{
+            'type': 'ready',
+            'playbackEpoch': 0,
+          });
+          final A2uiSurfaceController controller = A2uiSurfaceController(tasks);
+          addTearDown(controller.dispose);
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: VoiceModeScreen(
+                voice: voice,
+                agent: const AgentAppearance(
+                  name: 'Alfred',
+                  avatar: AgentAvatar.solo,
+                  ink: AgentInk.blue,
+                ),
+                onEnd: voice.cancel,
+                surfaces: <VoiceSurfaceEntry>[
+                  VoiceSurfaceEntry(
+                    id: 'tasks',
+                    title: 'Tasks',
+                    controller: controller,
+                  ),
+                ],
+              ),
+            ),
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 50));
+
+          Map<String, Object?> latestList() =>
+              ((views(socket).last['shown']! as Map<String, Object?>)['lists']!
+                          as List<Object?>)
+                      .single!
+                  as Map<String, Object?>;
+          expect(latestList()['itemIds'], <String>['t-1', 't-2']);
+          expect(latestList()['selectedIds'], isEmpty);
+
+          // Tapping a row selects it on this device, and the call is told.
+          await tester.tap(find.text('Book the dentist'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 50));
+          expect(latestList()['selectedIds'], <String>['t-2']);
+
+          await tester.tap(
+            find.byKey(const ValueKey<String>('voice-surface-dismiss')),
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 50));
+          expect(views(socket).last['shown'], isNull);
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
+  });
 }

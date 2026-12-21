@@ -48,6 +48,7 @@ import 'ws_client.dart';
 import 'web_install.dart';
 import 'voice_input.dart';
 import 'voice_mode_screen.dart';
+import 'voice_surface_view.dart';
 import 'voice_provider_settings.dart';
 import 'voice_spoken_approval.dart';
 import 'voice_audio.dart';
@@ -590,7 +591,7 @@ class _ThreadScreenState extends State<ThreadScreen>
           if (draft['surface'] is! Map) continue;
           final AdaptedShoppingDraft adapted = adaptShoppingDraftSurface(draft);
           if (adapted.draftId.isEmpty) continue;
-          final String controllerKey = 'shopping:${adapted.draftId}';
+          final String controllerKey = shoppingSurfaceId(adapted.draftId);
           final A2uiSurfaceController? existing =
               _surfaceControllers[controllerKey];
           if (existing == null) {
@@ -1172,7 +1173,7 @@ class _ThreadScreenState extends State<ThreadScreen>
       if (draft['surface'] is! Map) continue;
       final AdaptedShoppingDraft adapted = adaptShoppingDraftSurface(draft);
       if (adapted.draftId.isEmpty) continue;
-      final String controllerKey = 'shopping:${adapted.draftId}';
+      final String controllerKey = shoppingSurfaceId(adapted.draftId);
       if (!seenIds.add(controllerKey)) continue;
       final A2uiSurfaceController controller = _ensureSurfaceController(
         controllerKey,
@@ -2261,7 +2262,7 @@ class _ThreadScreenState extends State<ThreadScreen>
           final A2uiSurfaceController? controller = adapted.draftId.isEmpty
               ? null
               : _ensureSurfaceController(
-                  'shopping:${adapted.draftId}',
+                  shoppingSurfaceId(adapted.draftId),
                   adapted.surface,
                 );
           return A2uiSurfaceView(
