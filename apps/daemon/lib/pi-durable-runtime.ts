@@ -38,6 +38,7 @@ import {
   type QueuedMessage,
   type ThreadMessage,
   type ThreadSnapshot,
+  type UncertainCall,
   type ThreadStatus,
   type TriggerResultCard,
   type TriggerNoteCard,
@@ -1249,6 +1250,15 @@ export async function createPiDurableAgentRuntime(
       return Promise.resolve();
     });
 
+    function uncertainCallsIn(id: string): { uncertainCalls?: UncertainCall[] } {
+      if (options.approvals === undefined) return {};
+      const calls = options.approvals.store
+        .uncertainCalls(options.approvals.profileId)
+        .filter((call) => call.threadId === id && call.agentId === agentId)
+        .map(({ tool, toolLabel, since }) => ({ tool, toolLabel, since }));
+      return calls.length > 0 ? { uncertainCalls: calls } : {};
+    }
+
     function snapshot(): ThreadSnapshot {
       const activity = activityOf(cachedLive);
       const interruptions = cachedEntries.flatMap((entry) => {
@@ -1272,6 +1282,7 @@ export async function createPiDurableAgentRuntime(
               approvals: options.approvals.store.waiting(options.approvals.profileId),
             }
           : {}),
+        ...uncertainCallsIn(threadId),
         ...(cachedQueued.length > 0 ? { queued: cachedQueued } : {}),
         ...(activity !== undefined ? { activity } : {}),
         ...(interruptions.length > 0 ? { interruptions } : {}),

@@ -453,6 +453,91 @@ void main() {
     expect(voice.error, isNull);
   });
 
+  test(
+    'stops a failed realtime call and starts again only when the Profile asks',
+    () async {
+      final _FakeDuplexAudio audio = _FakeDuplexAudio();
+      final List<_DuplexSocket> sockets = <_DuplexSocket>[];
+      addTearDown(() {
+        for (final _DuplexSocket socket in sockets) {
+          socket.dispose();
+        }
+      });
+      final http.Client client = MockClient((http.Request req) async {
+        if (req.url.path == '/voice/status') {
+          return http.Response(
+            jsonEncode(<String, Object?>{
+              'dictation': true,
+              'conversation': true,
+              'realtime': true,
+            }),
+            200,
+          );
+        }
+        return http.Response('{}', 404);
+      });
+      final VoiceInput? voice = VoiceInput.available(
+        daemon: Uri.parse('http://127.0.0.1:8080'),
+        token: 'owner-tok',
+        httpClient: client,
+        audio: audio,
+        channelFactory: (_) {
+          final _DuplexSocket socket = _DuplexSocket()..attachTap();
+          sockets.add(socket);
+          return socket;
+        },
+        onFinal: (_) {},
+        onVoiceTurn: (_) => 'req-1',
+        onDraft: (_) {},
+      );
+      addTearDown(voice!.dispose);
+      await voice.checkAvailability();
+      await voice.start(handsFree: true);
+      sockets.single.sendFromServer(<String, Object?>{
+        'type': 'ready',
+        'providerId': 'local-pcm',
+        'playbackEpoch': 0,
+      });
+      await Future<void>.delayed(Duration.zero);
+      final int flushesBefore = audio.flushCount;
+
+      sockets.single.sendFromServer(<String, Object?>{
+        'type': 'error',
+        'code': 'session_closed',
+        'message': 'The voice engine stopped.',
+        'retryable': true,
+        'fallbackAvailable': true,
+        'fallbackProviderId': 'classic-asr-tts',
+      });
+      await Future<void>.delayed(Duration.zero);
+
+      // Capture and playback stop, and nothing reconnects by itself.
+      expect(voice.active, isFalse);
+      expect(audio.stopCount, greaterThan(0));
+      expect(audio.flushCount, greaterThan(flushesBefore));
+      expect(voice.error, 'The voice engine stopped.');
+      expect(voice.retryAvailable, isTrue);
+      expect(voice.fallbackProviderId, 'classic-asr-tts');
+      expect(sockets, hasLength(1));
+
+      Map<String, Object?> startFrame(_DuplexSocket socket) =>
+          jsonDecode(socket.clientSent.whereType<String>().first)
+              as Map<String, Object?>;
+
+      await voice.retryCall(useFallback: true);
+      expect(sockets, hasLength(2));
+      expect(startFrame(sockets[1])['providerId'], 'classic-asr-tts');
+      expect(voice.retryAvailable, isFalse);
+      expect(voice.error, isNull);
+
+      // A later call the Profile starts is back on the selected engine.
+      voice.cancel();
+      await voice.start(handsFree: true);
+      expect(sockets, hasLength(3));
+      expect(startFrame(sockets[2]).containsKey('providerId'), isFalse);
+    },
+  );
+
   test('follows a hands-free decision window during a realtime call', () async {
     final _FakeDuplexAudio audio = _FakeDuplexAudio();
     final _DuplexSocket socket = _DuplexSocket()..attachTap();

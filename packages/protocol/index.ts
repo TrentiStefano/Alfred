@@ -154,6 +154,8 @@ export {
   ThreadMessageStatusSchema,
   ThreadKindSchema,
   ThreadSnapshotSchema,
+  UncertainCallSchema,
+  type UncertainCall,
   ThreadStatusSchema,
   createAckMessage,
   createDeltaMessage,

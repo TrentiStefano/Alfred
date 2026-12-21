@@ -2821,6 +2821,28 @@ class _ThreadScreenState extends State<ThreadScreen>
                 padding: const EdgeInsets.only(bottom: 8),
                 child: _ErrorBanner(message: error),
               ),
+            if (voice != null && voice.retryAvailable && !voice.active)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Wrap(
+                  spacing: 8,
+                  children: <Widget>[
+                    FilledButton.tonalIcon(
+                      key: const ValueKey<String>('voice-retry'),
+                      onPressed: () => unawaited(voice.retryCall()),
+                      icon: const Icon(Icons.refresh, size: 16),
+                      label: const Text('Try again'),
+                    ),
+                    if (voice.fallbackProviderId != null)
+                      OutlinedButton(
+                        key: const ValueKey<String>('voice-fallback'),
+                        onPressed: () =>
+                            unawaited(voice.retryCall(useFallback: true)),
+                        child: const Text('Use the backup engine'),
+                      ),
+                  ],
+                ),
+              ),
             if (isPhoneLayout(context))
               _buildPhoneComposerPill(
                 agentName: agentName,

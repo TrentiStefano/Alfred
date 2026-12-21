@@ -194,6 +194,18 @@ export const AgentActivitySchema = z.strictObject({
 });
 export type AgentActivity = z.infer<typeof AgentActivitySchema>;
 
+/**
+ * A gated call a restart cut off after it started, so whether its change happened is unknown.
+ * Its next identical call asks for a fresh decision; the arguments are never echoed here.
+ */
+export const UncertainCallSchema = z.strictObject({
+  tool: z.string().min(1),
+  toolLabel: z.string().min(1),
+  /** When the call was cut off, ISO 8601. */
+  since: z.string().min(1),
+});
+export type UncertainCall = z.infer<typeof UncertainCallSchema>;
+
 export const ThreadSnapshotSchema = z.strictObject({
   id: z.string().min(1),
   agentName: z.string().min(1),
@@ -206,6 +218,8 @@ export const ThreadSnapshotSchema = z.strictObject({
   messages: z.array(ThreadMessageSchema),
   /** Approvals this Thread is waiting for. */
   approvals: z.array(ApprovalSchema).exactOptional(),
+  /** Calls in this Thread whose outcome a restart left unknown, oldest first. */
+  uncertainCalls: z.array(UncertainCallSchema).exactOptional(),
   /** Owner messages waiting for the Agent, oldest first. */
   queued: z.array(QueuedMessageSchema).exactOptional(),
   /** What the Agent is doing right now; absent while it is not working. */
