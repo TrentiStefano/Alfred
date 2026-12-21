@@ -758,6 +758,8 @@ export function createVoiceRealtimeEndpoint(
             });
           },
           emitDownstream: (event) => {
+            // A dropped engine ends the call with its own error, which says what the Profile can do.
+            if (event.type === "error" && event.code === "session_closed") return;
             if (event.type === "transcript_partial") {
               if (!profileSpeaking) talkedOver = replyPlaying || daemonSpeaking > 0;
               profileSpeaking = true;
@@ -791,7 +793,13 @@ export function createVoiceRealtimeEndpoint(
         unsubscribeSession = opened.onEvent((event) => {
           activeDuplex.handleProviderEvent(event);
           if (event.type === "error" && event.code === "session_closed") {
-            void cleanup(1011, "provider_closed");
+            // The call ends here: capture, playback and any decision window stop with it, buffered
+            // audio is dropped, and only the Profile starts a new call.
+            fail(
+              "session_closed",
+              "The voice engine stopped. Start Voice mode again when you are ready.",
+              true,
+            );
           }
         });
         sessionMonitor = setInterval(() => {

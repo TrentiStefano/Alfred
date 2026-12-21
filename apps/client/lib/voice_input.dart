@@ -185,6 +185,15 @@ class VoiceInput extends ChangeNotifier {
   VoiceLanguage language = VoiceLanguage.automatic;
   String preview = '';
   String? error;
+
+  /// A realtime call that failed may be started again, but only by the Profile:
+  /// nothing reconnects by itself.
+  bool retryAvailable = false;
+
+  /// The local engine the daemon offers instead, after a failed realtime call.
+  String? fallbackProviderId;
+  String? _providerOverride;
+  String? _retryProvider;
   String? safetyStopReason;
   int playbackEpoch = 0;
   int ignoredLateAudioFrames = 0;
@@ -316,6 +325,10 @@ class VoiceInput extends ChangeNotifier {
   }
 
   Future<void> start({bool handsFree = false}) async {
+    // Only the retry that asked for the backup engine uses it, even when this
+    // start goes no further.
+    _providerOverride = _retryProvider;
+    _retryProvider = null;
     if (!enabled ||
         _disposed ||
         active ||
@@ -328,12 +341,33 @@ class VoiceInput extends ChangeNotifier {
         : null;
     muted = false;
     safetyStopReason = null;
+    retryAvailable = false;
+    fallbackProviderId = null;
     if (handsFree && realtimeEnabled) {
       await _openRealtimeCall();
     } else {
       realtimeCall = false;
       await _openRecording();
     }
+  }
+
+  /// Starts a new realtime call after one failed, on the same engine or, with
+  /// [useFallback], on the local engine the daemon offered.
+  Future<void> retryCall({bool useFallback = false}) async {
+    if (!retryAvailable || active) return;
+    _retryProvider = useFallback ? fallbackProviderId : null;
+    await start(handsFree: true);
+  }
+
+  void _realtimeFailed(
+    String message, {
+    required bool retryable,
+    String? fallback,
+  }) {
+    _fail(message);
+    retryAvailable = retryable;
+    fallbackProviderId = fallback;
+    notifyListeners();
   }
 
   void _handleRouteLost() {
@@ -425,7 +459,10 @@ class VoiceInput extends ChangeNotifier {
         },
         onDone: () {
           if (_captureRun == captureRun && !safetyPaused) {
-            _fail('Realtime voice connection closed.');
+            _realtimeFailed(
+              'Realtime voice connection closed.',
+              retryable: true,
+            );
           }
         },
       );
@@ -437,6 +474,7 @@ class VoiceInput extends ChangeNotifier {
           'token': token,
           'language': language.code,
           'threadId': ?threadId,
+          'providerId': ?_providerOverride,
           'sampleRateHz': 16000,
           'frameMs': 20,
           'clientAec': true,
@@ -567,7 +605,11 @@ class VoiceInput extends ChangeNotifier {
         case 'error':
           final String message =
               event['message'] as String? ?? 'Realtime voice failed.';
-          _fail(message);
+          _realtimeFailed(
+            message,
+            retryable: event['retryable'] == true,
+            fallback: event['fallbackProviderId'] as String?,
+          );
       }
     } on FormatException {
       _fail('Could not read the realtime voice response.');

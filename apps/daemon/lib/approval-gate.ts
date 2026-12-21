@@ -114,8 +114,18 @@ export function createApprovalGate(options: ApprovalGateOptions) {
               : attachmentsReferredTo(options.attachments, options.profileId, args);
           const declaredRisk = tool.riskFor?.(args) ?? tool.risk;
           let approval = options.store.forCall(callKey);
+          // The same call was cut off by a restart after it started, so its change may already
+          // have happened: it never runs again on a remembered rule or a Surface tap, only on a
+          // fresh decision.
+          const uncertainCall = {
+            profileId: options.profileId,
+            agentId,
+            tool: call.name,
+            arguments: args,
+          };
+          const uncertain = approval === undefined && options.store.isUncertain(uncertainCall);
           if (approval === undefined) {
-            const route = options.store.route(
+            const routed = options.store.route(
               options.profileId,
               call.name,
               declaredRisk,
@@ -125,6 +135,14 @@ export function createApprovalGate(options: ApprovalGateOptions) {
                 arguments: args,
               },
             );
+            const route =
+              uncertain && !routed.ask
+                ? {
+                    ask: true as const,
+                    risk: declaredRisk === "destructive" ? declaredRisk : ("write" as const),
+                    deciderId: options.profileId,
+                  }
+                : routed;
             if (!route.ask) {
               if (route.standing !== undefined) {
                 options.store.recordStandingCall({
@@ -139,6 +157,7 @@ export function createApprovalGate(options: ApprovalGateOptions) {
             }
             if (
               !unattended &&
+              !uncertain &&
               options.surfaceConsent !== undefined &&
               (await options.surfaceConsent({
                 conversationId: String(api.conversationId),
@@ -175,6 +194,11 @@ export function createApprovalGate(options: ApprovalGateOptions) {
             };
           }
           approval = options.store.current(approval);
+          // Only the Profile's own answer settles an Uncertain call; an expiry or a cancelled
+          // run leaves it open.
+          if (approval.status === "approved" || approval.status === "rejected") {
+            options.store.resolveUncertain(uncertainCall);
+          }
           switch (approval.status) {
             case "approved":
               // The rules are checked again as the call runs: a reclassification or a new Owner
@@ -197,6 +221,25 @@ export function createApprovalGate(options: ApprovalGateOptions) {
             case "pending":
               return { sleep: { signals: [ApprovalAnswered.key(approval.id)] } };
           }
+        },
+        afterTool: (call, result, api) => {
+          const tool = options.tools.get(call.name);
+          if (tool === undefined) return result;
+          const cutOff = (result.diagnostics ?? []).some(
+            (diagnostic) => diagnostic.code === "interrupted",
+          );
+          if (!cutOff) return result;
+          const presented = options.present?.(call.name, call.arguments);
+          if (presented !== undefined && "block" in presented) return result;
+          options.store.markUncertain({
+            profileId: options.profileId,
+            agentId: options.origin.agentId,
+            threadId: options.threadOf?.(String(api.conversationId)) ?? options.origin.threadId,
+            tool: call.name,
+            toolLabel: tool.label,
+            arguments: presented?.arguments ?? call.arguments,
+          });
+          return result;
         },
       }),
     ],

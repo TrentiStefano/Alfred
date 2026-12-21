@@ -117,6 +117,12 @@ Sign in and click or tap **Dictate** in the message composer. Allow microphone a
 
 Open **Settings** and enable **Send dictation automatically** to submit the final transcript when you select **Finish dictation**. The setting is off by default and saved on this device. Existing typed text stays in the composer. Use **Start voice mode** for hands-free turns that send after a pause.
 
+## When a call fails
+
+A dropped Wi-Fi link, a daemon restart or a voice engine that stops ends the realtime call. Capture and playback stop, any spoken decision window closes, and audio that was buffered is dropped rather than replayed. The device shows what happened and, when the daemon says a retry can work, a **Try again** button, plus **Use the backup engine** when a local fallback engine is available. Nothing reconnects by itself, and every engine is a loopback one, so a fallback never sends speech to a cloud service. An expired or signed-out session ends the call with no retry until the Profile signs in again.
+
+Admitted requests stay in their Thread and are not resubmitted. A gated Tool call that a restart cut off after it started may or may not have made its change. It becomes an **Uncertain call**: its Thread shows it, and the same call made again always asks for a fresh Approval, even when a Standing Approval or a Surface tap would otherwise let it run. Approving or rejecting that Approval settles it; an expiry or stopped work leaves it open.
+
 ## Check the installed iPhone app
 
 - Open Alfred from the Home Screen, sign in, and tap **Dictate**. Allow microphone access. In **Automatic** language mode, try both Italian and English. Verify text appears before tapping **Finish dictation**, edit it, and send it.

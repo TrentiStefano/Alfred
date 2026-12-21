@@ -2816,10 +2816,42 @@ class _ThreadScreenState extends State<ThreadScreen>
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
+            for (final UncertainCall call
+                in _client.thread?.uncertainCalls ?? const <UncertainCall>[])
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: _ErrorBanner(
+                  key: ValueKey<String>('uncertain-${call.tool}'),
+                  message:
+                      '${call.toolLabel} was cut off by a restart, so it may or may not have happened. Check before running it again: Alfred will ask first.',
+                ),
+              ),
             if (voice?.error case final String error)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: _ErrorBanner(message: error),
+              ),
+            if (voice != null && voice.retryAvailable && !voice.active)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Wrap(
+                  spacing: 8,
+                  children: <Widget>[
+                    FilledButton.tonalIcon(
+                      key: const ValueKey<String>('voice-retry'),
+                      onPressed: () => unawaited(voice.retryCall()),
+                      icon: const Icon(Icons.refresh, size: 16),
+                      label: const Text('Try again'),
+                    ),
+                    if (voice.fallbackProviderId != null)
+                      OutlinedButton(
+                        key: const ValueKey<String>('voice-fallback'),
+                        onPressed: () =>
+                            unawaited(voice.retryCall(useFallback: true)),
+                        child: const Text('Use the backup engine'),
+                      ),
+                  ],
+                ),
               ),
             if (isPhoneLayout(context))
               _buildPhoneComposerPill(
@@ -3888,7 +3920,7 @@ class _FloatingBottomState extends State<_FloatingBottom> {
 }
 
 class _ErrorBanner extends StatelessWidget {
-  const _ErrorBanner({required this.message});
+  const _ErrorBanner({required this.message, super.key});
 
   final String message;
 

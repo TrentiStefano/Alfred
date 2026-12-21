@@ -2009,6 +2009,41 @@ class FollowUp {
   };
 }
 
+/// A gated call a restart cut off after it started: whether its change
+/// happened is unknown, and the same call asks again before it runs.
+class UncertainCall {
+  const UncertainCall({
+    required this.tool,
+    required this.toolLabel,
+    required this.since,
+  });
+
+  final String tool;
+  final String toolLabel;
+
+  /// When the call was cut off, ISO 8601.
+  final String since;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'tool': tool,
+    'toolLabel': toolLabel,
+    'since': since,
+  };
+
+  static UncertainCall fromJsonObject(Object? decoded, String context) {
+    final Map<String, Object?> map = _expectStrictObject(
+      decoded,
+      allowedKeys: const <String>{'tool', 'toolLabel', 'since'},
+      context: context,
+    );
+    return UncertainCall(
+      tool: _expectNonEmptyString(map['tool'], '$context.tool'),
+      toolLabel: _expectNonEmptyString(map['toolLabel'], '$context.toolLabel'),
+      since: _expectNonEmptyString(map['since'], '$context.since'),
+    );
+  }
+}
+
 class ThreadSnapshot {
   const ThreadSnapshot({
     required this.id,
@@ -2023,6 +2058,7 @@ class ThreadSnapshot {
     this.activity,
     this.interruptions,
     this.followUps,
+    this.uncertainCalls,
   });
 
   final String id;
@@ -2055,6 +2091,9 @@ class ThreadSnapshot {
   /// Pending Follow-ups scheduled in this Thread, soonest first.
   final List<FollowUp>? followUps;
 
+  /// Calls in this Thread whose outcome a restart left unknown, oldest first.
+  final List<UncertainCall>? uncertainCalls;
+
   static ThreadSnapshot fromJsonObject(Object? decoded) {
     final Map<String, Object?> map = _expectStrictObject(
       decoded,
@@ -2071,6 +2110,7 @@ class ThreadSnapshot {
         'activity',
         'interruptions',
         'followUps',
+        'uncertainCalls',
       },
       context: 'ThreadSnapshot',
     );
@@ -2093,7 +2133,21 @@ class ThreadSnapshot {
     if (rawFollowUps != null && rawFollowUps is! List<Object?>) {
       throw const FormatException('ThreadSnapshot.followUps must be a list.');
     }
+    final Object? rawUncertain = map['uncertainCalls'];
+    if (rawUncertain != null && rawUncertain is! List<Object?>) {
+      throw const FormatException(
+        'ThreadSnapshot.uncertainCalls must be a list.',
+      );
+    }
     return ThreadSnapshot(
+      uncertainCalls: (rawUncertain as List<Object?>?)
+          ?.map(
+            (Object? item) => UncertainCall.fromJsonObject(
+              item,
+              'ThreadSnapshot.uncertainCalls',
+            ),
+          )
+          .toList(growable: false),
       followUps: (rawFollowUps as List<Object?>?)
           ?.map(
             (Object? item) =>
@@ -2163,6 +2217,10 @@ class ThreadSnapshot {
       if (interruptions != null)
         'interruptions': interruptions!
             .map((Interruption interruption) => interruption.toJson())
+            .toList(growable: false),
+      if (uncertainCalls != null)
+        'uncertainCalls': uncertainCalls!
+            .map((UncertainCall call) => call.toJson())
             .toList(growable: false),
     };
   }

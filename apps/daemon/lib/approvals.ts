@@ -29,6 +29,29 @@ export const APPROVAL_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
 /** One reminder goes out this long before an unanswered Approval expires. */
 export const APPROVAL_REMINDER_LEAD_MS = 24 * 60 * 60 * 1000;
 
+/** Which call an uncertain call is: the same Tool with the same arguments, for the same Agent. */
+export interface UncertainCallKey {
+  profileId: string;
+  agentId: string;
+  tool: string;
+  arguments: Record<string, unknown>;
+}
+
+/** A gated call whose outcome a restart left unknown. */
+export interface UncertainCallInput extends UncertainCallKey {
+  threadId: string;
+  toolLabel: string;
+}
+
+/** What a recovering device is told of an Uncertain call; never its arguments. */
+export interface UncertainCall {
+  tool: string;
+  toolLabel: string;
+  threadId: string;
+  agentId: string;
+  since: string;
+}
+
 export type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 
 function canonical(value: Json): Json {
@@ -291,6 +314,30 @@ export function createApprovalStore(
     CREATE INDEX IF NOT EXISTS approvals_by_expiry ON approvals (status, expires_at);
   `);
 
+  // A gated call a restart cut off after it started: whether its change happened is unknown.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS uncertain_calls (
+      profile_id TEXT NOT NULL,
+      agent_id TEXT NOT NULL,
+      tool TEXT NOT NULL,
+      call_digest TEXT NOT NULL,
+      tool_label TEXT NOT NULL,
+      thread_id TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (profile_id, agent_id, tool, call_digest)
+    );
+  `);
+  const uncertainKey = (call: UncertainCallKey) =>
+    [
+      call.profileId,
+      call.agentId,
+      call.tool,
+      createHash("sha256")
+        .update(JSON.stringify(canonical({ arguments: call.arguments as Json, tool: call.tool })))
+        .digest("hex"),
+    ] as const;
+  const UNCERTAIN_KEY = "profile_id = ? AND agent_id = ? AND tool = ? AND call_digest = ?";
+
   const listeners = new Map<string, Set<Listener>>();
   const parkedBatchListeners = new Set<(call: ClaimedAnswer) => void>();
   const allProfileListeners = new Set<(approval: Approval, profileId: string) => void>();
@@ -536,6 +583,52 @@ export function createApprovalStore(
     /** Every Tool Alfred registers, which the gate and the Permissions page read. */
     catalog,
     ...rules,
+
+    /**
+     * Records a gated call a restart cut off after it started: its change may or may not have
+     * happened. The same call asks for a fresh decision until the Profile gives one.
+     */
+    markUncertain(call: UncertainCallInput): void {
+      db.prepare(
+        `INSERT OR REPLACE INTO uncertain_calls
+           (profile_id, agent_id, tool, call_digest, tool_label, thread_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).run(...uncertainKey(call), call.toolLabel, call.threadId, new Date(now()).toISOString());
+    },
+    /** Whether this exact call is an Uncertain call. */
+    isUncertain(call: UncertainCallKey): boolean {
+      const row = db
+        .prepare(`SELECT 1 FROM uncertain_calls WHERE ${UNCERTAIN_KEY}`)
+        .get(...uncertainKey(call));
+      return row !== undefined;
+    },
+    /** The Profile answered the call's fresh Approval: its outcome is no longer an open question. */
+    resolveUncertain(call: UncertainCallKey): void {
+      db.prepare(`DELETE FROM uncertain_calls WHERE ${UNCERTAIN_KEY}`).run(...uncertainKey(call));
+    },
+    /** The Uncertain calls of `profileId`, oldest first, as a recovering device shows them. */
+    uncertainCalls(profileId: string): UncertainCall[] {
+      return (
+        db
+          .prepare(
+            `SELECT tool, tool_label, thread_id, agent_id, created_at FROM uncertain_calls
+             WHERE profile_id = ? ORDER BY created_at`,
+          )
+          .all(profileId) as unknown as {
+          tool: string;
+          tool_label: string;
+          thread_id: string;
+          agent_id: string;
+          created_at: string;
+        }[]
+      ).map((row) => ({
+        tool: row.tool,
+        toolLabel: row.tool_label,
+        threadId: row.thread_id,
+        agentId: row.agent_id,
+        since: row.created_at,
+      }));
+    },
 
     /** Listen to every Profile's Approval changes, such as to notify devices. Returns `stop`. */
     subscribeAll(listener: (approval: Approval, deciderId: string) => void): () => void {

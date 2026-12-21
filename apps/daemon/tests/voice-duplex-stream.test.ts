@@ -398,3 +398,184 @@ describe("WS /voice/realtime full-duplex integration", () => {
     call.terminate();
   });
 });
+
+describe("WS /voice/realtime when the voice engine fails mid-call", () => {
+  const cleanups: (() => Promise<void>)[] = [];
+  let dataDir: string | undefined;
+
+  afterEach(async () => {
+    while (cleanups.length > 0) await cleanups.pop()?.();
+    if (dataDir !== undefined) rmSync(dataDir, { recursive: true, force: true });
+    dataDir = undefined;
+  });
+
+  it("ends the call with a retryable error, offers the local fallback, and never reconnects by itself", async () => {
+    dataDir = mkdtempSync(join(tmpdir(), "alfred-duplex-drop-"));
+    const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await once(wss, "listening");
+    const wsPort = (wss.address() as AddressInfo).port;
+    let engineConnections = 0;
+    wss.on("connection", (ws) => {
+      engineConnections += 1;
+      ws.send(JSON.stringify({ type: "session.created" }));
+      ws.on("message", (raw) => {
+        const msg = JSON.parse(rawText(raw)) as Record<string, unknown>;
+        if (msg.type === "session.update") ws.send(JSON.stringify({ type: "session.updated" }));
+        // The engine dies on the first audio it hears.
+        if (msg.type === "input_audio_buffer.append") ws.terminate();
+      });
+    });
+    cleanups.push(async () => {
+      for (const client of wss.clients) client.terminate();
+      await new Promise<void>((resolve) => {
+        wss.close(() => {
+          resolve();
+        });
+      });
+    });
+
+    const profiles = openProfileRuntimes(dataDir, () => Promise.resolve(createStubAgentRuntime()));
+    await profiles.store.bootstrap("owner", "duplex-owner-pass-123");
+    const daemon: DaemonServer = await startDaemonServer({
+      profiles,
+      voiceProviders: {
+        configs: [
+          {
+            id: "openai-realtime",
+            label: "Local Realtime",
+            kind: "openai-realtime",
+            endpointUrl: `ws://127.0.0.1:${String(wsPort)}/realtime`,
+            capabilities: {
+              pcmFormat: { encoding: "pcm16", sampleRateHz: 16_000, channels: 1, frameMs: 20 },
+            },
+          },
+        ],
+        defaultProviderId: "openai-realtime",
+      },
+    });
+    cleanups.push(() => daemon.close());
+    const login = ProfileSessionSchema.parse(
+      await (
+        await fetch(`http://127.0.0.1:${String(daemon.port)}/auth/sign-in`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ username: "owner", password: "duplex-owner-pass-123" }),
+        })
+      ).json(),
+    );
+
+    const call = new WebSocket(`ws://127.0.0.1:${String(daemon.port)}/voice/realtime`);
+    const clientEvents: Record<string, unknown>[] = [];
+    let closed = false;
+    call.on("message", (d) => clientEvents.push(JSON.parse(rawText(d)) as Record<string, unknown>));
+    call.on("close", () => {
+      closed = true;
+    });
+    await once(call, "open");
+    call.send(
+      JSON.stringify({
+        type: "start",
+        token: login.token,
+        language: "en",
+        sampleRateHz: 16_000,
+        frameMs: 20,
+        clientAec: false,
+        jitterBufferMs: 0,
+      }),
+    );
+    await expect.poll(() => clientEvents.some((e) => e.type === "ready")).toBe(true);
+    call.send(tonePcm16(160, 4500), { binary: true });
+
+    await expect.poll(() => closed).toBe(true);
+    const failure = clientEvents.find((e) => e.type === "error");
+    expect(failure).toMatchObject({ code: "session_closed", retryable: true });
+    expect(typeof failure?.fallbackAvailable).toBe("boolean");
+    // The daemon leaves the retry to the Profile: one engine session, and the audio it was
+    // sent is not replayed to a new one.
+    expect(engineConnections).toBe(1);
+  });
+
+  it("ends a call whose sign-in expired, with nothing to retry until the Profile signs in", async () => {
+    dataDir = mkdtempSync(join(tmpdir(), "alfred-duplex-expired-"));
+    const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await once(wss, "listening");
+    const wsPort = (wss.address() as AddressInfo).port;
+    wss.on("connection", (ws) => {
+      ws.send(JSON.stringify({ type: "session.created" }));
+      ws.on("message", (raw) => {
+        const msg = JSON.parse(rawText(raw)) as Record<string, unknown>;
+        if (msg.type === "session.update") ws.send(JSON.stringify({ type: "session.updated" }));
+      });
+    });
+    cleanups.push(async () => {
+      for (const client of wss.clients) client.terminate();
+      await new Promise<void>((resolve) => {
+        wss.close(() => {
+          resolve();
+        });
+      });
+    });
+    const profiles = openProfileRuntimes(dataDir, () => Promise.resolve(createStubAgentRuntime()));
+    await profiles.store.bootstrap("owner", "duplex-owner-pass-123");
+    const daemon: DaemonServer = await startDaemonServer({
+      profiles,
+      voiceProviders: {
+        configs: [
+          {
+            id: "openai-realtime",
+            label: "Local Realtime",
+            kind: "openai-realtime",
+            endpointUrl: `ws://127.0.0.1:${String(wsPort)}/realtime`,
+            capabilities: {
+              pcmFormat: { encoding: "pcm16", sampleRateHz: 16_000, channels: 1, frameMs: 20 },
+            },
+          },
+        ],
+        defaultProviderId: "openai-realtime",
+      },
+    });
+    cleanups.push(() => daemon.close());
+    const origin = `http://127.0.0.1:${String(daemon.port)}`;
+    const login = ProfileSessionSchema.parse(
+      await (
+        await fetch(`${origin}/auth/sign-in`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ username: "owner", password: "duplex-owner-pass-123" }),
+        })
+      ).json(),
+    );
+    const call = new WebSocket(`ws://127.0.0.1:${String(daemon.port)}/voice/realtime`);
+    const clientEvents: Record<string, unknown>[] = [];
+    let closed = false;
+    call.on("message", (d) => clientEvents.push(JSON.parse(rawText(d)) as Record<string, unknown>));
+    call.on("close", () => {
+      closed = true;
+    });
+    await once(call, "open");
+    call.send(
+      JSON.stringify({
+        type: "start",
+        token: login.token,
+        language: "en",
+        sampleRateHz: 16_000,
+        frameMs: 20,
+        clientAec: false,
+        jitterBufferMs: 0,
+      }),
+    );
+    await expect.poll(() => clientEvents.some((e) => e.type === "ready")).toBe(true);
+
+    // Signing out on another device ends the session this call runs under.
+    await fetch(`${origin}/auth/sign-out`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${login.token}` },
+    });
+
+    await expect.poll(() => closed, { timeout: 3000 }).toBe(true);
+    expect(clientEvents.find((e) => e.type === "error")).toMatchObject({
+      code: "unauthorized",
+      retryable: false,
+    });
+  });
+});
