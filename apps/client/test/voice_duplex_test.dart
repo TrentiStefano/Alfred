@@ -394,6 +394,64 @@ void main() {
     expect(voice.error, isNull);
   });
 
+  test('shows what a spoken cancellation did and ends the call when the Profile says so', () async {
+    final _FakeDuplexAudio audio = _FakeDuplexAudio();
+    final _DuplexSocket socket = _DuplexSocket()..attachTap();
+    addTearDown(socket.dispose);
+    final http.Client client = MockClient((http.Request req) async {
+      if (req.url.path == '/voice/status') {
+        return http.Response(
+          jsonEncode(<String, Object?>{
+            'dictation': true,
+            'conversation': true,
+            'realtime': true,
+          }),
+          200,
+        );
+      }
+      return http.Response('{}', 404);
+    });
+    final VoiceInput? voice = VoiceInput.available(
+      daemon: Uri.parse('http://127.0.0.1:8080'),
+      token: 'owner-tok',
+      httpClient: client,
+      audio: audio,
+      channelFactory: (_) => socket,
+      onFinal: (_) {},
+      onVoiceTurn: (_) => 'req-1',
+      onDraft: (_) {},
+    );
+    addTearDown(voice!.dispose);
+    await voice.checkAvailability();
+    await voice.start(handsFree: true);
+    socket.sendFromServer(<String, Object?>{
+      'type': 'ready',
+      'providerId': 'local-pcm',
+      'playbackEpoch': 0,
+    });
+    await Future<void>.delayed(Duration.zero);
+
+    socket.sendFromServer(<String, Object?>{
+      'type': 'work_cancelled',
+      'requestIds': <String>['voice:call:input:u1'],
+      'caption': "Already done, and it can't be undone: Move a calendar event.",
+    });
+    await Future<void>.delayed(Duration.zero);
+    expect(
+      voice.preview,
+      "Already done, and it can't be undone: Move a calendar event.",
+    );
+
+    socket.sendFromServer(<String, Object?>{
+      'type': 'call_ended',
+      'reason': 'spoken',
+    });
+    await Future<void>.delayed(Duration.zero);
+    expect(voice.active, isFalse);
+    expect(voice.realtimeCall, isFalse);
+    expect(voice.error, isNull);
+  });
+
   for (final ({String label, Size size}) viewport
       in <({String label, Size size})>[
         (label: 'desktop 1280x800', size: const Size(1280, 800)),

@@ -28,6 +28,7 @@ import {
   stripControlText,
 } from "./voice-work-router.ts";
 import { ROUTED_CANCEL_REASON, createReplyGate } from "./voice-reply-gate.ts";
+import { classifySpokenControl, type SpokenControl } from "./voice-spoken-control.ts";
 import {
   UnsupportedCapabilityError,
   resolveSpokenLanguage,
@@ -37,6 +38,8 @@ import {
 import { VoiceProviderStateError, type VoiceProviderRegistry } from "./voice-providers.ts";
 
 const START_TIMEOUT_MS = 5000;
+/** How long a result waits for the voice model to start answering small talk before it is said. */
+const REPLY_START_GRACE_MS = 1500;
 
 const ALLOWED_START_KEYS = new Set([
   "type",
@@ -146,6 +149,7 @@ export function createVoiceRealtimeEndpoint(
     let ledger: ReturnType<typeof createVoiceTurnLedger> | undefined;
     let work: VoiceAgentWork | undefined;
     let replyGate: ReturnType<typeof createReplyGate> | undefined;
+    let captureStopped: (() => void) | undefined;
     let unsubscribeSession: (() => void) | undefined;
     let unsubscribeThread: (() => void) | undefined;
     let unsubscribeRules: (() => void) | undefined;
@@ -361,16 +365,46 @@ export function createVoiceRealtimeEndpoint(
         const callAgentName = seeded.context.agentName || agentName;
         /** Daemon-initiated speech in flight: its audio passes even while a reply is withheld. */
         let daemonSpeaking = 0;
+        /** The Profile started a turn whose transcript is not final yet. */
+        let profileSpeaking = false;
+        /** The voice model's own reply is playing. */
+        let replyPlaying = false;
+        /**
+         * The Profile asked Alfred to stop talking: nothing more is said until their next turn.
+         * Results still reach the screen.
+         */
+        let quiet = false;
+        /** Alfred or the voice model was talking when the Profile began the current turn. */
+        let talkedOver = false;
+        /** Nobody is talking: results that waited may be shown, and said unless it is quiet. */
+        const isPause = () => !profileSpeaking && !replyPlaying && daemonSpeaking === 0;
+        /** Small talk the voice model answers: it is about to talk, unless it stays silent. */
+        let replyExpected: NodeJS.Timeout | undefined;
+        const expectReply = () => {
+          replyPlaying = true;
+          clearTimeout(replyExpected);
+          replyExpected = setTimeout(() => {
+            replyExpected = undefined;
+            replyPlaying = false;
+            work?.pause();
+          }, REPLY_START_GRACE_MS);
+          replyExpected.unref();
+        };
+        // Capture stopped mid-turn: no final transcript will end that turn.
+        captureStopped = () => {
+          profileSpeaking = false;
+        };
         /** Daemon speech goes one utterance at a time, so none supersedes another mid-word. */
         let speechQueue: Promise<void> = Promise.resolve();
         const speak = (text: string, language: VoiceSpokenLanguage): Promise<void> => {
           const next = speechQueue.then(async () => {
-            if (!isSessionActive()) return;
+            if (!isSessionActive() || quiet) return;
             daemonSpeaking += 1;
             try {
               await opened.speakVerbatim(text, language);
             } finally {
               daemonSpeaking -= 1;
+              if (daemonSpeaking === 0) work?.pause();
             }
           });
           speechQueue = next.catch(() => undefined);
@@ -385,6 +419,7 @@ export function createVoiceRealtimeEndpoint(
           refreshContext,
           send,
           speak,
+          isPause,
         });
         work = activeWork;
         /**
@@ -401,11 +436,85 @@ export function createVoiceRealtimeEndpoint(
         /** Control markup in the voice model's streamed reply never reaches a caption. */
         let captionFilter = createControlTextFilter();
 
+        /** Asks a clarifying question for `turnId`; nothing is submitted. */
+        const clarify = (turnId: string, question: string, language: VoiceSpokenLanguage) => {
+          activeWork.noteSpoken(question);
+          send({ type: "clarify", turnId, question });
+          void activeLedger.answerWith(turnId, question).catch(() => undefined);
+          if (opened.capabilities().verbatimDelivery) {
+            void speak(question, language).catch(() => undefined);
+          }
+        };
+
+        /** Acts on the Profile's control of playback, work or the call. */
+        const control = (
+          decision: Exclude<SpokenControl, { kind: "none" }>,
+          turnId: string,
+          language: VoiceSpokenLanguage,
+        ) => {
+          switch (decision.kind) {
+            case "stop_playback":
+              // Playback stops; work goes on, and its results are shown but not said until the
+              // Profile's next turn.
+              quiet = true;
+              activeLedger.handOff(turnId);
+              duplex?.requestInterrupt("stop_talking");
+              return;
+            case "end_call": {
+              activeLedger.handOff(turnId);
+              send({ type: "call_ended", reason: "spoken" });
+              duplex?.safetyStop("ended");
+              void cleanup(1000, "ended_by_voice");
+              return;
+            }
+            case "cancel":
+              activeLedger.handOff(turnId);
+              void activeWork.cancel(decision.requestIds, language);
+              return;
+            case "nothing_to_cancel":
+              activeLedger.handOff(turnId);
+              void activeWork.cancel([], language);
+              return;
+            case "correct":
+              activeLedger.handOff(turnId);
+              void activeWork.correct(decision.requestId, decision.correction, turnId, language);
+              return;
+            case "clarify":
+              clarify(turnId, decision.question, language);
+              return;
+          }
+        };
+
         /** Routes one final Profile transcript; returns held reply events to replay. */
         const routeTurn = (event: Extract<NormalizedVoiceEvent, { type: "transcript_final" }>) => {
+          profileSpeaking = false;
           const said = stripControlText(event.text);
           const tracked = activeLedger.registerOwnerUtterance(said, event.turnId);
           const language = event.language ?? callLanguage;
+          const controlled = classifySpokenControl({
+            transcript: event.text,
+            language,
+            open: activeWork.open(),
+            speaking: talkedOver,
+          });
+          talkedOver = false;
+          if (controlled.kind !== "none") {
+            if (controlled.kind !== "stop_playback") quiet = false;
+            send({
+              type: "transcript_final",
+              text: said,
+              ...(event.language === undefined ? {} : { language: event.language }),
+              turnId: tracked.turnId,
+              requestId: tracked.requestId,
+              route: "control",
+              control: controlled.kind,
+            });
+            // The voice model never answers a control: its reply is withheld.
+            gate.routed("ignore");
+            control(controlled, tracked.turnId, language);
+            return [];
+          }
+          quiet = false;
           const decision = routeSpokenTurn({
             transcript: event.text,
             language,
@@ -428,24 +537,36 @@ export function createVoiceRealtimeEndpoint(
             route: decision.route,
           });
           const replay = gate.routed(decision.route);
+          if (decision.route === "conversation" && replay.length === 0) expectReply();
           if (decision.route === "agent") {
             activeLedger.handOff(tracked.turnId);
             void activeWork.admit(tracked.turnId, decision.text, language);
           } else if (decision.route === "clarify") {
-            activeWork.noteSpoken(decision.question);
-            send({ type: "clarify", turnId: tracked.turnId, question: decision.question });
-            void activeLedger.answerWith(tracked.turnId, decision.question).catch(() => undefined);
-            if (opened.capabilities().verbatimDelivery) {
-              void speak(decision.question, language).catch(() => undefined);
-            }
+            clarify(tracked.turnId, decision.question, language);
           } else if (decision.route === "ignore") {
             activeLedger.handOff(tracked.turnId);
+            activeWork.pause();
           }
           return replay;
         };
 
         /** Sends one admitted reply event to the device and keeps the ledger in step. */
         const deliverReplyEvent = (event: NormalizedVoiceEvent) => {
+          // The voice model's own reply is talking; Alfred's own speech is tracked by `speak`.
+          if (
+            daemonSpeaking === 0 &&
+            (event.type === "response_delta" || event.type === "audio_out")
+          ) {
+            replyPlaying = true;
+            clearTimeout(replyExpected);
+          } else if (event.type === "response_done" || event.type === "interrupted") {
+            replyPlaying = false;
+            clearTimeout(replyExpected);
+            // What waited is said once the device has this frame, never ahead of it.
+            queueMicrotask(() => {
+              activeWork.pause();
+            });
+          }
           if (event.type === "response_delta") {
             const text = captionFilter.push(event.text);
             activeLedger.noteReplyDelta(text, event.turnId);
@@ -530,6 +651,8 @@ export function createVoiceRealtimeEndpoint(
           },
           emitDownstream: (event) => {
             if (event.type === "transcript_partial") {
+              if (!profileSpeaking) talkedOver = replyPlaying || daemonSpeaking > 0;
+              profileSpeaking = true;
               gate.speechHeard();
               send(event);
               return;
@@ -626,10 +749,14 @@ export function createVoiceRealtimeEndpoint(
             break;
           case "mute":
             if (typeof msg.muted === "boolean") activeDuplex.setMuted(msg.muted);
-            if (msg.muted === true) replyGate?.reset();
+            if (msg.muted === true) {
+              replyGate?.reset();
+              captureStopped?.();
+            }
             break;
           case "safety_stop": {
             replyGate?.reset();
+            captureStopped?.();
             const parsedReason = VoiceSafetyStopReasonSchema.safeParse(msg.reason);
             activeDuplex.safetyStop(parsedReason.success ? parsedReason.data : "backgrounded");
             break;

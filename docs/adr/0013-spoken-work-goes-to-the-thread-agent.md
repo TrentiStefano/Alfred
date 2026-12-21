@@ -14,5 +14,5 @@ A realtime voice model answers quickly, but the local candidates that fit the ho
 
 ## Consequences
 
-- Lifecycle tracking beyond admission and completion (running, cancellation, supersession, delivery at a natural pause) and hands-free **Approvals** during realtime work build on this split in later slices of #218.
+- Lifecycle tracking beyond admission and completion (running, cancellation, supersession, delivery at a natural pause) builds on this split (#228): the daemon, not the voice model, recognizes "stop talking", "cancel that", corrections and "end the call", and cancels one request through the **Agent** runtime's `cancelRequest`. Hands-free **Approvals** during realtime work follow in a later slice of #218.
 - The router is deliberately conservative: a turn that is not plainly small talk costs an **Agent** run rather than risking an ungrounded spoken answer.

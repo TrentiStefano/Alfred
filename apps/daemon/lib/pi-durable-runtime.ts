@@ -53,6 +53,7 @@ import { createLocalAgentProvider, type LocalAgentModel } from "./local-agent-mo
 import {
   AgentRuntimeError,
   type AgentRuntime,
+  type RequestCancellation,
   type DelegatedQuestion,
   type FollowUpRunInput,
   type RecordInterruptionInput,
@@ -2064,6 +2065,40 @@ export async function createPiDurableAgentRuntime(
       // Aborting the turn also aborts its parked `delegate` calls, whose `cancel` stops the Subagents.
       await conversation.abort(BACKGROUND_CONTEXT);
       cancelApprovals(mainThreadId);
+    },
+
+    async cancelRequest(threadId: string, requestId: string): Promise<RequestCancellation> {
+      if (threadId !== mainThreadId) {
+        await viewFor(threadId);
+        throw new AgentRuntimeError(
+          "invalid_state",
+          "This Thread is read-only: only its Main Agent Thread can cancel its work.",
+          { threadId, requestId },
+        );
+      }
+      const submissionId = await conversation.commit(
+        async (tx) => (await tx.submissionByRequest(conversation.id, requestId))?.id,
+        BACKGROUND_CONTEXT,
+      );
+      if (submissionId === undefined) return "not_found";
+      const aborted = await harness.abortSubmission(
+        submissionId,
+        BACKGROUND_CONTEXT,
+        conversation.id,
+      );
+      if (aborted === "aborted") return "withdrawn";
+      if (aborted !== "already_placed") return aborted;
+      // In the conversation already: stop it only while its run is the Agent's current one, so a
+      // later request's run is never cut short for an earlier one that is finished.
+      const current = mainView.snapshot();
+      const latestOwner = current.messages.findLast((message) => message.role === "owner");
+      const working =
+        current.status === "streaming" ||
+        (current.approvals?.some((approval) => approval.status === "pending") ?? false);
+      if (!working || latestOwner?.requestId !== requestId) return "settled";
+      await conversation.abort(BACKGROUND_CONTEXT);
+      cancelApprovals(mainThreadId);
+      return "stopped";
     },
 
     async settleDelegation(taskId: number, outcome: DelegationOutcome): Promise<void> {

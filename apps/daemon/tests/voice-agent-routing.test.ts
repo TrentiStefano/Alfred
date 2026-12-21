@@ -423,7 +423,9 @@ describe("Spoken work goes to the Thread's Agent (#227)", { timeout: 30_000 }, (
     // An engine without utterance ids reporting one utterance twice still makes one request.
     engine.utter("Add oat milk to the shopping list", undefined);
     engine.utter("Add oat milk to the shopping list", undefined);
-    await expect.poll(() => call.ofType("work_status").length).toBe(1);
+    await expect
+      .poll(() => call.ofType("work_status").filter((frame) => frame.status === "submitted").length)
+      .toBe(1);
     expect(call.ofType("transcript_final").filter((frame) => frame.route === "agent")).toHaveLength(
       2,
     );

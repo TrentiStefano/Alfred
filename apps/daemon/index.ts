@@ -4,6 +4,7 @@ export {
   createStubAgentRuntime,
   type AgentRuntime,
   type DelegatedQuestion,
+  type RequestCancellation,
   type StubAgentRuntimeOptions,
   type SubmitInput,
   type SubmitResult,
@@ -161,3 +162,20 @@ export {
   type SpokenWorkOutcome,
 } from "./lib/voice-grounded-delivery.ts";
 export { createReplyGate, type ReplyGateOptions } from "./lib/voice-reply-gate.ts";
+export {
+  classifySpokenControl,
+  type OpenSpokenRequest,
+  type SpokenControl,
+  type SpokenControlInput,
+} from "./lib/voice-spoken-control.ts";
+export { spokenRequestStatus, type SpokenRequestStatus } from "./lib/voice-request-status.ts";
+export {
+  createVoiceAgentWork,
+  type VoiceAgentWork,
+  type VoiceAgentWorkOptions,
+} from "./lib/voice-agent-work.ts";
+export {
+  createVoiceDeliveryQueue,
+  type VoiceDelivery,
+  type VoiceDeliveryQueue,
+} from "./lib/voice-delivery-queue.ts";
