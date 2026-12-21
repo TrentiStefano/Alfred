@@ -325,6 +325,10 @@ class VoiceInput extends ChangeNotifier {
   }
 
   Future<void> start({bool handsFree = false}) async {
+    // Only the retry that asked for the backup engine uses it, even when this
+    // start goes no further.
+    _providerOverride = _retryProvider;
+    _retryProvider = null;
     if (!enabled ||
         _disposed ||
         active ||
@@ -339,9 +343,6 @@ class VoiceInput extends ChangeNotifier {
     safetyStopReason = null;
     retryAvailable = false;
     fallbackProviderId = null;
-    // Only the retry that asked for the backup engine uses it.
-    _providerOverride = _retryProvider;
-    _retryProvider = null;
     if (handsFree && realtimeEnabled) {
       await _openRealtimeCall();
     } else {

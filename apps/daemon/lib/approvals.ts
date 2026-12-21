@@ -29,17 +29,21 @@ export const APPROVAL_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
 /** One reminder goes out this long before an unanswered Approval expires. */
 export const APPROVAL_REMINDER_LEAD_MS = 24 * 60 * 60 * 1000;
 
-/** A gated call whose outcome a restart left unknown. */
-export interface UncertainCallInput {
+/** Which call an uncertain call is: the same Tool with the same arguments, for the same Agent. */
+export interface UncertainCallKey {
   profileId: string;
   agentId: string;
-  threadId: string;
   tool: string;
-  toolLabel: string;
   arguments: Record<string, unknown>;
 }
 
-/** What a recovering device is told of a call with an unknown outcome; never its arguments. */
+/** A gated call whose outcome a restart left unknown. */
+export interface UncertainCallInput extends UncertainCallKey {
+  threadId: string;
+  toolLabel: string;
+}
+
+/** What a recovering device is told of an Uncertain call; never its arguments. */
 export interface UncertainCall {
   tool: string;
   toolLabel: string;
@@ -323,10 +327,16 @@ export function createApprovalStore(
       PRIMARY KEY (profile_id, agent_id, tool, call_digest)
     );
   `);
-  const uncertainDigest = (tool: string, args: Record<string, unknown>) =>
-    createHash("sha256")
-      .update(JSON.stringify(canonical({ arguments: args as Json, tool })))
-      .digest("hex");
+  const uncertainKey = (call: UncertainCallKey) =>
+    [
+      call.profileId,
+      call.agentId,
+      call.tool,
+      createHash("sha256")
+        .update(JSON.stringify(canonical({ arguments: call.arguments as Json, tool: call.tool })))
+        .digest("hex"),
+    ] as const;
+  const UNCERTAIN_KEY = "profile_id = ? AND agent_id = ? AND tool = ? AND call_digest = ?";
 
   const listeners = new Map<string, Set<Listener>>();
   const parkedBatchListeners = new Set<(call: ClaimedAnswer) => void>();
@@ -583,42 +593,20 @@ export function createApprovalStore(
         `INSERT OR REPLACE INTO uncertain_calls
            (profile_id, agent_id, tool, call_digest, tool_label, thread_id, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      ).run(
-        call.profileId,
-        call.agentId,
-        call.tool,
-        uncertainDigest(call.tool, call.arguments),
-        call.toolLabel,
-        call.threadId,
-        new Date(now()).toISOString(),
-      );
+      ).run(...uncertainKey(call), call.toolLabel, call.threadId, new Date(now()).toISOString());
     },
-    /** Whether this exact call's last attempt ended with an unknown outcome. */
-    isUncertain(call: Pick<UncertainCallInput, "profileId" | "agentId" | "tool" | "arguments">) {
-      return (
-        db
-          .prepare(
-            `SELECT 1 FROM uncertain_calls
-             WHERE profile_id = ? AND agent_id = ? AND tool = ? AND call_digest = ?`,
-          )
-          .get(
-            call.profileId,
-            call.agentId,
-            call.tool,
-            uncertainDigest(call.tool, call.arguments),
-          ) !== undefined
-      );
+    /** Whether this exact call is an Uncertain call. */
+    isUncertain(call: UncertainCallKey): boolean {
+      const row = db
+        .prepare(`SELECT 1 FROM uncertain_calls WHERE ${UNCERTAIN_KEY}`)
+        .get(...uncertainKey(call));
+      return row !== undefined;
     },
-    /** The Profile decided the call again: its outcome is no longer an open question. */
-    resolveUncertain(
-      call: Pick<UncertainCallInput, "profileId" | "agentId" | "tool" | "arguments">,
-    ) {
-      db.prepare(
-        `DELETE FROM uncertain_calls
-         WHERE profile_id = ? AND agent_id = ? AND tool = ? AND call_digest = ?`,
-      ).run(call.profileId, call.agentId, call.tool, uncertainDigest(call.tool, call.arguments));
+    /** The Profile answered the call's fresh Approval: its outcome is no longer an open question. */
+    resolveUncertain(call: UncertainCallKey): void {
+      db.prepare(`DELETE FROM uncertain_calls WHERE ${UNCERTAIN_KEY}`).run(...uncertainKey(call));
     },
-    /** Calls of `profileId` whose outcome is unknown, oldest first, as a recovering device shows them. */
+    /** The Uncertain calls of `profileId`, oldest first, as a recovering device shows them. */
     uncertainCalls(profileId: string): UncertainCall[] {
       return (
         db

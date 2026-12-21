@@ -121,6 +121,10 @@ _Avoid_: confirmation, permission request
 A scoped **Approval** granted in advance so matching **Tool** calls can run automatically. The **Owner** decides where a **Profile** may grant Standing Approval and where a change needs the Owner's explicit Approval. It covers one **Tool** for one **Profile**, optionally limited to one **Agent** and to argument conditions, and covers unattended runs (those a **Trigger** or **Follow-up** started) only when it says so. It never covers a `destructive` call. It lasts until it is revoked or reaches an optional expiry. Every call it lets through stays attributable to it, even after it is revoked.
 _Avoid_: whitelist, auto-approve, rule
 
+**Uncertain call**:
+A gated **Tool** call that a restart cut off after it started, so whether its change happened is unknown. Its **Thread** shows it, and the same call made again always waits for a fresh **Approval**, even when a **Standing Approval** covers it. The **Profile** answering that Approval settles it.
+_Avoid_: unknown outcome, failed call, retry
+
 **Briefing**:
 A **Trigger** that pushes its reply to the **Profile**'s phone, such as a morning summary of the calendar, to-dos and new documents.
 _Avoid_: report, summary, digest

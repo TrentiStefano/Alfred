@@ -367,6 +367,7 @@ class AlfredWsClient extends ChangeNotifier {
     AgentActivity? activity = currentThread?.activity;
     List<Interruption>? interruptions = currentThread?.interruptions;
     List<FollowUp>? followUps = currentThread?.followUps;
+    List<UncertainCall>? uncertainCalls = currentThread?.uncertainCalls;
     ThreadConnectionStatus nextStatus = _status;
     bool turnFailed = false;
 
@@ -375,6 +376,17 @@ class AlfredWsClient extends ChangeNotifier {
         approvals = _withApproval(approvals ?? const <Approval>[], approval);
         if (approval.status != ApprovalStatus.pending) {
           _answering.removeWhere((String _, String id) => id == approval.id);
+        }
+        // The Profile answering a call of that Tool settles its unknown outcome;
+        // the next snapshot says exactly which remain.
+        if (approval.status == ApprovalStatus.approved ||
+            approval.status == ApprovalStatus.rejected) {
+          final List<UncertainCall> left = <UncertainCall>[
+            ...?uncertainCalls?.where(
+              (UncertainCall call) => call.tool != approval.tool,
+            ),
+          ];
+          uncertainCalls = left.isEmpty ? null : left;
         }
       case DeltaQueuedEvent(:final List<QueuedMessage> messages):
         queued = messages;
@@ -632,6 +644,7 @@ class AlfredWsClient extends ChangeNotifier {
       activity: activity,
       interruptions: interruptions,
       followUps: followUps,
+      uncertainCalls: uncertainCalls,
     );
     notifyListeners();
   }

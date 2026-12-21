@@ -2816,6 +2816,16 @@ class _ThreadScreenState extends State<ThreadScreen>
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
+            for (final UncertainCall call
+                in _client.thread?.uncertainCalls ?? const <UncertainCall>[])
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: _ErrorBanner(
+                  key: ValueKey<String>('uncertain-${call.tool}'),
+                  message:
+                      '${call.toolLabel} was cut off by a restart, so it may or may not have happened. Check before running it again: Alfred will ask first.',
+                ),
+              ),
             if (voice?.error case final String error)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
@@ -3910,7 +3920,7 @@ class _FloatingBottomState extends State<_FloatingBottom> {
 }
 
 class _ErrorBanner extends StatelessWidget {
-  const _ErrorBanner({required this.message});
+  const _ErrorBanner({required this.message, super.key});
 
   final String message;
 

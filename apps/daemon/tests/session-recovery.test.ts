@@ -314,7 +314,7 @@ describe("Recovering a gated call a restart cut off", () => {
     expect(threadOf(await later.next(isSnapshot)).uncertainCalls).toBeUndefined();
   });
 
-  it("keeps the outcome open and runs nothing when the Profile rejects the repeat", async () => {
+  it("runs nothing when the Profile rejects the repeat, which settles the Uncertain call", async () => {
     const ledger = createLedger();
     const dir = await cutOffAfterChange(ledger);
 
@@ -343,5 +343,8 @@ describe("Recovering a gated call a restart cut off", () => {
     await phone.next(agentFinished);
 
     expect(ledger.changes).toEqual([ENTRY.entry]);
+    // The Profile answered, so the call no longer shows as uncertain.
+    const later = await second.device();
+    expect(threadOf(await later.next(isSnapshot)).uncertainCalls).toBeUndefined();
   });
 });

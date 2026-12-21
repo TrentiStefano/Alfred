@@ -194,7 +194,11 @@ export function createApprovalGate(options: ApprovalGateOptions) {
             };
           }
           approval = options.store.current(approval);
-          if (approval.status !== "pending") options.store.resolveUncertain(uncertainCall);
+          // Only the Profile's own answer settles an Uncertain call; an expiry or a cancelled
+          // run leaves it open.
+          if (approval.status === "approved" || approval.status === "rejected") {
+            options.store.resolveUncertain(uncertainCall);
+          }
           switch (approval.status) {
             case "approved":
               // The rules are checked again as the call runs: a reclassification or a new Owner
@@ -226,17 +230,14 @@ export function createApprovalGate(options: ApprovalGateOptions) {
           );
           if (!cutOff) return result;
           const presented = options.present?.(call.name, call.arguments);
-          const args =
-            presented !== undefined && "arguments" in presented
-              ? presented.arguments
-              : (call.arguments as Arguments);
+          if (presented !== undefined && "block" in presented) return result;
           options.store.markUncertain({
             profileId: options.profileId,
             agentId: options.origin.agentId,
             threadId: options.threadOf?.(String(api.conversationId)) ?? options.origin.threadId,
             tool: call.name,
             toolLabel: tool.label,
-            arguments: args,
+            arguments: presented?.arguments ?? call.arguments,
           });
           return result;
         },
