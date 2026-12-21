@@ -29,6 +29,8 @@ export interface SpokenControlInput {
   transcript: string;
   language: VoiceSpokenLanguage;
   open: readonly OpenSpokenRequest[];
+  /** Alfred or the voice model was talking when the Profile began this turn. */
+  speaking?: boolean;
 }
 
 function words(text: string): string[] {
@@ -71,6 +73,16 @@ const CANCEL_OPENERS = [
 ] as const;
 
 /** How a correction starts; the words after it are the correction. */
+/** Openers that, on their own while Alfred talks, mean "stop talking". */
+const STOP_OPENERS = new Set(["stop", "ferma"]);
+
+/** Words that open a new question rather than a correction of the last request. */
+const QUESTION_STARTS = new Set([
+  ...["what", "who", "when", "where", "why", "how", "which", "is", "are", "can", "could", "do"],
+  ...["does", "will", "would", "should", "che", "chi", "quando", "dove", "perche", "come"],
+  ...["quale", "quanto", "quanti", "puoi", "sai"],
+]);
+
 const CORRECTION_OPENERS = [
   ["no", "i", "meant"],
   ["i", "meant"],
@@ -157,6 +169,11 @@ export function classifySpokenControl(input: SpokenControlInput): SpokenControl 
     );
     // "Stop the heating" names no open request: it is a new request for the Agent.
     if (!pointing && !latest && !all && matches.length === 0) return { kind: "none" };
+    // "Stop that" over Alfred's voice, or with nothing to cancel, stops the talking.
+    const stopWord = cancelOpener.length === 1 && STOP_OPENERS.has(cancelOpener[0]);
+    if (stopWord && pointing && (input.speaking === true || input.open.length === 0)) {
+      return { kind: "stop_playback" };
+    }
     if (input.open.length === 0) return { kind: "nothing_to_cancel" };
     if (all) return { kind: "cancel", requestIds: input.open.map((request) => request.requestId) };
     if (latest) {
@@ -172,6 +189,9 @@ export function classifySpokenControl(input: SpokenControlInput): SpokenControl 
   const correctionOpener = CORRECTION_OPENERS.find((opener) => startsWith(said, opener));
   if (correctionOpener !== undefined && said.length > correctionOpener.length) {
     if (input.open.length === 0) return { kind: "none" };
+    // "Actually, what time is it?" is a new question, not a change to the last request.
+    const first = said[correctionOpener.length] ?? "";
+    if (QUESTION_STARTS.has(first) || /\?\s*$/u.test(text)) return { kind: "none" };
     const correction = afterOpener(text, correctionOpener.length);
     const matches = named(words(correction), input.open);
     const chosen = matches.length === 1 ? matches : input.open;

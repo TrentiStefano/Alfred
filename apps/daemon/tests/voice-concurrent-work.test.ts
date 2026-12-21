@@ -401,25 +401,18 @@ describe("Concurrent spoken work and delivery at a pause (#228)", { timeout: 30_
     ).toMatchObject({ cancellation: "withdrawn" });
     await expect.poll(() => engine.spokenVerbatim()).toContain("Cancelled.");
 
-    // "Stop talking" only stops playback: the first request keeps running and its result is
-    // said after the Profile's next turn, not straight away.
+    // "Stop talking" only stops playback: the first request keeps running, and its result is
+    // shown on screen but not said while the Profile asked for quiet.
     engine.utter("Stop talking", "u5");
     await expect.poll(() => call.ofType("interrupted").length).toBeGreaterThan(0);
     lookups.release();
     await expect.poll(() => call.statuses(first)).toContain("completed");
-    engine.utter("Thank you", "u6");
-    engine.finishReply("", "reply-u6");
     await expect.poll(() => call.results().length).toBe(1);
-    // Said only after the Profile's next turn, not while they asked for quiet.
-    expect(call.frames.findIndex((frame) => frame.type === "work_result")).toBeGreaterThan(
-      call.frames.findIndex(
-        (frame) => frame.type === "transcript_final" && frame.text === "Thank you",
-      ),
-    );
     expect(call.results()[0]).toMatchObject({
       requestId: first,
       display: "Thursday will be sunny.",
     });
+    expect(engine.spokenVerbatim()).not.toContain("Thursday will be sunny.");
 
     // The cancelled request never ran.
     const runtime = await profiles.runtimeFor(OWNER_ID);

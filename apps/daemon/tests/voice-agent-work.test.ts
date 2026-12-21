@@ -18,6 +18,7 @@ function scriptedThread() {
   let snapshot: ThreadSnapshot = { id: "main", agentName: "Alfred", status: "idle", messages: [] };
   const listeners = new Set<(delta: ThreadDeltaEvent) => void>();
   const cancelled: string[] = [];
+  const failing = { cancel: false };
   let seq = 0;
   const notify = (event: ThreadDeltaEvent["event"]) => {
     seq += 1;
@@ -64,6 +65,7 @@ function scriptedThread() {
       });
     },
     cancelRequest: (_threadId, requestId): Promise<RequestCancellation> => {
+      if (failing.cancel) return Promise.reject(new Error("unavailable"));
       cancelled.push(requestId);
       return Promise.resolve("stopped");
     },
@@ -109,7 +111,7 @@ function scriptedThread() {
     snapshot = { ...snapshot, approvals: [] };
     notify({ kind: "approval", approval: { ...approval, status: "approved" } });
   };
-  return { runtime, answer, park, approve, cancelled };
+  return { runtime, answer, park, approve, cancelled, failing };
 }
 
 function approval(id: string, toolLabel: string): Approval {
@@ -258,6 +260,44 @@ describe("Tracking spoken requests and delivering them at a pause (#228)", () =>
     paused.value = true;
     await call.work.cancel(["voice:c1:u1"], "en");
     expect(thread.cancelled).toEqual([]);
-    expect(call.spoken.at(-1)).toBe("That was already done.");
+    expect(call.spoken).toContain("That was already done.");
+    // Its result was still waiting: it is said, not lost.
+    call.work.pause();
+    await expect.poll(() => call.results().length).toBe(1);
+  });
+
+  it("keeps the work and its result when the cancellation fails", async () => {
+    const thread = scriptedThread();
+    const paused = { value: true };
+    const call = startWork(thread, paused);
+    await call.work.admit("u1", "Book a table for Friday", "en");
+    thread.failing.cancel = true;
+    await call.work.cancel(["voice:c1:u1"], "en");
+    expect(call.spoken.at(-1)).toBe("I can't cancel that from here.");
+    expect(call.work.open()).toHaveLength(1);
+    thread.answer("Booked for Friday.");
+    await expect.poll(() => call.results().length).toBe(1);
+  });
+
+  it("still tells the Agent a correction when the earlier request could not be stopped", async () => {
+    const thread = scriptedThread();
+    const paused = { value: true };
+    const call = startWork(thread, paused);
+    await call.work.admit("u1", "Book a table for Friday", "en");
+    thread.failing.cancel = true;
+    await call.work.correct("voice:c1:u1", "Saturday", "u2", "en");
+    expect(call.spoken.at(-1)).toBe("I can't cancel that from here. Got it, I've told Alfred.");
+    expect(call.work.open().map((request) => request.requestId)).toContain("voice:c1:u2");
+  });
+
+  it("discloses an approved change even when it ran before the request's status caught up", async () => {
+    const thread = scriptedThread();
+    const paused = { value: true };
+    const call = startWork(thread, paused);
+    await call.work.admit("u1", "Move my Friday meeting", "en");
+    const calendar = approval("apv-2", "Move a calendar event");
+    thread.approve(calendar);
+    await call.work.cancel(["voice:c1:u1"], "en");
+    expect(call.spoken.at(-1)).toBe("Already done, and it can't be undone: Move a calendar event.");
   });
 });

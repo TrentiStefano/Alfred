@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { createVoiceDeliveryQueue } from "../index.ts";
 
 describe("Holding spoken deliveries for a natural pause (#228)", () => {
-  it("delivers results in the order they settled, a pending decision first", () => {
+  it("delivers two overlapping requests in the order they finished, not asked, a decision first", () => {
+    // r1 was asked first, but r2 finished first.
     const queue = createVoiceDeliveryQueue<string>();
     queue.enqueue({ requestId: "r2", kind: "result", payload: "Tomorrow is sunny." });
     queue.enqueue({ requestId: "r1", kind: "result", payload: "Reminder set." });

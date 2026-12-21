@@ -13,6 +13,33 @@ describe("Telling playback, work and call controls apart (#228)", () => {
     }
   });
 
+  it("stops playback for a bare stop over Alfred's voice, and cancels it otherwise", () => {
+    for (const transcript of ["Stop that", "Ferma"]) {
+      expect(
+        classifySpokenControl({ transcript, language: "en", open: [weather], speaking: true }),
+      ).toEqual({ kind: "stop_playback" });
+      expect(classifySpokenControl({ transcript, language: "en", open: [] })).toEqual({
+        kind: "stop_playback",
+      });
+      expect(classifySpokenControl({ transcript, language: "en", open: [weather] })).toEqual({
+        kind: "cancel",
+        requestIds: [weather.requestId],
+      });
+    }
+  });
+
+  it("treats a new question after a correction word as a new request", () => {
+    for (const transcript of [
+      "Actually, what time is it?",
+      "Invece, che ore sono",
+      "Anzi, puoi dirmi?",
+    ]) {
+      expect(classifySpokenControl({ transcript, language: "en", open: [weather] })).toEqual({
+        kind: "none",
+      });
+    }
+  });
+
   it("ends the call only when asked plainly", () => {
     for (const transcript of ["End the call", "Hang up", "Chiudi la chiamata", "Riattacca"]) {
       expect(classifySpokenControl({ transcript, language: "en", open: [] })).toEqual({

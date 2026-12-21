@@ -369,10 +369,15 @@ export function createVoiceRealtimeEndpoint(
         let profileSpeaking = false;
         /** The voice model's own reply is playing. */
         let replyPlaying = false;
-        /** The Profile asked Alfred to stop talking: nothing more is said until their next turn. */
+        /**
+         * The Profile asked Alfred to stop talking: nothing more is said until their next turn.
+         * Results still reach the screen.
+         */
         let quiet = false;
-        /** Nobody is talking: results that waited may be said now. */
-        const isPause = () => !profileSpeaking && !replyPlaying && !quiet && daemonSpeaking === 0;
+        /** Alfred or the voice model was talking when the Profile began the current turn. */
+        let talkedOver = false;
+        /** Nobody is talking: results that waited may be shown, and said unless it is quiet. */
+        const isPause = () => !profileSpeaking && !replyPlaying && daemonSpeaking === 0;
         /** Small talk the voice model answers: it is about to talk, unless it stays silent. */
         let replyExpected: NodeJS.Timeout | undefined;
         const expectReply = () => {
@@ -449,7 +454,8 @@ export function createVoiceRealtimeEndpoint(
         ) => {
           switch (decision.kind) {
             case "stop_playback":
-              // Playback stops; work goes on and waits for the Profile's next turn to be said.
+              // Playback stops; work goes on, and its results are shown but not said until the
+              // Profile's next turn.
               quiet = true;
               activeLedger.handOff(turnId);
               duplex?.requestInterrupt("stop_talking");
@@ -489,7 +495,9 @@ export function createVoiceRealtimeEndpoint(
             transcript: event.text,
             language,
             open: activeWork.open(),
+            speaking: talkedOver,
           });
+          talkedOver = false;
           if (controlled.kind !== "none") {
             if (controlled.kind !== "stop_playback") quiet = false;
             send({
@@ -643,6 +651,7 @@ export function createVoiceRealtimeEndpoint(
           },
           emitDownstream: (event) => {
             if (event.type === "transcript_partial") {
+              if (!profileSpeaking) talkedOver = replyPlaying || daemonSpeaking > 0;
               profileSpeaking = true;
               gate.speechHeard();
               send(event);

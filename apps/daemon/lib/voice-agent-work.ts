@@ -1,5 +1,10 @@
 import type { Approval, VoiceSpokenLanguage } from "@alfred/protocol";
-import { AgentRuntimeError, type AgentRuntime, type ThreadDeltaEvent } from "./agent-runtime.ts";
+import {
+  AgentRuntimeError,
+  type AgentRuntime,
+  type RequestCancellation,
+  type ThreadDeltaEvent,
+} from "./agent-runtime.ts";
 import {
   planGroundedDelivery,
   type GroundedDelivery,
@@ -70,6 +75,12 @@ interface TrackedRequest {
   effects: string[];
   /** The Approvals a decision was announced for, so it is said once. */
   announced: Set<string>;
+}
+
+/** What stopping one request left: whether it had finished, and approved changes that ran. */
+interface StopOutcome {
+  done: boolean;
+  effects: string[];
 }
 
 interface PendingSpeech {
@@ -291,12 +302,15 @@ export function createVoiceAgentWork(options: VoiceAgentWorkOptions) {
     return passes;
   };
 
-  /** An approved call belongs to the request whose run is the Agent's current one. */
+  /**
+   * An approved call belongs to the oldest request still open: the Thread runs them in order, and
+   * the tracked phase may not have caught up with the run yet.
+   */
   const noteApproved = (delta: ThreadDeltaEvent) => {
     if (delta.event.kind !== "approval" || delta.event.approval.status !== "approved") return;
-    const working = [...requests.values()]
-      .filter((request) => request.phase === "running" || request.phase === "waiting_for_approval")
-      .at(-1);
+    const working = [...requests.values()].find(
+      (request) => OPEN_PHASES.has(request.phase) && request.phase !== "submitting",
+    );
     const label = delta.event.approval.toolLabel;
     if (working !== undefined && !working.effects.includes(label)) working.effects.push(label);
   };
@@ -328,16 +342,25 @@ export function createVoiceAgentWork(options: VoiceAgentWorkOptions) {
   const stopRequest = async (
     requestId: string,
     phase: "cancelled" | "superseded",
-  ): Promise<{ done: boolean; effects: string[] } | undefined> => {
+  ): Promise<StopOutcome | undefined> => {
     const request = requests.get(requestId);
     if (request === undefined) return undefined;
-    const wasDone = !OPEN_PHASES.has(request.phase);
-    queue.suppress(requestId);
-    if (wasDone) return { done: true, effects: request.effects };
+    // Finished already: its result, if still waiting, is said as usual.
+    if (!OPEN_PHASES.has(request.phase)) return { done: true, effects: request.effects };
     if (runtime.cancelRequest === undefined) throw new Error("cancel_unsupported");
+    const before = request.phase;
     // The device hears about it straight away; what the runtime did follows.
     enter(requestId, request, phase);
-    const result = await runtime.cancelRequest(threadId, requestId);
+    let result: RequestCancellation;
+    try {
+      result = await runtime.cancelRequest(threadId, requestId);
+    } catch (error) {
+      // Not cancelled: the work goes on and its result is still said.
+      enter(requestId, request, before);
+      void queuePass();
+      throw error;
+    }
+    queue.suppress(requestId);
     const done = result === "settled";
     if (!isClosed()) {
       options.send({
@@ -353,10 +376,7 @@ export function createVoiceAgentWork(options: VoiceAgentWorkOptions) {
   };
 
   /** What the Profile hears about stopped work: done already, effects that remain, or cancelled. */
-  const disclosure = (
-    language: VoiceSpokenLanguage,
-    outcomes: { done: boolean; effects: string[] }[],
-  ): string => {
+  const disclosure = (language: VoiceSpokenLanguage, outcomes: StopOutcome[]): string => {
     const effects = [...new Set(outcomes.flatMap((outcome) => outcome.effects))];
     if (effects.length > 0) return WORDING.irreversible[language](effects.join(", "));
     if (outcomes.length > 0 && outcomes.every((outcome) => outcome.done)) {
@@ -448,7 +468,7 @@ export function createVoiceAgentWork(options: VoiceAgentWorkOptions) {
      * was cancelled, what was already done, and which approved effects cannot be undone.
      */
     async cancel(requestIds: readonly string[], language: VoiceSpokenLanguage): Promise<void> {
-      const outcomes: { done: boolean; effects: string[] }[] = [];
+      const outcomes: StopOutcome[] = [];
       try {
         for (const requestId of requestIds) {
           const outcome = await stopRequest(requestId, "cancelled");
@@ -479,18 +499,21 @@ export function createVoiceAgentWork(options: VoiceAgentWorkOptions) {
     ): Promise<void> {
       const earlier = requests.get(requestId);
       if (earlier === undefined) return;
-      let outcome: { done: boolean; effects: string[] } | undefined;
+      let outcome: StopOutcome | undefined;
+      let stopped = true;
       try {
         outcome = await stopRequest(requestId, "superseded");
       } catch {
-        await say(WORDING.cannotCancel[language], language);
-        return;
+        // The earlier work goes on; the Agent still gets the correction.
+        stopped = false;
       }
       const effects = outcome?.effects ?? [];
-      const acknowledgment =
-        effects.length > 0
-          ? `${WORDING.irreversible[language](effects.join(", "))} ${WORDING.correcting[language](agentName)}`
-          : WORDING.correcting[language](agentName);
+      const before = !stopped
+        ? `${WORDING.cannotCancel[language]} `
+        : effects.length > 0
+          ? `${WORDING.irreversible[language](effects.join(", "))} `
+          : "";
+      const acknowledgment = `${before}${WORDING.correcting[language](agentName)}`;
       await admit(turnId, correctionText(earlier.text, correction), language, acknowledgment);
     },
 
