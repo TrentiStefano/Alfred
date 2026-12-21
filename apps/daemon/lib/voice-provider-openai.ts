@@ -107,7 +107,11 @@ export function createOpenAiRealtimeVoiceAdapter(
         config.apiKey && config.apiKey.trim().length > 0
           ? { authorization: `Bearer ${config.apiKey.trim()}` }
           : undefined;
-      const ws = new WebSocket(endpoint.url, {
+      // Loopback endpoints carry no query of their own (`voice-provider.ts`), so the model can go here.
+      const url = config.model
+        ? `${endpoint.url}?model=${encodeURIComponent(config.model)}`
+        : endpoint.url;
+      const ws = new WebSocket(url, {
         handshakeTimeout: HANDSHAKE_TIMEOUT_MS,
         maxPayload: 2 * 1024 * 1024,
         ...(headers === undefined ? {} : { headers }),
@@ -152,6 +156,34 @@ export function createOpenAiRealtimeVoiceAdapter(
           reject(new Error(message));
         };
 
+        // The session is configured as soon as the socket opens: some engines (Sophon-Realtime)
+        // announce `session.created` only after the client's first message. The model is fixed
+        // by the connection, as in the OpenAI protocol, and is not sent in `session.update`.
+        let configured = false;
+        const configure = () => {
+          if (configured) return;
+          configured = true;
+          ws.send(
+            JSON.stringify({
+              type: "session.update",
+              session: {
+                ...(config.voice ? { voice: config.voice } : {}),
+                input_audio_format: "pcm16",
+                output_audio_format: "pcm16",
+                input_audio_transcription: {
+                  language: options.language,
+                  sample_rate: caps.pcmFormat.sampleRateHz,
+                },
+                // The device never ends a turn itself: the engine detects it. OpenAI defaults to
+                // this, but some engines (Sophon-Realtime) only listen until it is asked for.
+                turn_detection: { type: "server_vad" },
+                instructions: sessionInstructions,
+              },
+            }),
+          );
+        };
+        ws.on("open", configure);
+
         ws.on("error", () => {
           const reason = `${config.label} local endpoint is unavailable.`;
           if (!settled) failEarly(reason);
@@ -193,22 +225,7 @@ export function createOpenAiRealtimeVoiceAdapter(
           const type = typeof payload.type === "string" ? payload.type : "";
           switch (type) {
             case "session.created":
-              ws.send(
-                JSON.stringify({
-                  type: "session.update",
-                  session: {
-                    ...(config.model ? { model: config.model } : {}),
-                    ...(config.voice ? { voice: config.voice } : {}),
-                    input_audio_format: "pcm16",
-                    output_audio_format: "pcm16",
-                    input_audio_transcription: {
-                      language: options.language,
-                      sample_rate: caps.pcmFormat.sampleRateHz,
-                    },
-                    instructions: sessionInstructions,
-                  },
-                }),
-              );
+              configure();
               break;
             case "session.updated":
               if (!settled) {

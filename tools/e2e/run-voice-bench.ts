@@ -1,8 +1,9 @@
-// Voice-stack benchmark (#219). Runs the same synthetic Italian and English dialogue against a
+// Voice-stack benchmark (#219, #232). Runs the same synthetic Italian and English dialogue against a
 // local voice candidate on the reference GPU and writes sanitized evidence with a go/no-go.
 //
 //   node tools/e2e/run-voice-bench.ts prepare --prompts <dir> [--tts <url>]
-//   node tools/e2e/run-voice-bench.ts run --candidate sophon|cascade --prompts <dir> --out <file.json>
+//   node tools/e2e/run-voice-bench.ts run --candidate sophon|cascade|alfred --prompts <dir> --out <file.json>
+//        [--provider openai-realtime|classic-asr-tts]  (alfred: through the daemon's /voice/realtime)
 //        [--soak-minutes 30] [--competing-url http://127.0.0.1:9931/v1 --competing-model <id>]
 
 import { execFileSync } from "node:child_process";
@@ -11,7 +12,9 @@ import { cpus, hostname, totalmem, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 import { MIC_RATE, readWav, resample, type Pcm } from "./lib/voice-bench/audio.ts";
+import { alfredCandidate, alfredFramesSeen } from "./lib/voice-bench/alfred-candidate.ts";
 import { cascadeCandidate } from "./lib/voice-bench/cascade-candidate.ts";
+import { makeTempDir, spawnE2eDaemon, type SpawnedDaemon } from "./lib/harness.ts";
 import { DIALOGUE, INSTRUCTIONS, replyLanguage } from "./lib/voice-bench/dialogue.ts";
 import { protocolSeen, realtimeCandidate } from "./lib/voice-bench/realtime-candidate.ts";
 import { competingInference, sampleGpuMemory } from "./lib/voice-bench/resources.ts";
@@ -38,6 +41,9 @@ const { positionals, values } = parseArgs({
     "soak-minutes": { type: "string", default: "30" },
     "endpointing-ms": { type: "string", default: "300" },
     "turn-language": { type: "string" },
+    provider: { type: "string", default: "openai-realtime" },
+    "realtime-model": { type: "string", default: "sophon-realtime-flash" },
+    "realtime-voice": { type: "string", default: "chelsie" },
     note: { type: "string", multiple: true, default: [] },
   },
 });
@@ -98,7 +104,38 @@ async function loadPrompts(dir: string, language: Language): Promise<Prompts> {
   };
 }
 
+/** The test daemon the alfred candidate talks to, started once per run with the engines set. */
+let daemon: SpawnedDaemon | undefined;
+
+async function testDaemon() {
+  daemon ??= await spawnE2eDaemon({
+    ALFRED_E2E_DATA_DIR: makeTempDir("alfred-voice-bench-"),
+    ALFRED_OPENAI_REALTIME_VOICE_URL: values.realtime,
+    ALFRED_OPENAI_REALTIME_VOICE_MODEL: values["realtime-model"],
+    ALFRED_OPENAI_REALTIME_VOICE_VOICE: values["realtime-voice"],
+    ALFRED_SPEECH_RECOGNITION_URL: values.asr,
+    ALFRED_SPEECH_SYNTHESIS_URL: values.tts,
+  });
+  return {
+    origin: `http://127.0.0.1:${String(daemon.port)}`,
+    username: "fixture-owner",
+    password: "synthetic-password",
+  };
+}
+
 function candidateFor(name: string): Candidate {
+  if (name === "alfred") {
+    return alfredCandidate({
+      id: `alfred-${values.provider}`,
+      providerId: values.provider,
+      daemon: testDaemon,
+      settings: {
+        protocol: "Alfred /voice/realtime, pcm16 16 kHz in",
+        engineUrl: values.provider === "openai-realtime" ? values.realtime : values.asr,
+        agent: "the test daemon's scripted Agent, which answers at once",
+      },
+    });
+  }
   if (name === "sophon") {
     return realtimeCandidate({
       id: "sophon-realtime-4b-flash",
@@ -124,7 +161,7 @@ function candidateFor(name: string): Candidate {
       settings: { protocol: "NeMo realtime ASR WebSocket + OpenAI chat stream + sentence TTS" },
     });
   }
-  throw new Error(`Unknown candidate ${name}; use sophon or cascade.`);
+  throw new Error(`Unknown candidate ${name}; use sophon, cascade or alfred.`);
 }
 
 function gpuInfo(): Record<string, string> {
@@ -190,7 +227,7 @@ async function run(): Promise<void> {
     const peakVramMiB = gpu.peakMiB();
     const drift = soakDrift(soak.turns);
     const measured = {
-      ticket: 219,
+      ticket: name === "alfred" ? 232 : 219,
       startedAt,
       finishedAt: new Date().toISOString(),
       candidate: {
@@ -234,6 +271,9 @@ async function run(): Promise<void> {
         ]),
       },
       protocolEventsSeen: Object.fromEntries(protocolSeen),
+      ...(alfredFramesSeen.size > 0
+        ? { alfredFramesSeen: Object.fromEntries(alfredFramesSeen) }
+        : {}),
     };
     const decisions = decideStored(measured, PROFILES);
     await writeEvidence(out, { ...measured, decisions });
@@ -241,6 +281,7 @@ async function run(): Promise<void> {
   } finally {
     gpu.stop();
     await competing?.stop();
+    await daemon?.stopGracefully();
   }
 }
 

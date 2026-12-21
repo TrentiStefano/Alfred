@@ -18,6 +18,7 @@ import {
   openProfiles,
   startDaemonServer,
   type AgentRuntime,
+  voiceProvidersFromEnv,
 } from "./index.ts";
 import { openAttachments } from "./lib/attachments.ts";
 
@@ -461,10 +462,19 @@ You are the fixture's Main Agent.
       emitEvent({ event: "notes", notes: profiles.store.demoNotes.list("owner") });
     }
   });
+  // Loopback voice engines, set as the daemon reads them, for the voice benchmark (#232).
+  const recognitionUrl = process.env.ALFRED_SPEECH_RECOGNITION_URL?.trim();
+  const synthesisUrl = process.env.ALFRED_SPEECH_SYNTHESIS_URL?.trim();
+  const voice = !recognitionUrl
+    ? undefined
+    : { recognitionUrl, ...(synthesisUrl ? { synthesisUrl } : {}) };
+  const voiceProviders = voiceProvidersFromEnv(process.env, voice);
   return startDaemonServer({
     host,
     port,
     profiles,
+    ...(voice === undefined ? {} : { voice }),
+    ...(voiceProviders.configs.length === 0 ? {} : { voiceProviders }),
     ...(webRoot === undefined ? {} : { webRoot }),
   });
 }

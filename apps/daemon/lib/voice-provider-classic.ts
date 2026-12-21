@@ -17,7 +17,7 @@ import {
   type VoiceProviderSession,
   type VoiceSessionStartOptions,
 } from "./voice-provider.ts";
-import { synthesizeWav } from "./voice-reply.ts";
+import { synthesizeWav, wavPcm16 } from "./voice-reply.ts";
 
 /**
  * Turn-based local ASR (WebSocket) + TTS (HTTP WAV) adapter matching Alfred's
@@ -174,6 +174,19 @@ export function createClassicAsrTtsVoiceAdapter(config: VoiceProviderConfig): Vo
         async speakVerbatim(text, language = "en") {
           const ac = new AbortController();
           const { wav, durationMs } = await synthesizeWav(synthesisUrl, text, language, ac.signal);
+          // A call hears the speech as the streaming engines' audio: frames of PCM16, in order.
+          const decoded = wavPcm16(wav);
+          if (decoded !== undefined && !closed) {
+            const chunkBytes = Math.max(2, Math.round(decoded.sampleRateHz * 0.2) * 2);
+            for (let start = 0; start < decoded.pcm.length; start += chunkBytes) {
+              emit({
+                type: "audio_out",
+                pcm16Base64: decoded.pcm.subarray(start, start + chunkBytes).toString("base64"),
+                sampleRateHz: decoded.sampleRateHz,
+                ...(start === 0 ? { text } : {}),
+              });
+            }
+          }
           return { text, audioBase64: wav.toString("base64"), durationMs };
         },
         onEvent(listener) {
