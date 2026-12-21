@@ -461,6 +461,18 @@ class VoiceInput extends ChangeNotifier {
             preview = question;
             notifyListeners();
           }
+        // What a spoken cancellation did: cancelled, already done, or an
+        // effect that cannot be undone.
+        case 'work_cancelled':
+          if (event['caption'] case final String caption) {
+            preview = caption;
+            notifyListeners();
+          }
+        // The Profile ended the call by voice: end it here too. Admitted
+        // work stays in the Thread.
+        case 'call_ended':
+          _end();
+          notifyListeners();
         case 'work_result':
           if (event['display'] case final String display
               when display.isNotEmpty) {

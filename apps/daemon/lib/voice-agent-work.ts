@@ -1,63 +1,17 @@
-import type { A2uiSurface, ThreadSnapshot, VoiceSpokenLanguage } from "@alfred/protocol";
-import { AgentRuntimeError, type AgentRuntime } from "./agent-runtime.ts";
-import { replyText } from "./voice-reply.ts";
+import type { Approval, VoiceSpokenLanguage } from "@alfred/protocol";
+import { AgentRuntimeError, type AgentRuntime, type ThreadDeltaEvent } from "./agent-runtime.ts";
 import {
   planGroundedDelivery,
   type GroundedDelivery,
   type SpokenWorkOutcome,
 } from "./voice-grounded-delivery.ts";
+import { createVoiceDeliveryQueue } from "./voice-delivery-queue.ts";
+import { spokenRequestStatus } from "./voice-request-status.ts";
+import type { OpenSpokenRequest } from "./voice-spoken-control.ts";
 
-const MAX_TAKEAWAY_CHARS = 240;
+export { surfaceTakeaway } from "./voice-request-status.ts";
+
 const RECENTLY_SPOKEN_LIMIT = 12;
-
-/** A short, plain takeaway of what a Surface shows: its titles and literal texts, bounded. */
-export function surfaceTakeaway(surface: A2uiSurface): string {
-  const parts: string[] = [];
-  for (const component of surface.components) {
-    if (component.component === "Card" && component.title !== undefined) {
-      parts.push(component.title);
-    } else if (
-      (component.component === "Text" || component.component === "Markdown") &&
-      typeof component.text === "string"
-    ) {
-      parts.push(component.text);
-    }
-  }
-  const joined = parts
-    .map((part) => part.replace(/\s+/gu, " ").trim())
-    .filter((part) => part.length > 0)
-    .join(" · ");
-  const text = joined.length > 0 ? joined : surface.surfaceId;
-  return text.length <= MAX_TAKEAWAY_CHARS
-    ? text
-    : `${text.slice(0, MAX_TAKEAWAY_CHARS - 1).trimEnd()}…`;
-}
-
-/** What one spoken request's Thread shows now, or undefined while it is not finished. */
-function outcomeOf(
-  snapshot: ThreadSnapshot,
-  requestId: string,
-): SpokenWorkOutcome | "superseded" | undefined {
-  const reply = replyText(snapshot, requestId);
-  if (reply === "missing") return undefined;
-  if (reply === "superseded") return "superseded";
-  if (reply.failed) return { status: "failed", text: reply.text };
-  if (!reply.done) return undefined;
-  const ownerIndex = snapshot.messages.findLastIndex(
-    (message) => message.role === "owner" && message.requestId === requestId,
-  );
-  const later = snapshot.messages.slice(ownerIndex + 1);
-  const nextOwner = later.findIndex((message) => message.role === "owner");
-  const surfaces = (nextOwner < 0 ? later : later.slice(0, nextOwner)).flatMap((message) =>
-    message.surface === undefined ? [] : [message.surface],
-  );
-  const surface = surfaces.at(-1);
-  return {
-    status: "completed",
-    text: reply.text,
-    ...(surface === undefined ? {} : { surfaceTakeaway: surfaceTakeaway(surface) }),
-  };
-}
 
 export interface VoiceAgentWorkOptions {
   runtime: AgentRuntime;
@@ -72,38 +26,113 @@ export interface VoiceAgentWorkOptions {
   send: (frame: Record<string, unknown>) => void;
   /** Speaks exact words through the call's voice provider. */
   speak: (text: string, language: VoiceSpokenLanguage) => Promise<void>;
+  /**
+   * Whether the conversation is at a natural pause: the Profile is not speaking and Alfred is not
+   * talking. Results wait until it is. Absent: always.
+   */
+  isPause?: () => boolean;
 }
+
+/**
+ * Where one spoken request stands. Work (`submitting` … `answered_with`) is tracked apart from
+ * delivery: a settled request's result may still wait for a pause.
+ */
+type RequestPhase =
+  | "submitting"
+  | "submitted"
+  | "queued"
+  | "running"
+  | "waiting_for_approval"
+  | "completed"
+  | "failed"
+  | "rejected"
+  | "cancelled"
+  | "superseded"
+  | "answered_with";
+
+const OPEN_PHASES = new Set<RequestPhase>([
+  "submitting",
+  "submitted",
+  "queued",
+  "running",
+  "waiting_for_approval",
+]);
 
 interface TrackedRequest {
   turnId: string;
-  /** The Profile's words as submitted, to recognize the same utterance reported again. */
+  /** The Profile's words as submitted. */
   text: string;
+  /** The same words normalized, to recognize the utterance reported again. */
+  words: string;
   language: VoiceSpokenLanguage;
-  /** Lifecycle beyond admission and settling is tracked by later slices (#228). */
-  phase: "submitting" | "submitted" | "settled";
+  phase: RequestPhase;
+  /** Approved calls made for it, whose effects a cancellation cannot undo. */
+  effects: string[];
+  /** The Approvals a decision was announced for, so it is said once. */
+  announced: Set<string>;
 }
 
-const ACKNOWLEDGMENTS: Record<VoiceSpokenLanguage, (agent: string) => string> = {
-  en: (agent) => `I've asked ${agent}.`,
-  it: (agent) => `Ho chiesto a ${agent}.`,
-};
+interface PendingSpeech {
+  turnId: string;
+  language: VoiceSpokenLanguage;
+  frame: Record<string, unknown>;
+  speech?: string;
+}
+
+const WORDING = {
+  acknowledged: {
+    en: (agent: string) => `I've asked ${agent}.`,
+    it: (agent: string) => `Ho chiesto a ${agent}.`,
+  },
+  decision: {
+    en: (agent: string, action: string) => `${agent} needs your decision: ${action}.`,
+    it: (agent: string, action: string) => `${agent} ha bisogno della tua decisione: ${action}.`,
+  },
+  cancelled: { en: "Cancelled.", it: "Annullato." },
+  alreadyDone: { en: "That was already done.", it: "Era già fatto." },
+  cannotCancel: {
+    en: "I can't cancel that from here.",
+    it: "Non posso annullarlo da qui.",
+  },
+  nothingToCancel: {
+    en: "Nothing is being worked on right now.",
+    it: "Non c'è niente in corso.",
+  },
+  irreversible: {
+    en: (actions: string) => `Already done, and it can't be undone: ${actions}.`,
+    it: (actions: string) => `Già fatto, e non si può annullare: ${actions}.`,
+  },
+  correcting: {
+    en: (agent: string) => `Got it, I've told ${agent}.`,
+    it: (agent: string) => `Ricevuto, l'ho detto a ${agent}.`,
+  },
+} as const;
+
+/** The words the Agent gets for a correction of an earlier spoken request. */
+function correctionText(original: string, correction: string): string {
+  return `Correction to my earlier request "${original}": ${correction}`;
+}
 
 /**
- * Hands spoken requests to the Thread's Agent and delivers what it produced. Each originating
- * utterance is submitted at most once, through the Agent runtime's normal admission and queue
- * rules; the Profile hears that it was submitted only once the Thread admitted it. When the work
- * settles, the confirmed result goes into the call's live context first, then Voice mode says and
- * shows the grounded delivery. Tools only ever run inside the Agent runtime.
+ * Hands spoken requests to the Thread's Agent, tracks each one from admission to its outcome, and
+ * delivers what the Agent produced at the next natural pause. Each originating utterance is
+ * submitted at most once, through the Agent runtime's normal admission and queue rules; the Profile
+ * hears that it was submitted only once the Thread admitted it. A pending decision is announced
+ * before results; a cancelled or replaced request's result is never said. Tools only ever run
+ * inside the Agent runtime, and admitted work stays in the Thread when the call ends.
  */
 export function createVoiceAgentWork(options: VoiceAgentWorkOptions) {
   const { runtime, threadId, callId, agentName } = options;
   const requests = new Map<string, TrackedRequest>();
+  const queue = createVoiceDeliveryQueue<PendingSpeech>();
   const recentlySpoken: string[] = [];
   let subscription: Promise<{ unsubscribe(): void } | undefined> | undefined;
   let closed = false;
   /** Read through a call so a close during an await is seen. */
   const isClosed = () => closed;
-  let delivering: Promise<void> = Promise.resolve();
+  let passes: Promise<void> = Promise.resolve();
+  let flushing = false;
+  const atPause = () => options.isPause?.() ?? true;
 
   const remember = (text: string) => {
     if (text.trim().length === 0) return;
@@ -117,26 +146,77 @@ export function createVoiceAgentWork(options: VoiceAgentWorkOptions) {
     await options.speak(text, language).catch(() => undefined);
   };
 
-  const deliver = async (
+  /** Moves a request to `phase` and tells the device, once per change. */
+  const enter = (
     requestId: string,
     request: TrackedRequest,
-    delivery: GroundedDelivery,
+    phase: RequestPhase,
+    extra: Record<string, unknown> = {},
   ) => {
+    if (request.phase === phase) return;
+    request.phase = phase;
     if (closed) return;
-    remember(delivery.display);
     options.send({
-      type: "work_result",
+      type: "work_status",
       requestId,
       turnId: request.turnId,
-      outcome: delivery.outcome,
-      display: delivery.display,
-      ...(delivery.speech === undefined ? {} : { speech: delivery.speech }),
+      status: phase,
+      ...extra,
     });
-    if (delivery.speech !== undefined) await say(delivery.speech.text, request.language);
   };
 
-  const settle = async (requestId: string, request: TrackedRequest, outcome: SpokenWorkOutcome) => {
-    request.phase = "settled";
+  /** Says what waits for a pause, one at a time, while the conversation stays paused. */
+  const flush = async () => {
+    if (flushing) return;
+    flushing = true;
+    try {
+      while (!isClosed() && queue.size() > 0 && atPause()) {
+        const next = queue.take();
+        if (next === undefined) break;
+        const { frame, speech, language } = next.payload;
+        options.send(frame);
+        if (speech !== undefined) await say(speech, language);
+      }
+    } finally {
+      flushing = false;
+    }
+  };
+
+  const queueResult = (requestId: string, request: TrackedRequest, delivery: GroundedDelivery) => {
+    remember(delivery.display);
+    queue.enqueue({
+      requestId,
+      kind: "result",
+      payload: {
+        turnId: request.turnId,
+        language: request.language,
+        frame: {
+          type: "work_result",
+          requestId,
+          turnId: request.turnId,
+          outcome: delivery.outcome,
+          display: delivery.display,
+          ...(delivery.speech === undefined ? {} : { speech: delivery.speech }),
+        },
+        ...(delivery.speech === undefined ? {} : { speech: delivery.speech.text }),
+      },
+    });
+  };
+
+  const plan = (request: TrackedRequest, outcome: SpokenWorkOutcome) =>
+    planGroundedDelivery({
+      outcome,
+      agentName,
+      language: request.language,
+      canSpeakVerbatim: options.canSpeakVerbatim,
+    });
+
+  const settle = async (
+    requestId: string,
+    request: TrackedRequest,
+    outcome: Extract<SpokenWorkOutcome, { status: "completed" | "failed" }>,
+  ) => {
+    enter(requestId, request, outcome.status);
     const completed =
       outcome.status === "completed"
         ? {
@@ -146,45 +226,86 @@ export function createVoiceAgentWork(options: VoiceAgentWorkOptions) {
         : outcome;
     // The confirmed result and its Surface are in live context before any follow-up is answered.
     await options.refreshContext().catch(() => undefined);
-    await deliver(
-      requestId,
-      request,
-      planGroundedDelivery({
-        outcome: completed,
-        agentName,
-        language: request.language,
-        canSpeakVerbatim: options.canSpeakVerbatim,
-      }),
-    );
+    // A cancellation or correction may have come while the context was refreshed.
+    if (request.phase !== outcome.status) return;
+    queueResult(requestId, request, plan(request, completed));
   };
 
-  /** Delivers every submitted request whose work the Thread shows as settled. */
-  const deliverSettledRequests = async () => {
+  const announceDecision = (requestId: string, request: TrackedRequest, approvals: Approval[]) => {
+    const fresh = approvals.filter((approval) => !request.announced.has(approval.id));
+    if (fresh.length === 0) return;
+    for (const approval of fresh) request.announced.add(approval.id);
+    const caption = WORDING.decision[request.language](
+      agentName,
+      fresh.map((approval) => approval.toolLabel).join(", "),
+    );
+    queue.enqueue({
+      requestId,
+      kind: "decision",
+      payload: {
+        turnId: request.turnId,
+        language: request.language,
+        frame: {
+          type: "work_status",
+          requestId,
+          turnId: request.turnId,
+          status: "waiting_for_approval",
+          caption,
+          approvalIds: fresh.map((approval) => approval.id),
+        },
+        speech: caption,
+      },
+    });
+  };
+
+  /** Follows every open request in the Thread, then says what is due if the call is paused. */
+  const track = async () => {
     if (closed) return;
-    const open = [...requests].filter(([, request]) => request.phase === "submitted");
-    if (open.length === 0) return;
-    const snapshot = await runtime.getSnapshot(threadId);
-    for (const [requestId, request] of open) {
-      const outcome = outcomeOf(snapshot, requestId);
-      if (outcome === "superseded") {
-        // A newer turn replaced it: nothing to say about it here.
-        request.phase = "settled";
-      } else if (outcome !== undefined) {
-        await settle(requestId, request, outcome);
+    const open = [...requests].filter(
+      ([, request]) => OPEN_PHASES.has(request.phase) && request.phase !== "submitting",
+    );
+    if (open.length > 0) {
+      const snapshot = await runtime.getSnapshot(threadId);
+      for (const [requestId, request] of open) {
+        if (!OPEN_PHASES.has(request.phase)) continue;
+        const status = spokenRequestStatus(snapshot, requestId);
+        if (status.status === "completed" || status.status === "failed") {
+          await settle(requestId, request, status.outcome);
+        } else if (status.status === "answered_with") {
+          // The Agent answered it together with a later request, whose result says it all.
+          enter(requestId, request, "answered_with", { with: status.requestId });
+        } else if (status.status === "waiting_for_approval") {
+          enter(requestId, request, "waiting_for_approval");
+          announceDecision(requestId, request, status.approvals);
+        } else if (status.status !== "submitted") {
+          enter(requestId, request, status.status);
+        }
       }
     }
+    await flush();
   };
 
-  /** Runs one delivery pass after the ones already queued, never two at once. */
-  const queueDeliveryPass = () => {
-    delivering = delivering.then(deliverSettledRequests).catch(() => undefined);
-    return delivering;
+  /** Runs one tracking pass after the ones already queued, never two at once. */
+  const queuePass = () => {
+    passes = passes.then(track).catch(() => undefined);
+    return passes;
+  };
+
+  /** An approved call belongs to the request whose run is the Agent's current one. */
+  const noteApproved = (delta: ThreadDeltaEvent) => {
+    if (delta.event.kind !== "approval" || delta.event.approval.status !== "approved") return;
+    const working = [...requests.values()]
+      .filter((request) => request.phase === "running" || request.phase === "waiting_for_approval")
+      .at(-1);
+    const label = delta.event.approval.toolLabel;
+    if (working !== undefined && !working.effects.includes(label)) working.effects.push(label);
   };
 
   const watch = () => {
     subscription ??= runtime
-      .subscribeThread(threadId, () => {
-        void queueDeliveryPass();
+      .subscribeThread(threadId, (delta) => {
+        noteApproved(delta);
+        void queuePass();
       })
       .then((sub) => {
         if (closed) {
@@ -200,6 +321,100 @@ export function createVoiceAgentWork(options: VoiceAgentWorkOptions) {
   /** The request id a spoken turn gets, stable for the originating utterance. */
   const requestIdFor = (turnId: string): string => `voice:${callId}:${turnId}`;
 
+  /**
+   * Stops one request's work and its result. Returns what the Profile is told about it, or
+   * undefined when there is nothing to add.
+   */
+  const stopRequest = async (
+    requestId: string,
+    phase: "cancelled" | "superseded",
+  ): Promise<{ done: boolean; effects: string[] } | undefined> => {
+    const request = requests.get(requestId);
+    if (request === undefined) return undefined;
+    const wasDone = !OPEN_PHASES.has(request.phase);
+    queue.suppress(requestId);
+    if (wasDone) return { done: true, effects: request.effects };
+    if (runtime.cancelRequest === undefined) throw new Error("cancel_unsupported");
+    // The device hears about it straight away; what the runtime did follows.
+    enter(requestId, request, phase);
+    const result = await runtime.cancelRequest(threadId, requestId);
+    const done = result === "settled";
+    if (!isClosed()) {
+      options.send({
+        type: "work_status",
+        requestId,
+        turnId: request.turnId,
+        status: phase,
+        cancellation: result,
+        ...(request.effects.length === 0 ? {} : { effects: request.effects }),
+      });
+    }
+    return { done, effects: request.effects };
+  };
+
+  /** What the Profile hears about stopped work: done already, effects that remain, or cancelled. */
+  const disclosure = (
+    language: VoiceSpokenLanguage,
+    outcomes: { done: boolean; effects: string[] }[],
+  ): string => {
+    const effects = [...new Set(outcomes.flatMap((outcome) => outcome.effects))];
+    if (effects.length > 0) return WORDING.irreversible[language](effects.join(", "));
+    if (outcomes.length > 0 && outcomes.every((outcome) => outcome.done)) {
+      return WORDING.alreadyDone[language];
+    }
+    return WORDING.cancelled[language];
+  };
+
+  const admit = async (
+    turnId: string,
+    text: string,
+    language: VoiceSpokenLanguage,
+    acknowledgment: string = WORDING.acknowledged[language](agentName),
+  ): Promise<void> => {
+    const requestId = requestIdFor(turnId);
+    if (closed || requests.has(requestId)) return;
+    // A provider without utterance ids may report one utterance twice: while the same words are
+    // still being worked on, they are the same request.
+    const words = text.trim().toLowerCase();
+    const repeated = [...requests.values()].some(
+      (open) => OPEN_PHASES.has(open.phase) && open.words === words,
+    );
+    if (repeated) return;
+    const request: TrackedRequest = {
+      turnId,
+      text: text.trim(),
+      words,
+      language,
+      phase: "submitting",
+      effects: [],
+      announced: new Set(),
+    };
+    requests.set(requestId, request);
+    await watch();
+    try {
+      await runtime.submit({ threadId, requestId, text, spoken: true });
+    } catch (error) {
+      request.phase = "rejected";
+      queueResult(
+        requestId,
+        request,
+        plan(request, {
+          status: "rejected",
+          reason:
+            error instanceof AgentRuntimeError || error instanceof Error
+              ? error.message
+              : "The request was not admitted.",
+        }),
+      );
+      await flush();
+      return;
+    }
+    if (isClosed()) return;
+    enter(requestId, request, "submitted", { caption: acknowledgment });
+    await say(acknowledgment, language);
+    await queuePass();
+  };
+
   return {
     requestIdFor,
 
@@ -213,57 +428,75 @@ export function createVoiceAgentWork(options: VoiceAgentWorkOptions) {
       remember(text);
     },
 
+    /** Spoken requests still being worked on, oldest first, as the Profile said them. */
+    open(): OpenSpokenRequest[] {
+      return [...requests]
+        .filter(([, request]) => OPEN_PHASES.has(request.phase))
+        .map(([requestId, request]) => ({ requestId, text: request.text }));
+    },
+
     /**
      * Submits the Profile's own words from one utterance to the Agent, once. Resolves when the
-     * Thread admitted or refused it; delivery follows on its own.
+     * Thread admitted or refused it; delivery follows on its own, at a pause.
      */
-    async admit(turnId: string, text: string, language: VoiceSpokenLanguage): Promise<void> {
-      const requestId = requestIdFor(turnId);
-      if (closed || requests.has(requestId)) return;
-      // A provider without utterance ids may report one utterance twice: while the same words are
-      // still being worked on, they are the same request.
-      const words = text.trim().toLowerCase();
-      const repeated = [...requests.values()].some(
-        (open) => open.phase !== "settled" && open.text === words,
-      );
-      if (repeated) return;
-      const request: TrackedRequest = { turnId, text: words, language, phase: "submitting" };
-      requests.set(requestId, request);
-      await watch();
+    admit: (turnId: string, text: string, language: VoiceSpokenLanguage) =>
+      admit(turnId, text, language),
+
+    /**
+     * Cancels the work of these spoken requests: queued work is withdrawn, a running one is
+     * stopped with its pending Approvals, and their results are never said. Tells the Profile what
+     * was cancelled, what was already done, and which approved effects cannot be undone.
+     */
+    async cancel(requestIds: readonly string[], language: VoiceSpokenLanguage): Promise<void> {
+      const outcomes: { done: boolean; effects: string[] }[] = [];
       try {
-        await runtime.submit({ threadId, requestId, text, spoken: true });
-      } catch (error) {
-        request.phase = "settled";
-        await deliver(
-          requestId,
-          request,
-          planGroundedDelivery({
-            outcome: {
-              status: "rejected",
-              reason:
-                error instanceof AgentRuntimeError || error instanceof Error
-                  ? error.message
-                  : "The request was not admitted.",
-            },
-            agentName,
-            language,
-            canSpeakVerbatim: options.canSpeakVerbatim,
-          }),
-        );
+        for (const requestId of requestIds) {
+          const outcome = await stopRequest(requestId, "cancelled");
+          if (outcome !== undefined) outcomes.push(outcome);
+        }
+      } catch {
+        await say(WORDING.cannotCancel[language], language);
         return;
       }
-      if (isClosed()) return;
-      request.phase = "submitted";
-      const acknowledgment = ACKNOWLEDGMENTS[language](agentName);
-      options.send({
-        type: "work_status",
-        requestId,
-        turnId,
-        status: "submitted",
-        caption: acknowledgment,
-      });
-      await say(acknowledgment, language);
-      await queueDeliveryPass();
+      const words =
+        requestIds.length === 0
+          ? WORDING.nothingToCancel[language]
+          : disclosure(language, outcomes);
+      options.send({ type: "work_cancelled", requestIds: [...requestIds], caption: words });
+      await say(words, language);
+      await queuePass();
+    },
+
+    /**
+     * Replaces an open request with a corrected one: the earlier request's work is cancelled and
+     * its result never said, and the Agent gets the correction as a new request from `turnId`.
+     */
+    async correct(
+      requestId: string,
+      correction: string,
+      turnId: string,
+      language: VoiceSpokenLanguage,
+    ): Promise<void> {
+      const earlier = requests.get(requestId);
+      if (earlier === undefined) return;
+      let outcome: { done: boolean; effects: string[] } | undefined;
+      try {
+        outcome = await stopRequest(requestId, "superseded");
+      } catch {
+        await say(WORDING.cannotCancel[language], language);
+        return;
+      }
+      const effects = outcome?.effects ?? [];
+      const acknowledgment =
+        effects.length > 0
+          ? `${WORDING.irreversible[language](effects.join(", "))} ${WORDING.correcting[language](agentName)}`
+          : WORDING.correcting[language](agentName);
+      await admit(turnId, correctionText(earlier.text, correction), language, acknowledgment);
+    },
+
+    /** The conversation paused: say what has been waiting. */
+    pause(): void {
+      void flush();
     },
 
     /** Stops delivering; admitted work stays in the Thread. */

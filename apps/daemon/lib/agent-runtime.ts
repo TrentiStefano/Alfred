@@ -123,6 +123,9 @@ export interface RecordSpokenExchangeResult {
   deduplicated: boolean;
 }
 
+/** What cancelling one request did. */
+export type RequestCancellation = "withdrawn" | "stopped" | "settled" | "not_found";
+
 export interface AgentRuntime {
   getSnapshot(threadId?: string): Promise<ThreadSnapshot>;
   subscribeThread(
@@ -163,6 +166,12 @@ export interface AgentRuntime {
    * parked calls are cancelled with their Approvals. Resolves once the Thread is idle.
    */
   stop?(threadId: string): Promise<void>;
+  /**
+   * Cancel one request in a Thread the Profile talks in: `withdrawn` while it was still queued,
+   * `stopped` when its run was the Agent's current one (its parked calls and their Approvals are
+   * cancelled), `settled` when the Agent already finished it, `not_found` when it was never admitted.
+   */
+  cancelRequest?(threadId: string, requestId: string): Promise<RequestCancellation>;
   /**
    * Admit a Trigger run into the Trigger's Thread, once per `requestId`. Resolves once admitted;
    * `settled` resolves with how the run ended.

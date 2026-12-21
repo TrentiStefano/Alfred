@@ -47,6 +47,19 @@ ALFRED_DEFAULT_VOICE_PROVIDER=openai-realtime
 
 In a realtime call the voice engine only converses: greetings, thanks and short acknowledgments. Alfred routes every other spoken turn (personal data, facts, the web, Briefings, Tools, Surfaces, actions) to the Thread's own **Agent**, cancels the engine's own reply to it, and says "I've asked …" once the Thread has admitted the request. When the work finishes, Alfred speaks the Agent's `voice_summary` (or its short answer as it is) and shows the exact text; wording that must be exact is only shown when the engine cannot speak it exactly. A request that only points at something ("do that one again") gets a question instead. See [ADR 0013](adr/0013-spoken-work-goes-to-the-thread-agent.md). An adapter may set `routeHint` on `transcript_final`, but it is advisory and can never keep work from the Agent.
 
+### Talking while the Agent works
+
+The call stays open while the **Agent** works. Each spoken request is tracked on its own: submitted, queued, running, waiting for an **Approval**, then completed, failed, cancelled or replaced. A second question waits in the **Thread**'s queue and stops nothing. What Alfred has to say waits for a natural pause, when neither the Profile nor Alfred is talking. A pending decision comes first, then results in the order they finished, each said once.
+
+| Say                                  | What happens                                                                                                                                                        |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| "Stop talking", "Basta"              | Playback stops. Work goes on, and its results wait for the Profile's next turn.                                                                                     |
+| "Cancel that", "Annulla"             | The open request is withdrawn from the queue or its run is stopped, with its pending **Approvals**. Its result is never said. With several open, Alfred asks which. |
+| "Actually, Friday", "Anzi, venerdì"  | The open request is stopped and the **Agent** gets the correction as a new request.                                                                                 |
+| "End the call", "Chiudi la chiamata" | The call ends. Admitted work stays in the **Thread** and finishes there.                                                                                            |
+
+When work is cancelled after an approved change already ran, Alfred says so: "Already done, and it can't be undone: …". It knows of changes approved during this call; one covered by a Standing Approval leaves no trace it can report. A request that already finished is reported as done, not cancelled. A sentence that only starts with "cancel" or "stop" ("Stop the heating at nine") is a new request.
+
 > Live hardware swap validation with real GPU realtime engines is tracked against `#219`; current automated suites exercise two selectable local protocols (`openai-realtime` and `local-pcm`) plus classic fallback over local fake endpoints.
 
 ## Adding a voice provider adapter
