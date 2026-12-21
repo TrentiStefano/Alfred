@@ -505,6 +505,12 @@ class VoiceInput extends ChangeNotifier {
         case 'call_ended':
           _end();
           notifyListeners();
+        // A hands-free decision on a pending Approval, read back and listened
+        // for by the daemon. Touch controls stay available throughout.
+        case 'approval_window':
+          _realtimeApprovalWindow(event);
+        case 'approval_decision':
+          _realtimeApprovalDecision(event);
         case 'work_result':
           if (event['display'] case final String display
               when display.isNotEmpty) {
@@ -1144,6 +1150,15 @@ class VoiceInput extends ChangeNotifier {
     required List<Approval> approvals,
   }) {
     if (!handsFree || !active) return;
+    // In a realtime call the daemon reads back and listens for decisions
+    // itself; the cards keep their touch controls.
+    if (realtimeCall) {
+      if (approvals.isEmpty && _spokenApproval != null) {
+        _spokenApproval = null;
+        notifyListeners();
+      }
+      return;
+    }
     if (approvals.isEmpty) {
       final bool wasSpoken = _spokenApproval != null;
       if (wasSpoken) {
@@ -1682,6 +1697,72 @@ class VoiceInput extends ChangeNotifier {
     } else {
       notifyListeners();
     }
+  }
+
+  /// Shows a realtime call's spoken decision window as the daemon reports it:
+  /// read back, open for a decision, unavailable by voice, or closed.
+  void _realtimeApprovalWindow(Map<String, Object?> event) {
+    final String? approvalId = event['approvalId'] as String?;
+    if (approvalId == null) return;
+    final SpokenApprovalState? current =
+        _spokenApproval?.approvalId == approvalId ? _spokenApproval : null;
+    final String state = event['state'] as String? ?? '';
+    if (state == 'closed') {
+      final String reason = event['reason'] as String? ?? '';
+      if (current != null) {
+        _spokenApproval = switch (reason) {
+          'muted' => current.copyWith(phase: SpokenApprovalPhase.muted),
+          // The accepted decision stays shown until the Approval resolves.
+          'decided' => current,
+          _ => null,
+        };
+        notifyListeners();
+      }
+      return;
+    }
+    final SpokenApprovalPhase phase = switch (state) {
+      'reading' => SpokenApprovalPhase.readingPrompt,
+      'open' => SpokenApprovalPhase.listeningForDecision,
+      _ => switch (event['status'] as String?) {
+        'password_required' => SpokenApprovalPhase.passwordRequired,
+        'owner_only' => SpokenApprovalPhase.ownerOnly,
+        'voice_disabled' => SpokenApprovalPhase.voiceDisabled,
+        'multiple_pending' => SpokenApprovalPhase.multiplePending,
+        'muted' => SpokenApprovalPhase.muted,
+        _ => SpokenApprovalPhase.unavailable,
+      },
+    };
+    final int? expiresInMs = (event['expiresInMs'] as num?)?.toInt();
+    _spokenApproval = SpokenApprovalState(
+      approvalId: approvalId,
+      digest: event['digest'] as String? ?? current?.digest ?? '',
+      threadId: event['threadId'] as String? ?? current?.threadId ?? '',
+      toolLabel: event['toolLabel'] as String? ?? current?.toolLabel ?? '',
+      phase: phase,
+      windowId: event['windowId'] as String? ?? current?.windowId,
+      promptText: event['promptText'] as String? ?? current?.promptText,
+      language: event['language'] as String? ?? current?.language,
+      expiresAt: expiresInMs == null
+          ? current?.expiresAt
+          : DateTime.now().add(Duration(milliseconds: expiresInMs)),
+      message: event['message'] as String?,
+      captureStopped: phase == SpokenApprovalPhase.passwordRequired,
+    );
+    notifyListeners();
+  }
+
+  /// What the daemon made of the Profile's spoken decision: accepted, or
+  /// a request to say it clearly while the window stays open.
+  void _realtimeApprovalDecision(Map<String, Object?> event) {
+    final SpokenApprovalState? current = _spokenApproval;
+    if (current == null || current.approvalId != event['approvalId']) return;
+    _spokenApproval = current.copyWith(
+      phase: event['accepted'] == true
+          ? SpokenApprovalPhase.accepted
+          : SpokenApprovalPhase.clarify,
+      message: event['message'] as String? ?? '',
+    );
+    notifyListeners();
   }
 
   /// Safety stop triggered by lock, backgrounding, or audio-route loss:

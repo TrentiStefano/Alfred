@@ -34,6 +34,8 @@ import {
   stripControlText,
 } from "./voice-work-router.ts";
 import { ROUTED_CANCEL_REASON, createReplyGate } from "./voice-reply-gate.ts";
+import { createRealtimeDecision, type RealtimeDecision } from "./voice-realtime-approval.ts";
+import type { VoiceApprovalController } from "./voice-approval.ts";
 import { classifySpokenControl, type SpokenControl } from "./voice-spoken-control.ts";
 import {
   UnsupportedCapabilityError,
@@ -46,6 +48,14 @@ import { VoiceProviderStateError, type VoiceProviderRegistry } from "./voice-pro
 const START_TIMEOUT_MS = 5000;
 /** How long a result waits for the voice model to start answering small talk before it is said. */
 const REPLY_START_GRACE_MS = 1500;
+
+/** Controls that still act while a spoken decision is open; other words go to the decision. */
+const DECISION_CONTROLS = new Set<SpokenControl["kind"]>([
+  "stop_playback",
+  "end_call",
+  "cancel",
+  "nothing_to_cancel",
+]);
 
 const ALLOWED_START_KEYS = new Set([
   "type",
@@ -140,6 +150,8 @@ function parseRawObject(data: RawData): Record<string, unknown> | undefined {
 export function createVoiceRealtimeEndpoint(
   registry: VoiceProviderRegistry,
   profiles: ProfileAccess,
+  /** Spoken Approvals, shared with classic Voice mode; absent: Approvals are decided on screen. */
+  voiceApproval?: VoiceApprovalController,
 ) {
   const server = new WebSocketServer({
     noServer: true,
@@ -157,6 +169,7 @@ export function createVoiceRealtimeEndpoint(
     let replyGate: ReturnType<typeof createReplyGate> | undefined;
     let captureStopped: (() => void) | undefined;
     let surfaceSession: VoiceSurfaceSession | undefined;
+    let spokenDecision: RealtimeDecision | undefined;
     let unsubscribeSession: (() => void) | undefined;
     let unsubscribeThread: (() => void) | undefined;
     let unsubscribeRules: (() => void) | undefined;
@@ -185,6 +198,8 @@ export function createVoiceRealtimeEndpoint(
       unsubscribeSession = undefined;
       unsubscribeThread = undefined;
       unsubscribeRules = undefined;
+      spokenDecision?.close();
+      spokenDecision = undefined;
       const activeWork = work;
       work = undefined;
       // Admitted work stays in the Thread; only its delivery to this call stops.
@@ -400,7 +415,11 @@ export function createVoiceRealtimeEndpoint(
         /** Alfred or the voice model was talking when the Profile began the current turn. */
         let talkedOver = false;
         /** Nobody is talking: results that waited may be shown, and said unless it is quiet. */
-        const isPause = () => !profileSpeaking && !replyPlaying && daemonSpeaking === 0;
+        const isPause = () =>
+          !profileSpeaking &&
+          !replyPlaying &&
+          daemonSpeaking === 0 &&
+          spokenDecision?.active() !== true;
         /** Small talk the voice model answers: it is about to talk, unless it stays silent. */
         let replyExpected: NodeJS.Timeout | undefined;
         const expectReply = () => {
@@ -443,8 +462,32 @@ export function createVoiceRealtimeEndpoint(
           send,
           speak,
           isPause,
+          // After "stop talking" nothing is read back: the decision waits on screen.
+          askDecision: (pending, language) =>
+            quiet || spokenDecision === undefined
+              ? Promise.resolve(false)
+              : spokenDecision.ask(pending, language),
         });
         work = activeWork;
+        spokenDecision =
+          voiceApproval === undefined
+            ? undefined
+            : createRealtimeDecision({
+                approvals: voiceApproval,
+                profileId: account.id,
+                callId,
+                threadId: targetThreadId,
+                canSpeakVerbatim: opened.capabilities().verbatimDelivery,
+                speak,
+                send,
+                stopCapture: () => {
+                  duplex?.safetyStop("password_required");
+                },
+                onDone: () => {
+                  work?.pause();
+                },
+                isMuted: () => duplex?.telemetry().muted === true,
+              });
         /**
          * The voice model's own reply to a turn the daemon routes elsewhere never reaches the device
          * or the Thread, so it can never answer real work or invent a result.
@@ -521,6 +564,26 @@ export function createVoiceRealtimeEndpoint(
             speaking: talkedOver,
           });
           talkedOver = false;
+          if (spokenDecision?.active() === true) {
+            if (!DECISION_CONTROLS.has(controlled.kind)) {
+              // A decision is being read back or is open: these words are for it alone.
+              send({
+                type: "transcript_final",
+                text: said,
+                ...(event.language === undefined ? {} : { language: event.language }),
+                turnId: tracked.turnId,
+                requestId: tracked.requestId,
+                route: "decision",
+              });
+              gate.routed("ignore");
+              surfaces.speechEnded();
+              activeLedger.handOff(tracked.turnId);
+              void spokenDecision.hear(said, language);
+              return [];
+            }
+            // Cancelling the work or ending the call leaves the decision unanswered.
+            if (controlled.kind !== "stop_playback") spokenDecision.abandon(controlled.kind);
+          }
           if (controlled.kind !== "none") {
             if (controlled.kind !== "stop_playback") quiet = false;
             send({
@@ -792,7 +855,10 @@ export function createVoiceRealtimeEndpoint(
             );
             break;
           case "mute":
-            if (typeof msg.muted === "boolean") activeDuplex.setMuted(msg.muted);
+            if (typeof msg.muted === "boolean") {
+              activeDuplex.setMuted(msg.muted);
+              spokenDecision?.setMuted(msg.muted);
+            }
             if (msg.muted === true) {
               replyGate?.reset();
               captureStopped?.();
@@ -801,6 +867,7 @@ export function createVoiceRealtimeEndpoint(
             break;
           case "safety_stop": {
             replyGate?.reset();
+            spokenDecision?.abandon("safety_stop");
             captureStopped?.();
             surfaceSession?.speechEnded();
             const parsedReason = VoiceSafetyStopReasonSchema.safeParse(msg.reason);

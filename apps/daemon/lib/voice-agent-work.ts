@@ -36,6 +36,11 @@ export interface VoiceAgentWorkOptions {
    * talking. Results wait until it is. Absent: always.
    */
   isPause?: () => boolean;
+  /**
+   * Offers pending Approvals for a hands-free spoken decision when their announcement is due.
+   * Resolves true when it took them over (read back and listened for), false to announce them.
+   */
+  askDecision?: (approvals: Approval[], language: VoiceSpokenLanguage) => Promise<boolean>;
 }
 
 /**
@@ -88,6 +93,8 @@ interface PendingSpeech {
   language: VoiceSpokenLanguage;
   frame: Record<string, unknown>;
   speech?: string;
+  /** Pending Approvals this delivery announces. */
+  approvals?: Approval[];
 }
 
 const WORDING = {
@@ -184,9 +191,13 @@ export function createVoiceAgentWork(options: VoiceAgentWorkOptions) {
       while (!isClosed() && queue.size() > 0 && atPause()) {
         const next = queue.take();
         if (next === undefined) break;
-        const { frame, speech, language } = next.payload;
+        const { frame, speech, language, approvals } = next.payload;
         options.send(frame);
-        if (speech !== undefined) await say(speech, language);
+        const decided =
+          approvals !== undefined && options.askDecision !== undefined
+            ? await options.askDecision(approvals, language).catch(() => false)
+            : false;
+        if (!decided && speech !== undefined) await say(speech, language);
       }
     } finally {
       flushing = false;
@@ -265,6 +276,7 @@ export function createVoiceAgentWork(options: VoiceAgentWorkOptions) {
           approvalIds: fresh.map((approval) => approval.id),
         },
         speech: caption,
+        approvals: fresh,
       },
     });
   };

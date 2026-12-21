@@ -37,3 +37,17 @@ Whenever password entry is required—for any `destructive` **Risk level** Appro
 - A non-Owner Profile cannot speak an approval for an action routed to the Owner (`owner_only`), nor toggle `voiceAllowed` policy (`rule_owner_only`).
 - Approvals routed to the Owner's inbox from another Profile (`requestedBy`) are answered in the inbox by touch, never through another Thread's foreground Voice mode.
 - Read-only Threads (`delegated` and `trigger`) do not allow Voice mode or spoken decisions.
+
+## During a realtime call (#229)
+
+A realtime call decides Approvals through the same consent path as classic **Voice mode**: the same eligibility checks, decision window, refusals, remembering rules and Owner restrictions. The daemon runs it in the call itself, so nothing switches modes and the **Agent**'s pending result is not lost.
+
+1. When the **Agent**'s work waits for an **Approval**, the decision is offered at the next natural pause, before any waiting result. Alfred reads the pending call back exactly, through the engine's verbatim speech, and only then opens the decision window (`approval_window` frames: `reading`, `open`, `closed`, `unavailable`).
+2. While the decision is read back or open, ordinary dialogue waits. The voice model's reply is withheld, waiting results and recaps are held, and spoken references to a **Surface** are not resolved. Every final transcript goes to the decision alone (`route: "decision"`). Words spoken over the read-back decide nothing.
+3. "Approve", "Reject", and "Approve and don't ask again" in one utterance decide it with no tap (`approval_decision` frame). The call runs once, and a remembered rule covers the next matching call. An unclear answer ("sure") is asked again while the window stays open.
+4. "Stop talking" stops playback, not the decision. "Cancel that" cancels the work, and with it the pending **Approval**. "End the call" ends the call; the **Approval** stays pending in the **Thread**.
+5. A tap on any device, a change to the pending call, expiry, mute or a safety stop closes the window. A muted microphone is never reopened for a decision.
+6. A `destructive` or password-bound call never opens a window: capture stops with a `password_required` safety stop, and the password is entered on screen.
+7. After "Stop talking", nothing is read back until the Profile speaks again: the decision waits on screen. An engine that cannot speak exact words has no hands-free decisions; the **Approval** is announced and decided by touch.
+
+Limits: a read-back counts as heard once the engine accepted it, not once the device finished playing it. Only the first of several pending **Approvals** is offered, and with more than one waiting, the existing `multiple_pending` refusal asks the Profile to tap.
