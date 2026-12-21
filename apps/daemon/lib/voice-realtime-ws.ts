@@ -22,6 +22,12 @@ import { buildVoiceThreadContext } from "./voice-thread-context.ts";
 import { createVoiceTurnLedger } from "./voice-turn-ledger.ts";
 import { createVoiceAgentWork, type VoiceAgentWork } from "./voice-agent-work.ts";
 import {
+  createVoiceSurfaceSession,
+  rememberRequestNote,
+  withRequestNotes,
+  type VoiceSurfaceSession,
+} from "./voice-surface-session.ts";
+import {
   createControlTextFilter,
   removeControlText,
   routeSpokenTurn,
@@ -150,6 +156,7 @@ export function createVoiceRealtimeEndpoint(
     let work: VoiceAgentWork | undefined;
     let replyGate: ReturnType<typeof createReplyGate> | undefined;
     let captureStopped: (() => void) | undefined;
+    let surfaceSession: VoiceSurfaceSession | undefined;
     let unsubscribeSession: (() => void) | undefined;
     let unsubscribeThread: (() => void) | undefined;
     let unsubscribeRules: (() => void) | undefined;
@@ -314,6 +321,7 @@ export function createVoiceRealtimeEndpoint(
         const refreshContext = async () => {
           if (!isSessionActive() || !opened.capabilities().contextRefresh) return;
           try {
+            const visibleSurface = surfaceSession?.contextSummary();
             const next = await buildVoiceThreadContext({
               profiles,
               profileId: account.id,
@@ -322,6 +330,7 @@ export function createVoiceRealtimeEndpoint(
               ...(start.instructions === undefined
                 ? {}
                 : { extraInstructions: start.instructions }),
+              ...(visibleSurface === undefined ? {} : { visibleSurface }),
             });
             if (isSessionActive() && next.digest !== lastContextDigest) {
               lastContextDigest = next.digest;
@@ -342,7 +351,21 @@ export function createVoiceRealtimeEndpoint(
           agentAskedQuestion = last?.text.trim().endsWith("?") ?? false;
         };
         await readAgentQuestion().catch(() => undefined);
+        const surfaces = createVoiceSurfaceSession({
+          runtime,
+          threadId: targetThreadId,
+          onChange: () => {
+            void refreshContext();
+          },
+        });
+        surfaceSession = surfaces;
+        await surfaces.refresh().catch(() => undefined);
+        const requestNotes = new Map<string, string>();
         const threadSub = await runtime.subscribeThread(targetThreadId, (delta) => {
+          if (delta.event.kind === "surface" || delta.event.kind === "surface_update") {
+            surfaces.apply(delta.event.surface);
+          }
+          if (delta.event.kind === "turn_finish") void surfaces.refresh().catch(() => undefined);
           if (
             delta.event.kind === "turn_finish" ||
             delta.event.kind === "interrupted" ||
@@ -411,7 +434,7 @@ export function createVoiceRealtimeEndpoint(
           return next;
         };
         const activeWork = createVoiceAgentWork({
-          runtime,
+          runtime: withRequestNotes(runtime, requestNotes),
           threadId: targetThreadId,
           callId,
           agentName: callAgentName,
@@ -511,11 +534,12 @@ export function createVoiceRealtimeEndpoint(
             });
             // The voice model never answers a control: its reply is withheld.
             gate.routed("ignore");
+            surfaces.speechEnded();
             control(controlled, tracked.turnId, language);
             return [];
           }
           quiet = false;
-          const decision = routeSpokenTurn({
+          let decision = routeSpokenTurn({
             transcript: event.text,
             language,
             ...(event.routeHint === undefined ? {} : { hint: event.routeHint }),
@@ -525,6 +549,18 @@ export function createVoiceRealtimeEndpoint(
               agentName: callAgentName,
             },
           });
+          // A spoken reference to the visible Surface is matched to what the device showed when the
+          // Profile spoke, and checked again now; an uncertain target is asked about, not submitted.
+          let referenceNote: string | undefined;
+          if (decision.route === "agent") {
+            const reference = surfaces.resolveTurn(decision.text, language);
+            if (reference.kind === "clarify") {
+              decision = { route: "clarify", question: reference.question };
+            } else if (reference.kind === "resolved") {
+              referenceNote = reference.note;
+            }
+          }
+          if (decision.route !== "agent") surfaces.speechEnded();
           send({
             type: "transcript_final",
             text: said,
@@ -540,6 +576,13 @@ export function createVoiceRealtimeEndpoint(
           if (decision.route === "conversation" && replay.length === 0) expectReply();
           if (decision.route === "agent") {
             activeLedger.handOff(tracked.turnId);
+            if (referenceNote !== undefined) {
+              rememberRequestNote(
+                requestNotes,
+                activeWork.requestIdFor(tracked.turnId),
+                referenceNote,
+              );
+            }
             void activeWork.admit(tracked.turnId, decision.text, language);
           } else if (decision.route === "clarify") {
             clarify(tracked.turnId, decision.question, language);
@@ -654,6 +697,7 @@ export function createVoiceRealtimeEndpoint(
               if (!profileSpeaking) talkedOver = replyPlaying || daemonSpeaking > 0;
               profileSpeaking = true;
               gate.speechHeard();
+              surfaces.speechStarted();
               send(event);
               return;
             }
@@ -752,11 +796,13 @@ export function createVoiceRealtimeEndpoint(
             if (msg.muted === true) {
               replyGate?.reset();
               captureStopped?.();
+              surfaceSession?.speechEnded();
             }
             break;
           case "safety_stop": {
             replyGate?.reset();
             captureStopped?.();
+            surfaceSession?.speechEnded();
             const parsedReason = VoiceSafetyStopReasonSchema.safeParse(msg.reason);
             activeDuplex.safetyStop(parsedReason.success ? parsedReason.data : "backgrounded");
             break;
@@ -795,6 +841,9 @@ export function createVoiceRealtimeEndpoint(
             }
             break;
           }
+          case "surface_view":
+            surfaceSession?.report(msg);
+            break;
           case "context": {
             const contextUpdate: VoiceContextUpdate = {
               agentId: typeof msg.agentId === "string" ? msg.agentId : "main",

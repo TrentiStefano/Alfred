@@ -161,6 +161,29 @@ export {
   type SpokenRendition,
   type SpokenWorkOutcome,
 } from "./lib/voice-grounded-delivery.ts";
+export {
+  canonicalJson,
+  durableItems,
+  parseSpokenReference,
+  projectVisibleSurface,
+  referenceNote,
+  resolveSpokenReference,
+  surfaceRevision,
+  validateReferenceTarget,
+  type ReferenceResolution,
+  type ReferenceTarget,
+  type ReportedView,
+  type SpokenReference,
+  type SurfaceItem,
+  type TargetCheck,
+} from "./lib/voice-surface-references.ts";
+export {
+  createVoiceSurfaceSession,
+  rememberRequestNote,
+  withRequestNotes,
+  type SpokenReferenceOutcome,
+  type VoiceSurfaceSession,
+} from "./lib/voice-surface-session.ts";
 export { createReplyGate, type ReplyGateOptions } from "./lib/voice-reply-gate.ts";
 export {
   classifySpokenControl,

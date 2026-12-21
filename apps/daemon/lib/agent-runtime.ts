@@ -24,6 +24,8 @@ export interface SubmitInput {
   attachments?: MessageAttachments;
   /** Said aloud in Voice mode: the Agent is asked for a spoken summary of its answer. */
   spoken?: boolean;
+  /** A note only the Agent gets, such as the Surface items a spoken reference resolved to. */
+  contextNote?: string;
 }
 
 export interface SurfaceActionInput {

@@ -60,6 +60,22 @@ The call stays open while the **Agent** works. Each spoken request is tracked on
 
 When work is cancelled after an approved change already ran, Alfred says so: "Already done, and it can't be undone: …". It knows of changes approved during this call; one covered by a Standing Approval leaves no trace it can report. A request that already finished is reported as done, not cancelled. A sentence that only starts with "cancel" or "stop" ("Stop the heating at nine") is a new request.
 
+### Talking about the Surface on screen
+
+In a realtime call the docked **Surface** stays under the orb, with tabs, sort, filters, forms and declared actions as in Voice mode without a realtime engine. While it is open the device tells the call what it shows: the **Surface** id and revision, the tab each `Tabs` component shows, and for each visible list its items in display order, the filter and sort, and the rows the Profile tapped to select. "The second one" and "compare these two" mean what was on screen when the Profile began speaking, not the stored order. Tap a table row to select it; tap it again to clear.
+
+Alfred submits a spoken reference only when the target is certain. The **Surface** must still exist at the same revision, every item must still be in it, and the device must still show the same **Surface**, tab, order, filter and selection as when the Profile spoke. After a sort, filter, tab or **Surface** switch, a dismissal, an edit by the Agent or a removed row, Alfred asks which one is meant and submits nothing. A reference with no **Surface** on screen is asked about too. The **Agent** receives only the stable item ids and their labels, quoted as data; the **Thread** shows just the spoken words. A spoken reference never taps a button and never bypasses **Approval**: declared taps keep their explicit-consent semantics, and spoken work follows the usual **Approval** rules.
+
+Local versus durable state:
+
+| State                                                                  | Kept where                           | Shared with other devices                          |
+| ---------------------------------------------------------------------- | ------------------------------------ | -------------------------------------------------- |
+| **Surface** definition, shared data, revision                          | The **Thread**, durable              | Yes                                                |
+| Tab, sort, filter, selection, which **Surface** is docked or dismissed | This device and this call, in memory | No                                                 |
+| Text typed into a field and not submitted                              | This device only                     | No, and never sent to the voice model or the Agent |
+
+A device's view is never written to the **Thread** or a **Surface**, so it cannot overwrite another device's view. It ends with the call. Everything displayed (labels, cells) is data from the **Agent** or a **Connector**: control markup is stripped and it is quoted, never obeyed. See [ADR 0014](adr/0014-spoken-references-resolve-against-the-visible-surface.md).
+
 > Live hardware swap validation with real GPU realtime engines is tracked against `#219`; current automated suites exercise two selectable local protocols (`openai-realtime` and `local-pcm`) plus classic fallback over local fake endpoints.
 
 ## Adding a voice provider adapter

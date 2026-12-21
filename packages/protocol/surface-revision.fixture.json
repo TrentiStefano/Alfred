@@ -1,0 +1,47 @@
+{
+  "revisionCase": {
+    "surface": {
+      "surfaceId": "tasks",
+      "root": "root",
+      "components": [
+        { "id": "root", "component": "Column", "children": ["table"] },
+        {
+          "id": "table",
+          "component": "Table",
+          "columns": [
+            { "key": "title", "label": "Title" },
+            { "key": "n", "label": "N" }
+          ],
+          "rows": [
+            { "id": 7, "title": "Pay \"the\" invoice – é", "n": 1.5 },
+            { "title": "Book", "n": 2 }
+          ]
+        }
+      ],
+      "dataModel": { "z": null, "a": [1, 2.5, "x"], "draft": "text" }
+    },
+    "revision": "5735ee8ceafae414"
+  },
+  "checklistInTabsCase": {
+    "surface": {
+      "surfaceId": "checks",
+      "root": "tabs",
+      "components": [
+        {
+          "id": "tabs",
+          "component": "Tabs",
+          "tabs": [
+            { "label": "One", "child": "a" },
+            { "label": "Two", "child": "b" }
+          ]
+        },
+        { "id": "a", "component": "Checkbox", "path": "a", "label": "Alpha" },
+        { "id": "b", "component": "Checkbox", "path": "b", "label": "Beta" }
+      ],
+      "dataModel": {}
+    },
+    "listComponentId": "tabs",
+    "storedItemIds": ["a", "b"],
+    "visibleItemIds": ["a"]
+  }
+}

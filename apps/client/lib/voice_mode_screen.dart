@@ -10,6 +10,7 @@ import 'floating_surface.dart';
 import 'theme/theme_tokens.dart';
 import 'voice_captions.dart';
 import 'voice_input.dart';
+import 'voice_surface_view.dart';
 
 /// What Voice mode is doing, as the Voice mode screen shows it.
 enum VoicePhase {
@@ -90,10 +91,12 @@ class _VoiceModeScreenState extends State<VoiceModeScreen> {
   String? _selectedSurfaceId;
   bool _surfaceDismissed = false;
   Set<String> _knownSurfaceIds = <String>{};
+  List<A2uiSurfaceController> _watched = <A2uiSurfaceController>[];
 
   @override
   void initState() {
     super.initState();
+    _watchControllers();
     _knownSurfaceIds = <String>{
       for (final VoiceSurfaceEntry entry in widget.surfaces) entry.id,
     };
@@ -125,6 +128,47 @@ class _VoiceModeScreenState extends State<VoiceModeScreen> {
       _selectedSurfaceId = widget.surfaces.first.id;
     }
     _knownSurfaceIds = currentIds;
+    _watchControllers();
+  }
+
+  @override
+  void dispose() {
+    for (final A2uiSurfaceController controller in _watched) {
+      controller.removeListener(_scheduleReport);
+    }
+    super.dispose();
+  }
+
+  /// Reports again whenever a docked Surface changes its tab, sort, filter or
+  /// selection on this device.
+  void _watchControllers() {
+    for (final A2uiSurfaceController controller in _watched) {
+      controller.removeListener(_scheduleReport);
+    }
+    _watched = <A2uiSurfaceController>[
+      for (final VoiceSurfaceEntry entry in widget.surfaces) entry.controller,
+    ];
+    for (final A2uiSurfaceController controller in _watched) {
+      controller.addListener(_scheduleReport);
+    }
+  }
+
+  void _scheduleReport() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _reportVisibleSurface();
+    });
+  }
+
+  /// Tells a realtime call what this device shows, so "the second one" means
+  /// what is on this screen. Dismissed or absent Surfaces report none.
+  void _reportVisibleSurface() {
+    final VoiceSurfaceEntry? active = _activeSurface();
+    final Map<String, Object?>? shown = active == null || _surfaceDismissed
+        ? null
+        : isLocalSurfaceId(active.id)
+        ? localSurfaceView(active.id)
+        : buildVoiceSurfaceView(active.controller);
+    widget.voice.reportSurfaceView(shown);
   }
 
   VoiceSurfaceEntry? _activeSurface() {
@@ -144,6 +188,7 @@ class _VoiceModeScreenState extends State<VoiceModeScreen> {
 
   @override
   Widget build(BuildContext context) {
+    _scheduleReport();
     final ThemeData theme = Theme.of(context);
     final VoiceSurfaceEntry? activeSurface = _activeSurface();
     final bool showDockedSurface = activeSurface != null && !_surfaceDismissed;
