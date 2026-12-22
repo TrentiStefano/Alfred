@@ -37,6 +37,8 @@ const HANDSHAKE_TIMEOUT_MS = 5000;
 const SOPHON_MIN_PAUSE_S = 0.65;
 const SOPHON_INPUT_RATE_HZ = 16_000;
 const REPLY_RATE_HZ = 24_000;
+/** Answers to a cancel that came after the reply had ended: what was asked is already so. */
+const NOTHING_TO_CANCEL = new Set(["response_not_active", "response_cancel_not_active"]);
 
 function parseRawJson(data: RawData): Record<string, unknown> | undefined {
   const bytes = Array.isArray(data)
@@ -156,8 +158,6 @@ export function createOpenAiRealtimeVoiceAdapter(
       };
 
       let closed = false;
-      /** The engine is generating a reply. */
-      let replying = false;
       let speech = new AbortController();
       let recognizer: Recognizer | undefined;
       const turnTranscript =
@@ -354,7 +354,6 @@ export function createOpenAiRealtimeVoiceAdapter(
               turnTranscript?.speechStopped();
               break;
             case "response.created":
-              replying = true;
               turnTranscript?.replyStarted();
               break;
             case "response.output_audio.delta":
@@ -417,7 +416,6 @@ export function createOpenAiRealtimeVoiceAdapter(
             }
             case "response.audio.done":
             case "response.done": {
-              if (type === "response.done") replying = false;
               const response = payload.response as { status?: unknown } | undefined;
               if (type === "response.done" && response?.status === "cancelled") {
                 endCancelled(payload);
@@ -456,6 +454,7 @@ export function createOpenAiRealtimeVoiceAdapter(
                 typeof payload.error === "object" && payload.error !== null
                   ? (payload.error as Record<string, unknown>)
                   : payload;
+              if (typeof errObj.code === "string" && NOTHING_TO_CANCEL.has(errObj.code)) break;
               const message =
                 typeof errObj.message === "string" && errObj.message.trim().length > 0
                   ? errObj.message
@@ -477,6 +476,7 @@ export function createOpenAiRealtimeVoiceAdapter(
               endsTurns: false,
               onPartial: (text) => turnTranscript?.partial(text),
               onFinal: (text) => turnTranscript?.heard(text),
+              onCommitted: () => turnTranscript?.committed(),
               onLost: () => {
                 endUnexpectedly(`${config.label} recognizer closed unexpectedly.`);
               },
@@ -550,10 +550,7 @@ export function createOpenAiRealtimeVoiceAdapter(
               speech.abort();
               speech = new AbortController();
             }
-            // Sophon calls it an error to cancel when it is not replying.
-            if (!sophon || replying) {
-              ws.send(JSON.stringify({ type: "response.cancel", ...(reason ? { reason } : {}) }));
-            }
+            ws.send(JSON.stringify({ type: "response.cancel", ...(reason ? { reason } : {}) }));
             emit({ type: "interrupted", ...(reason ? { reason } : {}) });
           });
         },

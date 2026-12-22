@@ -104,11 +104,27 @@ async function loadPrompts(dir: string, language: Language): Promise<Prompts> {
   };
 }
 
-/** The test daemon the alfred candidate talks to, started once per run with the engines set. */
-let daemon: SpawnedDaemon | undefined;
+/** What the test Agent answers: the engines are measured, not an Agent. */
+const AGENT_REPLY: Record<Language, string> = {
+  en: "Here is what I found for you. It should take about ten minutes, and you have everything you need.",
+  it: "Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve.",
+};
 
-async function testDaemon() {
-  daemon ??= await spawnE2eDaemon({
+/** The test daemons the alfred candidate talks to, one per language, with the engines set. */
+const daemons = new Map<Language, SpawnedDaemon>();
+
+async function testDaemon(language: Language) {
+  const daemon = daemons.get(language) ?? (await startTestDaemon(language));
+  return {
+    origin: `http://127.0.0.1:${String(daemon.port)}`,
+    username: "fixture-owner",
+    password: "synthetic-password",
+  };
+}
+
+async function startTestDaemon(language: Language): Promise<SpawnedDaemon> {
+  const daemon = await spawnE2eDaemon({
+    ALFRED_E2E_AUTO_REPLY: AGENT_REPLY[language],
     ALFRED_E2E_DATA_DIR: makeTempDir("alfred-voice-bench-"),
     ALFRED_OPENAI_REALTIME_VOICE_URL: values.realtime,
     ALFRED_OPENAI_REALTIME_VOICE_MODEL: values["realtime-model"],
@@ -118,11 +134,8 @@ async function testDaemon() {
     ALFRED_SPEECH_RECOGNITION_URL: values.asr,
     ALFRED_SPEECH_SYNTHESIS_URL: values.tts,
   });
-  return {
-    origin: `http://127.0.0.1:${String(daemon.port)}`,
-    username: "fixture-owner",
-    password: "synthetic-password",
-  };
+  daemons.set(language, daemon);
+  return daemon;
 }
 
 function candidateFor(name: string): Candidate {
@@ -283,7 +296,7 @@ async function run(): Promise<void> {
   } finally {
     gpu.stop();
     await competing?.stop();
-    await daemon?.stopGracefully();
+    for (const daemon of daemons.values()) await daemon.stopGracefully();
   }
 }
 

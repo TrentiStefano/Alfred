@@ -24,9 +24,13 @@ export interface AlfredOptions {
   id: string;
   /** The daemon's id for the engine, as Settings → Voice engine lists it. */
   providerId: string;
-  daemon: () => Promise<AlfredDaemon>;
+  /** The daemon to call; its Agent replies in `language`. */
+  daemon: (language: Language) => Promise<AlfredDaemon>;
   settings: Record<string, string | number | boolean>;
 }
+
+/** A reply ended when the device has played it all and no more came within this time. */
+const REPLY_GAP_MS = 400;
 
 /** Frame types the daemon sent per run, so the evidence documents what the device saw. */
 export const alfredFramesSeen = new Map<string, number>();
@@ -43,7 +47,8 @@ export function toPcm16(frame: Float32Array): Buffer {
 
 /**
  * Maps one daemon frame to the benchmark's events. `speaking` tracks whether the Profile's
- * utterance already started, so only its first partial transcript marks its onset.
+ * utterance already started, so only its first partial transcript marks its onset. The end of a
+ * reply is not a frame: what Alfred says for the Agent has none, so playback decides it.
  */
 export function alfredEvent(
   frame: Record<string, unknown>,
@@ -59,8 +64,6 @@ export function alfredEvent(
       return typeof frame.text === "string"
         ? { kind: "reply-text", atMs, text: frame.text }
         : undefined;
-    case "response_done":
-      return { kind: "reply-done", atMs, cancelled: false };
     case "interrupted":
       return { kind: "reply-done", atMs, cancelled: true };
     case "transcript_partial":
@@ -110,7 +113,7 @@ export function alfredCandidate(options: AlfredOptions): Candidate {
       providerId: options.providerId,
     },
     async open(language: Language) {
-      const daemon = await options.daemon();
+      const daemon = await options.daemon(language);
       const token = await signIn(daemon);
       const ws = new WebSocket(`${daemon.origin.replace(/^http/, "ws")}/voice/realtime`, {
         maxPayload: 64 * 1024 * 1024,
@@ -137,6 +140,9 @@ export function alfredCandidate(options: AlfredOptions): Candidate {
         playing = setTimeout(() => {
           if (ws.readyState !== WebSocket.OPEN) return;
           ws.send(JSON.stringify({ type: "playback_done", playbackEpoch: frame.playbackEpoch }));
+          playing = setTimeout(() => {
+            emit({ kind: "reply-done", atMs: now(), cancelled: false });
+          }, REPLY_GAP_MS);
         }, playedUntil - now());
       };
       let ready: () => void = () => undefined;
@@ -166,6 +172,10 @@ export function alfredCandidate(options: AlfredOptions): Candidate {
         }
         const event = alfredEvent(frame, now(), state);
         if (event !== undefined) emit(event);
+        // Exact speech carries its words on its audio; the engine's own reply sends them apart.
+        if (type === "audio_out" && typeof frame.text === "string") {
+          emit({ kind: "reply-text", atMs: now(), text: `${frame.text} ` });
+        }
       });
       ws.on("close", () => {
         emit({ kind: "error", atMs: now(), message: "session closed" });

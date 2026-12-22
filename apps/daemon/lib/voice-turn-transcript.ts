@@ -2,7 +2,7 @@
 const UNANSWERED_TURN_MS = 3000;
 
 export interface TurnTranscriptOptions {
-  /** Asks the recognizer for the words since the last commit; `heard` gets its one answer. */
+  /** Asks the recognizer for the rest of the words; `committed` says it gave them all. */
   commit: () => void;
   onPartial: (text: string) => void;
   /** The whole turn's words; empty when the recognizer heard none. */
@@ -87,9 +87,12 @@ export function createTurnTranscript(options: TurnTranscriptOptions) {
     },
 
     heard(text: string): void {
+      if (open && text.length > 0) parts.push(text);
+    },
+
+    committed(): void {
       if (unanswered === 0) return;
       unanswered -= 1;
-      if (text.length > 0) parts.push(text);
       settle();
     },
 

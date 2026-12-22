@@ -54,6 +54,12 @@ async function startSophon() {
       if (!created) emit({ type: "session.created" });
       created = true;
       if (message.type === "session.update") emit({ type: "session.updated" });
+      if (message.type === "response.cancel") {
+        emit({
+          type: "error",
+          error: { code: "response_not_active", message: "Response is already complete" },
+        });
+      }
     });
   });
   return {
@@ -140,6 +146,7 @@ async function startRecognizer(words: string[]) {
             transcript: words.shift() ?? "",
           }),
         );
+        ws.send(JSON.stringify({ type: "input_audio_buffer.committed" }));
       }
     });
   });
@@ -241,7 +248,7 @@ describe("a Sophon engine with a separate recognizer", () => {
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const { synthesizer, engine, session, types } = await openCall([], gate);
+    const { synthesizer, session, types } = await openCall([], gate);
     const kept = session.speakVerbatim("Ho chiesto a Alfred.", "it");
     await expect.poll(() => synthesizer.said.length).toBe(1);
     await session.interrupt("routed_by_daemon");
@@ -253,8 +260,26 @@ describe("a Sophon engine with a separate recognizer", () => {
     await session.interrupt("barge_in");
     await expect(dropped).rejects.toThrow();
     expect(types().filter((type) => type === "audio_out")).toHaveLength(heard);
-    // The engine was not replying, and Sophon answers such a cancel with an error.
-    expect(engine.received.map((message) => message.type)).not.toContain("response.cancel");
+  });
+
+  it("synthesizes a short sentence once however often it is said", async () => {
+    const { synthesizer, session, types } = await openCall([]);
+    await session.speakVerbatim("Ho chiesto a Alfred.", "it");
+    await session.speakVerbatim("Ho chiesto a Alfred.", "it");
+    expect(synthesizer.said).toEqual(["Ho chiesto a Alfred."]);
+    expect(types().filter((type) => type === "audio_out")).toHaveLength(2);
+    const long = "Questa frase è abbastanza lunga da non valere la pena di ricordarla.";
+    await session.speakVerbatim(long, "it");
+    await session.speakVerbatim(long, "it");
+    expect(synthesizer.said.slice(1)).toEqual([long, long]);
+  });
+
+  it("does not report a cancel that came after the reply had ended", async () => {
+    const { engine, session, types } = await openCall([]);
+    await session.interrupt("barge_in");
+    engine.reply("Certo", Buffer.alloc(480, 1));
+    await expect.poll(() => types().includes("response_done")).toBe(true);
+    expect(types()).not.toContain("error");
   });
 
   it("reports a reply the engine cancelled as interrupted", async () => {
@@ -352,6 +377,8 @@ describe("turn transcript", () => {
     turn.replyStarted();
     expect(finals).toEqual([]);
     turn.heard("Ciao");
+    expect(finals).toEqual([]);
+    turn.committed();
     expect(finals).toEqual(["Ciao"]);
     turn.replyStarted();
     expect(finals).toEqual(["Ciao"]);
@@ -363,6 +390,7 @@ describe("turn transcript", () => {
     turn.speechStarted();
     turn.speechStopped();
     turn.heard("Buonanotte");
+    turn.committed();
     vi.advanceTimersByTime(2999);
     expect(finals).toEqual([]);
     vi.advanceTimersByTime(1);
@@ -376,10 +404,12 @@ describe("turn transcript", () => {
     turn.replyStarted();
     turn.speechStarted();
     turn.heard("First");
+    turn.committed();
     expect(finals).toEqual(["First"]);
     expect(partials.at(-1)).toBe("");
     turn.speechStopped();
     turn.heard("Second");
+    turn.committed();
     turn.replyStarted();
     expect(finals).toEqual(["First", "Second"]);
   });
@@ -389,6 +419,18 @@ describe("turn transcript", () => {
     turn.speechStarted();
     turn.replyStarted();
     turn.heard("");
+    turn.committed();
     expect(finals).toEqual([""]);
+  });
+
+  it("keeps words the recognizer finishes in the middle of a long turn", () => {
+    const { turn, finals } = collect();
+    turn.speechStarted();
+    turn.heard("Raccontami una lunga storia");
+    turn.speechStopped();
+    turn.heard("con tanti dettagli");
+    turn.committed();
+    turn.replyStarted();
+    expect(finals).toEqual(["Raccontami una lunga storia con tanti dettagli"]);
   });
 });

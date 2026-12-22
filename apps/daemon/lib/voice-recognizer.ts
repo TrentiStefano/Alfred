@@ -14,8 +14,10 @@ export interface RecognizerOptions {
   endsTurns: boolean;
   /** The words heard so far in the turn that is still open. */
   onPartial: (text: string) => void;
-  /** The words of one ended turn; empty when nothing was said. Every `commit` gets exactly one. */
+  /** Finished words, possibly none. A long turn may bring several of these, before any `commit`. */
   onFinal: (text: string) => void;
+  /** All the words up to one `commit` were given. */
+  onCommitted?: () => void;
   /** The recognizer went away without being closed. */
   onLost: () => void;
 }
@@ -83,6 +85,8 @@ export async function openRecognizer(options: RecognizerOptions): Promise<Recogn
         ready = true;
         clearTimeout(timer);
         resolve();
+      } else if (payload.type === "input_audio_buffer.committed") {
+        options.onCommitted?.();
       } else if (typeof payload.transcript === "string") {
         if (payload.type === "conversation.item.input_audio_transcription.delta") {
           options.onPartial(payload.transcript);
