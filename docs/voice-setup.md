@@ -84,7 +84,7 @@ A device's view is never written to the **Thread** or a **Surface**, so it canno
 
 [Sophon-Realtime-4B-Flash](research/local-voice-stacks-16gb.md) listens, takes turns, hears interruptions and answers small talk on the GPU. It never says what it heard, so it cannot be used alone: Alfred needs the Profile's words to route a turn, decide an **Approval** and write the **Thread**. The daemon therefore sends the same microphone audio to the NeMo speech server from [Start the speech models](#start-the-speech-models), which also says everything that must be word for word.
 
-1. Install Sophon in WSL2 as described under [Installation on 16 GB](research/local-voice-stacks-16gb.md#installation-on-16-gb). With it loaded, the whole GPU peaks at 14.6 GiB of 16, so close games and local models first.
+1. Install Sophon in WSL2 as described under [Installation on 16 GB](research/local-voice-stacks-16gb.md#installation-on-16-gb). With it loaded, the whole GPU peaks at 14.7 GiB of 16, so close games and local models first.
 2. Start NeMo, then Sophon. Sophon's first start compiles for about 10 minutes, later ones take 5 to 8.
 
    ```bash

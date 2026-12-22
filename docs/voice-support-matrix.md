@@ -22,7 +22,7 @@ Check a new model against this list before testing anything else. Sophon was fir
 
 | Engine                                                 | Status                                                                               | Interrupt by talking | GPU memory                      |
 | ------------------------------------------------------ | ------------------------------------------------------------------------------------ | -------------------- | ------------------------------- |
-| Sophon-Realtime-4B-Flash with NeMo (`openai-realtime`) | Works on the host; devices not tested                                                | Yes                  | 14.6 GiB peak for the whole GPU |
+| Sophon-Realtime-4B-Flash with NeMo (`openai-realtime`) | Works on the host; devices not tested                                                | Yes                  | 14.7 GiB peak for the whole GPU |
 | Classic ASR + TTS with NeMo (`classic-asr-tts`)        | Works on the host; devices not tested                                                | No, tap instead      | None                            |
 | Sophon without a separate recognizer                   | **Not supported**: Alfred refuses it and says why                                    |                      |                                 |
 | Sophon beside a local Agent model on one 16 GB GPU     | **Not supported**: reached 16,021 MiB in [#219](research/local-voice-stacks-16gb.md) |                      |                                 |
@@ -33,33 +33,37 @@ Check a new model against this list before testing anything else. Sophon was fir
 
 | Device                 | Speakers   | Headphones | Bluetooth, and losing it | Echo, noise, nearby voices | Lock, background, incoming call | Wi-Fi loss |
 | ---------------------- | ---------- | ---------- | ------------------------ | -------------------------- | ------------------------------- | ---------- |
-| Desktop app on Windows | Not tested | Not tested | Not tested               | Not tested                 | Does not apply                  | Not tested |
+| Desktop app on Windows | Not tested | Not tested | Not tested               | Not tested                 | Not tested                      | Not tested |
 | iPhone Home Screen app | Not tested | Not tested | Not tested               | Not tested                 | Not tested                      | Not tested |
 
 ## Measurements
 
 Windows 11, RTX 4080 16 GB (driver 617.42), Ryzen 9 7950X3D, 32 GB RAM. Sophon 1.4.0 in WSL2, NeMo-Speech.cpp 0.3.1 on the CPU. Calls went through Alfred's `/voice/realtime`, with synthetic speech, warm engines and a test **Agent** that answers at once. First audio runs from the end of speech to the first audio Alfred sends, which is almost always the acknowledgment "I've asked Alfred". A real **Agent**'s result comes later.
 
-| Measure                                      | #218 target | Owner target | Sophon with NeMo           | Classic                          |
-| -------------------------------------------- | ----------- | ------------ | -------------------------- | -------------------------------- |
-| First audio p50 / p95                        | ≤ 700 ms    | ≤ 1,500 ms   | **758** / 994 ms (n = 144) | **903** / 3,555 ms (n = 151)     |
-| English p50 / p95                            | ≤ 700 ms    | ≤ 1,500 ms   | 758 / 913 ms (n = 74)      | 905 / 3,705 ms (n = 80)          |
-| Italian p50 / p95                            | ≤ 700 ms    | ≤ 1,500 ms   | 753 / 1,156 ms (n = 70)    | 846 / 3,392 ms (n = 71)          |
-| Spoken acknowledgment p50                    | ≤ 800 ms    |              | 758 ms                     | 903 ms                           |
-| Interruption to stop signal p50 / p95        | ≤ 150 ms    | ≤ 300 ms     | 146 / 160 ms (n = 6)       | Cannot be interrupted by talking |
-| 30-minute call, first and last 5 minutes p50 | No slowdown | No slowdown  | 763, then 742 ms           | 904, then 912 ms                 |
-| Turns without a reply in that call           | 0           | 0            | 2 of 130                   | 4 of 139                         |
-| Peak GPU memory, whole GPU                   | ≤ 14 GB     | ≤ 15 GB      | 14,975 MiB                 | None of its own                  |
-| First audio p50 / p95 under CPU load         | ≤ 700 ms    | ≤ 1,500 ms   | 793 / 1,524 ms (n = 49)    | 906 / 3,788 ms (n = 51)          |
+| Measure                                                | #218 target | Owner target | Sophon with NeMo           | Classic                          |
+| ------------------------------------------------------ | ----------- | ------------ | -------------------------- | -------------------------------- |
+| First audio p50 / p95, 30-minute run                   | ≤ 700 ms    | ≤ 1,500 ms   | **758** / 994 ms (n = 144) | **903** / 3,555 ms (n = 151)     |
+| English prompts in that run                            | ≤ 700 ms    | ≤ 1,500 ms   | 758 / 913 ms (n = 74)      | 905 / 3,705 ms (n = 80)          |
+| Italian prompts in that run, mostly in an English call | ≤ 700 ms    | ≤ 1,500 ms   | 753 / 1,156 ms (n = 70)    | 846 / 3,392 ms (n = 71)          |
+| Italian call, p50 / p95                                | ≤ 700 ms    | ≤ 1,500 ms   | 750 / 1,648 ms (n = 45)    | 842 / 5,306 ms (n = 48)          |
+| Spoken acknowledgment p50 / p95                        | ≤ 800 ms    |              | 758 / 994 ms               | 903 / 3,555 ms                   |
+| Interruption to stop signal p50 / p95                  | ≤ 150 ms    | ≤ 300 ms     | 146 / 160 ms (n = 6)       | Cannot be interrupted by talking |
+| 30-minute call, first and last 5 minutes p50           | No slowdown | No slowdown  | 763, then 742 ms           | 904, then 912 ms                 |
+| Turns without a reply in that call                     | 0           | 0            | 2 of 130                   | 4 of 139                         |
+| Peak GPU memory, whole GPU, any run                    | ≤ 14 GB     | ≤ 15 GB      | 15,103 MiB                 | None: NeMo ran on the CPU        |
+| First audio p50 / p95 under CPU load                   | ≤ 700 ms    | ≤ 1,500 ms   | 793 / 1,524 ms (n = 49)    | 906 / 3,788 ms (n = 51)          |
 
-Evidence: [Sophon](research/voice-stacks-16gb/alfred-sophon-nemo.json), [classic](research/voice-stacks-16gb/alfred-classic-nemo.json), and under load [Sophon](research/voice-stacks-16gb/alfred-sophon-nemo-cpu-load.json) and [classic](research/voice-stacks-16gb/alfred-classic-nemo-cpu-load.json). The load was this repository's test suite in a loop on four workers, for an 8-minute call.
+The 30-minute run holds one English call and switches between English and Italian prompts. Its Italian prompts got the test **Agent**'s English answer. The Italian call lasted 10 minutes after the same opening checks, and every reply in it was Italian. In that call Sophon lost 1 of 38 turns and classic none of 40.
+
+Evidence: Italian calls with [Sophon](research/voice-stacks-16gb/alfred-sophon-nemo-italian-call.json) and [classic](research/voice-stacks-16gb/alfred-classic-nemo-italian-call.json); the 30-minute runs with [Sophon](research/voice-stacks-16gb/alfred-sophon-nemo.json), [classic](research/voice-stacks-16gb/alfred-classic-nemo.json), and under load [Sophon](research/voice-stacks-16gb/alfred-sophon-nemo-cpu-load.json) and [classic](research/voice-stacks-16gb/alfred-classic-nemo-cpu-load.json). The load was this repository's test suite in a loop on four workers, for an 8-minute call.
 
 **Target misses**
 
 - **Both** miss the 700 ms first-audio target, and both lost turns.
 - **Sophon** misses the 14 GB memory target. Interruption meets 150 ms at the median, not at p95.
 - **Classic** misses the acknowledgment and interruption targets. Its slow p95 comes from talking over a reply: it cannot stop, so the next answer waits.
-- **Not measured:** the time until a device's speaker falls silent, Surface update to render, a cold start, and Sophon's own small-talk replies through Alfred.
+- **Not measured:** the time until a device's speaker falls silent, a finished result to its spoken recap (≤ 1 s), Surface update to render (≤ 300 ms), a cold start, Sophon's own small-talk replies through Alfred, and GPU work beside Sophon through Alfred. [#219](research/local-voice-stacks-16gb.md#with-a-competing-local-agent) showed a local Agent model does not fit beside it.
+- **Duplicate external effects** (zero): covered by automated tests only.
 
 ## Safety and failure checks
 
@@ -81,16 +85,16 @@ These rest on **automated tests only**, with fake engines: spoken **Approvals** 
 
 ## Limits
 
-- **Italian recognition is weaker.** On clean synthetic speech NeMo got 13% of Italian words wrong and 2% of English ones. The call's language setting made no difference. Read the caption before relying on a spoken request.
-- **A turn can get no answer.** NeMo sometimes hears no words at all, mostly in Italian. Alfred stays silent, as it does for a cough. Say it again.
+- **Italian recognition is weaker.** On clean synthetic speech, NeMo got about 13% of Italian words wrong (20 of 152) and 2% of English ones (4 of 180), in one check of 9 sentences per language said twice. The call's language setting changed nothing. Read the caption before relying on a spoken request.
+- **A turn can get no answer.** NeMo sometimes returns no words for something it was told. Alfred then stays silent, as it does for a cough. In the runs that recorded which turns were lost, all 4 were Italian. Say it again.
 - **Two voices.** Sophon speaks its own small talk, and NeMo speaks everything else, which is most of a call.
-- **Two calls at most** with Sophon, for the whole host.
+- **Two calls at most** with Sophon, for the whole host. It is configured for two on 16 GB and refused a third.
 - **The GPU is full.** With Sophon loaded, games and local models do not fit. Sophon takes 5 to 8 minutes to start.
 - **A microphone does not prove who is speaking.** See [the shared-room limitation](voice-spoken-approvals.md#shared-room-exposure-limitation).
 
 ## Privacy
 
-Engines accept loopback addresses only, so speech is recognized and spoken on the host. A device's audio reaches the daemon over the tailnet. The daemon does not store call audio; short fixed phrases it has said stay in memory until it stops. Transcripts of spoken turns are stored in the **Thread** like typed messages, and go to the **Agent**'s model, which may be a hosted one. [Self-host the Agent model](voice-setup.md#optionally-self-host-the-agent-model) to keep the words on the host too; that model does not fit beside Sophon on a 16 GB GPU.
+Engines accept loopback addresses only, so speech is recognized and spoken on the host. A device's audio reaches the daemon over the tailnet. The daemon does not store call audio; the latest 32 short sentences it said, which can include a short result or part of an **Approval** read-back, stay in its memory for reuse and are never written to disk. Transcripts of spoken turns are stored in the **Thread** like typed messages, and go to the **Agent**'s model, which may be a hosted one. [Self-host the Agent model](voice-setup.md#optionally-self-host-the-agent-model) to keep the words on the host too; that model does not fit beside Sophon on a 16 GB GPU.
 
 ## Set up, troubleshoot, roll back
 
@@ -99,5 +103,8 @@ See [Sophon with NeMo](voice-setup.md#sophon-with-nemo) for installation, first 
 ```powershell
 node tools/e2e/run-voice-bench.ts prepare --prompts <dir>
 node tools/e2e/run-voice-bench.ts run --candidate alfred --provider openai-realtime --prompts <dir> --out sophon.json
+node tools/e2e/run-voice-bench.ts run --candidate alfred --provider openai-realtime --soak-minutes 10 --soak-language it --prompts <dir> --out sophon-it.json
 node tools/e2e/run-voice-bench.ts run --candidate alfred --provider classic-asr-tts --prompts <dir> --out classic.json
 ```
+
+The failure checks came from a one-off script that killed the real processes. The device checklist repeats the important ones by hand.

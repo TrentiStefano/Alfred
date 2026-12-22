@@ -1,0 +1,479 @@
+{
+  "ticket": 232,
+  "startedAt": "2026-12-22T12:07:44.081Z",
+  "finishedAt": "2026-12-22T12:22:56.589Z",
+  "candidate": {
+    "id": "alfred-classic-asr-tts",
+    "implementation": "real",
+    "speechStack": "complete",
+    "settings": {
+      "protocol": "Alfred /voice/realtime, pcm16 16 kHz in",
+      "engineUrl": "ws://127.0.0.1:8080/v1/audio/transcriptions/realtime",
+      "agent": "the test daemon's scripted Agent, which answers at once",
+      "path": "alfred /voice/realtime",
+      "providerId": "classic-asr-tts"
+    }
+  },
+  "notes": [
+    "An Italian call with Italian prompts only.",
+    "Context injection does not apply: the test Agent always gives the same answer."
+  ],
+  "host": {
+    "gpu": {
+      "name": "NVIDIA GeForce RTX 4080",
+      "memory": "16376 MiB",
+      "driver": "617.42"
+    },
+    "cpu": "AMD Ryzen 9 7950X3D 16-Core Processor          ",
+    "cpuThreads": 16,
+    "memoryGiB": 31
+  },
+  "gpuMemory": {
+    "withStackLoadedMiB": 15099,
+    "peakMiB": 15156,
+    "samples": 3466,
+    "competingInference": false
+  },
+  "firstAudio": {
+    "count": 56,
+    "p50": 903,
+    "p95": 5306,
+    "max": 5715
+  },
+  "interruption": {
+    "count": 0
+  },
+  "languages": [
+    {
+      "language": "en",
+      "turns": [
+        {
+          "language": "en",
+          "prompt": "Hi Alfred, how are you today?",
+          "firstAudioMs": 1744,
+          "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need.",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "What is a good name for a new houseplant?",
+          "firstAudioMs": 980,
+          "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need.",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "Can you suggest a quick pasta dinner for two people?",
+          "firstAudioMs": 917,
+          "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need.",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "How long should I boil the pasta for?",
+          "firstAudioMs": 915,
+          "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need.",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "Thanks. What could I have for dessert after that?",
+          "firstAudioMs": 841,
+          "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need.",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "What did I ask you about at the start of our chat?",
+          "firstAudioMs": 915,
+          "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need.",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "What is on my shopping list right now?",
+          "firstAudioMs": 745,
+          "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need.",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "Hi Alfred, how are you today?",
+          "firstAudioMs": 839,
+          "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need.",
+          "outcome": "completed"
+        }
+      ],
+      "interruptionStopMs": [],
+      "interruptionsCancelledReply": 0,
+      "overlap": true,
+      "contextInjection": false,
+      "languageHeld": true
+    },
+    {
+      "language": "it",
+      "turns": [
+        {
+          "language": "it",
+          "prompt": "Ciao Alfred, come stai oggi?",
+          "firstAudioMs": 2136,
+          "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve.",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Mi consigli un bel nome per una pianta da appartamento?",
+          "firstAudioMs": 903,
+          "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve.",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Cosa posso cucinare stasera con pomodori e basilico?",
+          "firstAudioMs": 977,
+          "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve.",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Per quanto tempo devo cuocere la pasta?",
+          "firstAudioMs": 822,
+          "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve.",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Grazie. Cosa potrei mangiare come dolce dopo?",
+          "firstAudioMs": 745,
+          "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve.",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Di cosa ti ho chiesto all'inizio della nostra conversazione?",
+          "firstAudioMs": 434,
+          "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve.",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Cosa c'è adesso nella mia lista della spesa?",
+          "firstAudioMs": 994,
+          "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve.",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Ciao Alfred, come stai oggi?",
+          "firstAudioMs": 841,
+          "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve.",
+          "outcome": "completed"
+        }
+      ],
+      "interruptionStopMs": [],
+      "interruptionsCancelledReply": 0,
+      "overlap": true,
+      "contextInjection": false,
+      "languageHeld": true
+    }
+  ],
+  "soak": {
+    "minutes": 10,
+    "earlyP50Ms": 906,
+    "lateP50Ms": 841,
+    "callLanguage": "it",
+    "promptLanguages": ["it"],
+    "failures": 0,
+    "failedTurns": [],
+    "interruptions": 8,
+    "missedInterruptions": 8,
+    "reconnects": 0,
+    "turns": 40,
+    "firstAudio": {
+      "count": 40,
+      "p50": 842,
+      "p95": 5306,
+      "max": 5715
+    },
+    "samples": [
+      {
+        "firstAudioMs": 1230,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 825,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 980,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 826,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 4277,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 590,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 906,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 837,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 995,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 5380,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 918,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 420,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 916,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 839,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 4826,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 839,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 748,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 418,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 917,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 3469,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 992,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 824,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 823,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 433,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 5715,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 827,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 995,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 841,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 746,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 4359,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 920,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 827,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 842,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 762,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 3708,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 435,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 903,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 826,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 996,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      },
+      {
+        "firstAudioMs": 5306,
+        "language": "it",
+        "replyLanguage": "it",
+        "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve."
+      }
+    ],
+    "replies": {
+      "replies": 56,
+      "inPromptLanguage": 56,
+      "instructionEchoes": 0
+    }
+  },
+  "protocolEventsSeen": {},
+  "alfredFramesSeen": {
+    "ready": 3,
+    "transcript_final": 90,
+    "work_status": 255,
+    "audio_out": 2909,
+    "work_result": 85,
+    "error": 10,
+    "flush": 3,
+    "safety_stop": 3
+  },
+  "decisions": {
+    "#218 proposed release targets": {
+      "decision": "no-go",
+      "misses": [
+        "Median first audio is 903 ms; the target is at most 700 ms.",
+        "Median first audio in English is 915 ms; the target is at most 700 ms.",
+        "Median first audio in Italian is 841 ms; the target is at most 700 ms.",
+        "Peak GPU memory was measured without competing inference; the target requires it.",
+        "Interruption was not measured.",
+        "Context injection failed.",
+        "The soak lasted 10 minutes; the target is 30 minutes of continuous conversation."
+      ]
+    },
+    "Owner targets for a hosted Agent (2026-12-18)": {
+      "decision": "no-go",
+      "misses": [
+        "Interruption was not measured.",
+        "Context injection failed.",
+        "The soak lasted 10 minutes; the target is 30 minutes of continuous conversation."
+      ]
+    }
+  }
+}

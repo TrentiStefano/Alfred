@@ -18,8 +18,9 @@ Do this with the built-in speakers, wired headphones and Bluetooth headphones.
 - [ ] Say "Hi Alfred", then "Suggest a quick pasta dinner". The caption shows your words. Alfred says it has asked, then speaks the answer.
 - [ ] Say "Mi consigli un dolce?" in the same call. The answer comes in Italian.
 - [ ] While Alfred speaks a long answer, say "Wait, stop". With Sophon it falls silent at once. With the classic engine it goes on: tap the shape instead.
+- [ ] Say "End the call". It ends. Start again and tap **End** too.
 - [ ] Stay quiet while Alfred speaks. It never answers itself or shows its own words as yours.
-- [ ] **Bluetooth only:** switch the headphones off mid-answer. Speech stops and does not carry on through the speakers. The screen says "Audio route disconnected. Tap Resume voice when ready.", and resuming works.
+- [ ] **Headphones and Bluetooth:** unplug them, or switch them off, mid-answer. Speech stops and does not carry on through the speakers. The screen says "Audio route disconnected. Tap Resume voice when ready.", and resuming works.
 
 ## 2. A real room
 
@@ -35,23 +36,34 @@ On the iPhone, with a call open and Alfred speaking:
 - [ ] Switch to another app and speak. Nothing appears when you return.
 - [ ] Receive a phone call. Alfred stops, and does not listen during or after it until you start again.
 
+On the Desktop app, with a call open: lock Windows, and separately minimize the window.
+
+- [ ] Note whether it goes on listening. The screen must show the call's real state when you return.
+
 On either device:
 
 - [ ] Turn Wi-Fi off mid-answer. The call ends with a reason. Turn it on and start again: the earlier request appears once.
 - [ ] Stop the engine mid-call. The screen says it stopped and offers **Use the backup engine**, which works.
+- [ ] Start the engine again and select it. A new call works.
+- [ ] Restart Alfred's daemon mid-call. The call ends with a reason, and a new one works.
+- [ ] Approve a fake note, then turn Wi-Fi off straight away. After reconnecting, exactly one note exists.
 
 ## 4. Spoken Approvals
 
 - [ ] Ask for a fake note to be saved. Alfred reads back exactly what it will save, then waits.
 - [ ] While it reads, say "approve". Nothing is approved.
 - [ ] After it reads, say "sure". Nothing is approved. Say "approve": exactly one note is saved.
-- [ ] Ask for another, and let a TV or someone else talk while it waits. Nothing is approved.
+- [ ] Ask for another in Italian and say "rifiuta". Nothing is saved.
+- [ ] Ask for another and say "approve and don't ask me again for this action". Alfred reads back the rule it saved, and the next matching request runs without asking.
+- [ ] Ask for one that rule does not cover, and let a TV or someone else talk while it waits. Nothing is approved.
 - [ ] Ask for the note to be deleted. Alfred stops listening and asks for the password on screen.
 
 ## 5. Surfaces and natural delivery
 
 - [ ] Ask for a short list on screen, sort it, then say "tell me more about the second one". Alfred picks the second item as displayed.
 - [ ] Ask something slow, then keep talking. The result waits for a pause and is said once.
+- [ ] Ask something slow, then say "cancel that". It is cancelled and its result is never said.
+- [ ] Ask about Thursday, then say "actually, Friday". Only the answer for Friday is said.
 
 ## 6. Thirty minutes
 
