@@ -1,5 +1,7 @@
 /** How long after the last speech an engine may stay silent before its turn ends without a reply. */
 const UNANSWERED_TURN_MS = 3000;
+/** How long the recognizer may take to answer a commit; it usually needs a fifth of a second. */
+const UNANSWERED_COMMIT_MS = 10_000;
 
 export interface TurnTranscriptOptions {
   /** Asks the recognizer for the rest of the words; `committed` says it gave them all. */
@@ -7,7 +9,16 @@ export interface TurnTranscriptOptions {
   onPartial: (text: string) => void;
   /** The whole turn's words; empty when the recognizer heard none. */
   onFinal: (text: string) => void;
+  /** The recognizer stopped answering, so no turn can end any more. */
+  onStuck: () => void;
   unansweredTurnMs?: number;
+}
+
+interface Turn {
+  parts: string[];
+  /** Commits of this turn the recognizer has not answered. */
+  unanswered: number;
+  ended: boolean;
 }
 
 /**
@@ -16,64 +27,70 @@ export interface TurnTranscriptOptions {
  * between them; the turn ends when the engine starts its reply, or stays silent.
  */
 export function createTurnTranscript(options: TurnTranscriptOptions) {
-  let parts: string[] = [];
-  /** The open turn has speech. */
-  let open = false;
+  /** Turns whose words are not all in yet, oldest first; only the last may still be open. */
+  const turns: Turn[] = [];
+  /** The turn of each unanswered commit: the recognizer answers them in order. */
+  const commits: Turn[] = [];
+  let open: Turn | undefined;
   let speaking = false;
-  let ended = false;
-  /** Speech of the next turn began before the ended one's words arrived. */
-  let nextStarted = false;
-  /** Commits the recognizer has not answered. */
-  let unanswered = 0;
-  let timer: NodeJS.Timeout | undefined;
+  let turnTimer: NodeJS.Timeout | undefined;
+  let commitTimer: NodeJS.Timeout | undefined;
 
-  const commit = () => {
-    unanswered += 1;
+  const watchCommits = () => {
+    clearTimeout(commitTimer);
+    if (commits.length === 0) return;
+    commitTimer = setTimeout(options.onStuck, UNANSWERED_COMMIT_MS);
+    commitTimer.unref();
+  };
+
+  const commit = (turn: Turn) => {
+    turn.unanswered += 1;
+    commits.push(turn);
+    if (commits.length === 1) watchCommits();
     options.commit();
   };
 
   const settle = () => {
-    if (!ended || unanswered > 0) return;
-    const text = parts.join(" ");
-    parts = [];
-    ended = false;
-    open = nextStarted;
-    nextStarted = false;
-    options.onFinal(text);
-    if (open) options.onPartial("");
+    for (let turn = turns[0]; turn?.ended === true && turn.unanswered === 0; turn = turns[0]) {
+      turns.shift();
+      options.onFinal(turn.parts.join(" "));
+      // The next turn's speech began before these words arrived.
+      if (turns[0] !== undefined) options.onPartial(turns[0].parts.join(" "));
+    }
   };
 
   const end = () => {
-    clearTimeout(timer);
-    if (!open || ended) return;
-    ended = true;
+    clearTimeout(turnTimer);
+    if (open === undefined) return;
+    const turn = open;
+    open = undefined;
+    turn.ended = true;
     if (speaking) {
       speaking = false;
-      commit();
+      commit(turn);
     }
     settle();
   };
 
   return {
     speechStarted(): void {
-      clearTimeout(timer);
+      clearTimeout(turnTimer);
       speaking = true;
-      if (ended) {
-        nextStarted = true;
-        return;
+      if (open === undefined) {
+        open = { parts: [], unanswered: 0, ended: false };
+        turns.push(open);
       }
-      open = true;
       // Said at once, before any word is recognized, so a reply is held until the turn is routed.
-      options.onPartial(parts.join(" "));
+      if (turns[0] === open) options.onPartial(open.parts.join(" "));
     },
 
     speechStopped(): void {
-      if (!speaking) return;
+      if (!speaking || open === undefined) return;
       speaking = false;
-      commit();
-      clearTimeout(timer);
-      timer = setTimeout(end, options.unansweredTurnMs ?? UNANSWERED_TURN_MS);
-      timer.unref();
+      commit(open);
+      clearTimeout(turnTimer);
+      turnTimer = setTimeout(end, options.unansweredTurnMs ?? UNANSWERED_TURN_MS);
+      turnTimer.unref();
     },
 
     /**
@@ -83,21 +100,26 @@ export function createTurnTranscript(options: TurnTranscriptOptions) {
     replyStarted: end,
 
     partial(text: string): void {
-      if (open && !ended) options.onPartial([...parts, text].join(" "));
+      if (open !== undefined && turns[0] === open) {
+        options.onPartial([...open.parts, text].join(" "));
+      }
     },
 
     heard(text: string): void {
-      if (open && text.length > 0) parts.push(text);
+      if (text.length > 0) (commits[0] ?? open)?.parts.push(text);
     },
 
     committed(): void {
-      if (unanswered === 0) return;
-      unanswered -= 1;
+      const turn = commits.shift();
+      if (turn === undefined) return;
+      turn.unanswered -= 1;
+      watchCommits();
       settle();
     },
 
     close(): void {
-      clearTimeout(timer);
+      clearTimeout(turnTimer);
+      clearTimeout(commitTimer);
     },
   };
 }

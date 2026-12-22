@@ -1,10 +1,18 @@
-import { WebSocket } from "ws";
+import { WebSocket, type RawData } from "ws";
 import type { VoiceLanguage } from "@alfred/protocol";
 
 const HANDSHAKE_TIMEOUT_MS = 5000;
 
 /** The sample rate the loopback recognizer hears. */
 export const RECOGNIZER_RATE_HZ = 16_000;
+
+export function rawToBuffer(data: RawData): Buffer {
+  return Array.isArray(data)
+    ? Buffer.concat(data)
+    : Buffer.isBuffer(data)
+      ? data
+      : Buffer.from(data);
+}
 
 export interface RecognizerOptions {
   url: URL;
@@ -57,14 +65,9 @@ export async function openRecognizer(options: RecognizerOptions): Promise<Recogn
       lost("closed during handshake.");
     });
     ws.on("message", (raw) => {
-      const bytes = Array.isArray(raw)
-        ? Buffer.concat(raw)
-        : Buffer.isBuffer(raw)
-          ? raw
-          : Buffer.from(raw);
       let payload: Record<string, unknown>;
       try {
-        payload = JSON.parse(bytes.toString("utf8")) as Record<string, unknown>;
+        payload = JSON.parse(rawToBuffer(raw).toString("utf8")) as Record<string, unknown>;
       } catch {
         return;
       }

@@ -42,7 +42,6 @@ export interface VoiceProviderConfig {
   kind: VoiceProviderKind;
   /** Loopback WS or HTTP endpoint URL kept strictly on the host. */
   endpointUrl?: string;
-  /** Optional secondary synthesis HTTP URL (for turn-based ASR+TTS fallback). */
   /** Loopback HTTP synthesizer. A realtime engine with one says exact text through it. */
   synthesisUrl?: string;
   /**

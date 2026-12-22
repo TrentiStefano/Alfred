@@ -320,7 +320,7 @@ describe("a Sophon engine with a separate recognizer", () => {
     expect(engine.freed).toEqual([true]);
   });
 
-  it("does not open a call without its recognizer", async () => {
+  it("does not open a call without its recognizer, and frees the engine's place", async () => {
     const engine = await startSophon();
     const adapter = createOpenAiRealtimeVoiceAdapter({
       id: "sophon",
@@ -338,6 +338,40 @@ describe("a Sophon engine with a separate recognizer", () => {
         agentName: "Alfred",
       }),
     ).rejects.toThrow(/recognizer is unavailable/);
+    await expect.poll(() => engine.freed).toEqual([true]);
+  });
+
+  it("does not open a call whose recognizer went away while the engine was starting", async () => {
+    let greet: (() => void) | undefined;
+    const engineUrl = await startSocketServer((ws) => {
+      ws.on("message", (raw) => {
+        const { type } = readJson(raw);
+        if (type === "session.update") {
+          greet = () => {
+            ws.send(JSON.stringify({ type: "session.updated" }));
+          };
+        }
+        if (type === "session.close") greet?.();
+      });
+    });
+    const recognizer = await startRecognizer([]);
+    const opening = createOpenAiRealtimeVoiceAdapter({
+      id: "sophon",
+      label: "Sophon",
+      kind: "openai-realtime",
+      endpointUrl: engineUrl,
+      model: "sophon-realtime-flash",
+      transcriptionUrl: recognizer.url,
+    }).openSession({
+      sessionId: "early-loss",
+      language: "en",
+      agentId: "main",
+      agentName: "Alfred",
+    });
+    const refused = expect(opening).rejects.toThrow(/recognizer closed unexpectedly/);
+    await expect.poll(() => recognizer.updates.length).toBe(1);
+    recognizer.drop();
+    await refused;
   });
 
   it("reads its addresses from the host environment and refuses remote ones", () => {
@@ -376,7 +410,11 @@ describe("turn transcript", () => {
     const finals: string[] = [];
     const partials: string[] = [];
     let commits = 0;
+    let stuck = 0;
     const turn = createTurnTranscript({
+      onStuck: () => {
+        stuck += 1;
+      },
       commit: () => {
         commits += 1;
       },
@@ -384,7 +422,7 @@ describe("turn transcript", () => {
       onFinal: (text) => finals.push(text),
       unansweredTurnMs: 3000,
     });
-    return { turn, finals, partials, commits: () => commits };
+    return { turn, finals, partials, commits: () => commits, stuck: () => stuck };
   }
 
   it("waits for the words when the reply starts first", () => {
@@ -429,6 +467,36 @@ describe("turn transcript", () => {
     turn.committed();
     turn.replyStarted();
     expect(finals).toEqual(["First", "Second"]);
+  });
+
+  it("keeps two turns apart when both wait for their words", () => {
+    const { turn, finals } = collect();
+    turn.speechStarted();
+    turn.speechStopped();
+    turn.replyStarted();
+    turn.speechStarted();
+    turn.speechStopped();
+    turn.replyStarted();
+    turn.heard("First");
+    turn.committed();
+    expect(finals).toEqual(["First"]);
+    turn.heard("Second");
+    turn.committed();
+    expect(finals).toEqual(["First", "Second"]);
+  });
+
+  it("says when the recognizer stops answering", () => {
+    vi.useFakeTimers();
+    const { turn, stuck } = collect();
+    turn.speechStarted();
+    turn.speechStopped();
+    turn.committed();
+    vi.advanceTimersByTime(60_000);
+    expect(stuck()).toBe(0);
+    turn.speechStarted();
+    turn.speechStopped();
+    vi.advanceTimersByTime(10_000);
+    expect(stuck()).toBe(1);
   });
 
   it("still ends the turn when nothing was recognized", () => {

@@ -4,7 +4,8 @@
 //   node tools/e2e/run-voice-bench.ts prepare --prompts <dir> [--tts <url>]
 //   node tools/e2e/run-voice-bench.ts run --candidate sophon|cascade|alfred --prompts <dir> --out <file.json>
 //        [--provider openai-realtime|classic-asr-tts]  (alfred: through the daemon's /voice/realtime)
-//        [--soak-minutes 30] [--competing-url http://127.0.0.1:9931/v1 --competing-model <id>]
+//        [--soak-minutes 30] [--soak-language en|it]  (default: an English call with prompts in both)
+//        [--competing-url http://127.0.0.1:9931/v1 --competing-model <id>]
 
 import { execFileSync } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -39,6 +40,7 @@ const { positionals, values } = parseArgs({
     "competing-url": { type: "string" },
     "competing-model": { type: "string", default: "alfred-local" },
     "soak-minutes": { type: "string", default: "30" },
+    "soak-language": { type: "string" },
     "endpointing-ms": { type: "string", default: "300" },
     "turn-language": { type: "string" },
     provider: { type: "string", default: "openai-realtime" },
@@ -226,12 +228,22 @@ async function run(): Promise<void> {
     }
     const soakMinutes = Number(values["soak-minutes"]);
     console.log(`soak: ${String(soakMinutes)} minutes`);
-    const soak = await runSoak(candidate, soakMinutes, prompts, (done, record) => {
-      if (done % 10 === 0)
-        console.log(
-          `  soak turn ${String(done)}: ${record.outcome} ${String(record.firstAudioMs ?? "-")} ms`,
-        );
-    });
+    const soakLanguage = values["soak-language"];
+    if (soakLanguage !== undefined && soakLanguage !== "en" && soakLanguage !== "it") {
+      throw new Error("--soak-language is en or it.");
+    }
+    const soak = await runSoak(
+      candidate,
+      soakMinutes,
+      prompts,
+      (done, record) => {
+        if (done % 10 === 0)
+          console.log(
+            `  soak turn ${String(done)}: ${record.outcome} ${String(record.firstAudioMs ?? "-")} ms`,
+          );
+      },
+      soakLanguage === undefined ? ["en", "it"] : [soakLanguage],
+    );
     const firstAudioMs = [
       ...languages.flatMap((result) =>
         result.turns.flatMap((t) => (t.firstAudioMs === undefined ? [] : [t.firstAudioMs])),
@@ -270,6 +282,8 @@ async function run(): Promise<void> {
       languages,
       soak: {
         ...drift,
+        callLanguage: soakLanguage ?? "en",
+        promptLanguages: soakLanguage === undefined ? ["en", "it"] : [soakLanguage],
         failures: soak.failedTurns.length,
         failedTurns: soak.failedTurns,
         interruptions: soak.interruptions,

@@ -346,6 +346,11 @@ describe.each(TARGETS)("voice provider common contract: $name", (target) => {
     const spoken = await session.speakVerbatim("Approve deleting note?", "en");
     expect(spoken.text).toBe("Approve deleting note?");
     expect(spoken.durationMs).toBeGreaterThan(0);
+    // The daemon tells its own words from the engine's reply by this mark, and plays only them
+    // while a reply is withheld.
+    expect(events.some((event) => event.type === "audio_out" && event.verbatim === true)).toBe(
+      true,
+    );
     if (target.expectedPlaybackAlignment) {
       expect(events).toContainEqual(
         expect.objectContaining({ type: "playback_mark", offsetMs: 42 }),

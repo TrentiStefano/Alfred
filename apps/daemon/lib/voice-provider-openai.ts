@@ -26,7 +26,12 @@ import {
 import { resamplePcm16Mono } from "./voice-duplex-stream.ts";
 import { speakExactly } from "./voice-exact-speech.ts";
 import { ROUTED_CANCEL_REASON } from "./voice-reply-gate.ts";
-import { RECOGNIZER_RATE_HZ, openRecognizer, type Recognizer } from "./voice-recognizer.ts";
+import {
+  RECOGNIZER_RATE_HZ,
+  openRecognizer,
+  rawToBuffer,
+  type Recognizer,
+} from "./voice-recognizer.ts";
 import { createTurnTranscript } from "./voice-turn-transcript.ts";
 
 const HANDSHAKE_TIMEOUT_MS = 5000;
@@ -43,12 +48,7 @@ const REPLY_RATE_HZ = 24_000;
 const NOTHING_TO_CANCEL = new Set(["response_not_active", "response_cancel_not_active"]);
 
 function parseRawJson(data: RawData): Record<string, unknown> | undefined {
-  const bytes = Array.isArray(data)
-    ? Buffer.concat(data)
-    : Buffer.isBuffer(data)
-      ? data
-      : Buffer.from(data);
-  const parsed: unknown = JSON.parse(bytes.toString("utf8"));
+  const parsed: unknown = JSON.parse(rawToBuffer(data).toString("utf8"));
   return typeof parsed === "object" && parsed !== null
     ? (parsed as Record<string, unknown>)
     : undefined;
@@ -173,6 +173,9 @@ export function createOpenAiRealtimeVoiceAdapter(
               onFinal: (text) => {
                 emit({ type: "transcript_final", text });
               },
+              onStuck: () => {
+                endUnexpectedly(`${config.label} recognizer stopped answering.`);
+              },
             });
       let interimInput = "";
       let activeResponseText: string[] = [];
@@ -227,9 +230,11 @@ export function createOpenAiRealtimeVoiceAdapter(
         });
       };
 
+      let lostBecause: string | undefined;
       const endUnexpectedly = (message: string) => {
         if (closed) return;
         closed = true;
+        lostBecause = message;
         speech.abort();
         turnTranscript?.close();
         recognizer?.close("engine_lost");
@@ -502,8 +507,14 @@ export function createOpenAiRealtimeVoiceAdapter(
         if (result.status === "fulfilled") continue;
         closed = true;
         recognizer?.close("engine_unavailable");
-        ws.terminate();
+        hangUp("unavailable");
         throw result.reason;
+      }
+      // Lost while the other half was still starting, before anyone could listen for it.
+      const lost = (() => lostBecause)();
+      if (lost !== undefined) {
+        recognizer?.close("engine_lost");
+        throw new Error(lost);
       }
 
       const ensureOpen = () => {
