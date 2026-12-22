@@ -109,7 +109,7 @@ export function createOpenAiRealtimeVoiceAdapter(
           : undefined;
       // Loopback endpoints carry no query of their own (`voice-provider.ts`), so the model can go here.
       const url = config.model
-        ? `${endpoint.url}?model=${encodeURIComponent(config.model)}`
+        ? `${String(endpoint.url)}?model=${encodeURIComponent(config.model)}`
         : endpoint.url;
       const ws = new WebSocket(url, {
         handshakeTimeout: HANDSHAKE_TIMEOUT_MS,

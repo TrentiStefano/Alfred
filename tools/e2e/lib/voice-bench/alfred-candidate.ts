@@ -126,6 +126,19 @@ export function alfredCandidate(options: AlfredOptions): Candidate {
         for (const listener of listeners) listener(event);
       };
       const state = { speaking: false };
+      // The daemon holds the microphone's echo window open until the device says playback ended.
+      let playedUntil = 0;
+      let playing: NodeJS.Timeout | undefined;
+      const play = (frame: Record<string, unknown>) => {
+        if (typeof frame.pcm16Base64 !== "string" || typeof frame.sampleRateHz !== "number") return;
+        const samples = Buffer.byteLength(frame.pcm16Base64, "base64") / 2;
+        playedUntil = Math.max(playedUntil, now()) + (samples / frame.sampleRateHz) * 1000;
+        clearTimeout(playing);
+        playing = setTimeout(() => {
+          if (ws.readyState !== WebSocket.OPEN) return;
+          ws.send(JSON.stringify({ type: "playback_done", playbackEpoch: frame.playbackEpoch }));
+        }, playedUntil - now());
+      };
       let ready: () => void = () => undefined;
       let failed: (error: Error) => void = () => undefined;
       const started = new Promise<void>((resolve, reject) => {
@@ -143,6 +156,11 @@ export function alfredCandidate(options: AlfredOptions): Candidate {
         const type = typeof frame.type === "string" ? frame.type : "unknown";
         alfredFramesSeen.set(type, (alfredFramesSeen.get(type) ?? 0) + 1);
         if (type === "ready") ready();
+        if (type === "audio_out") play(frame);
+        if (type === "flush") {
+          clearTimeout(playing);
+          playedUntil = 0;
+        }
         if (type === "error") {
           failed(new Error(typeof frame.message === "string" ? frame.message : "voice error"));
         }
@@ -180,6 +198,7 @@ export function alfredCandidate(options: AlfredOptions): Candidate {
           listeners.push(listener);
         },
         async close() {
+          clearTimeout(playing);
           ws.removeAllListeners("close");
           if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "stop" }));
           ws.close();
