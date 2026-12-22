@@ -43,7 +43,13 @@ export interface VoiceProviderConfig {
   /** Loopback WS or HTTP endpoint URL kept strictly on the host. */
   endpointUrl?: string;
   /** Optional secondary synthesis HTTP URL (for turn-based ASR+TTS fallback). */
+  /** Loopback HTTP synthesizer. A realtime engine with one says exact text through it. */
   synthesisUrl?: string;
+  /**
+   * Loopback WS recognizer for a realtime engine that does not transcribe the Profile
+   * (Sophon-Realtime). Alfred routes a spoken turn by its words, so such an engine needs one.
+   */
+  transcriptionUrl?: string;
   model?: string;
   voice?: string;
   /** Optional credential read on host; never serialized to clients or logs. */

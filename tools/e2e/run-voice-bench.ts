@@ -113,6 +113,8 @@ async function testDaemon() {
     ALFRED_OPENAI_REALTIME_VOICE_URL: values.realtime,
     ALFRED_OPENAI_REALTIME_VOICE_MODEL: values["realtime-model"],
     ALFRED_OPENAI_REALTIME_VOICE_VOICE: values["realtime-voice"],
+    ALFRED_OPENAI_REALTIME_VOICE_TRANSCRIPTION_URL: values.asr,
+    ALFRED_OPENAI_REALTIME_VOICE_SYNTHESIS_URL: values.tts,
     ALFRED_SPEECH_RECOGNITION_URL: values.asr,
     ALFRED_SPEECH_SYNTHESIS_URL: values.tts,
   });

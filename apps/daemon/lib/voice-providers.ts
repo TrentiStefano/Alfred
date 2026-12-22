@@ -94,6 +94,12 @@ export function voiceProvidersFromEnv(
       label: env.ALFRED_OPENAI_REALTIME_VOICE_LABEL?.trim() || "OpenAI Realtime (Local)",
       kind: "openai-realtime",
       endpointUrl: openaiUrl,
+      ...(env.ALFRED_OPENAI_REALTIME_VOICE_TRANSCRIPTION_URL?.trim()
+        ? { transcriptionUrl: env.ALFRED_OPENAI_REALTIME_VOICE_TRANSCRIPTION_URL.trim() }
+        : {}),
+      ...(env.ALFRED_OPENAI_REALTIME_VOICE_SYNTHESIS_URL?.trim()
+        ? { synthesisUrl: env.ALFRED_OPENAI_REALTIME_VOICE_SYNTHESIS_URL.trim() }
+        : {}),
       model:
         env.ALFRED_OPENAI_REALTIME_VOICE_MODEL?.trim() ||
         env.ALFRED_REALTIME_VOICE_MODEL?.trim() ||
@@ -164,6 +170,9 @@ export function voiceProvidersFromEnv(
         kind: parsedKind.data,
         ...(typeof entry.endpointUrl === "string" ? { endpointUrl: entry.endpointUrl } : {}),
         ...(typeof entry.synthesisUrl === "string" ? { synthesisUrl: entry.synthesisUrl } : {}),
+        ...(typeof entry.transcriptionUrl === "string"
+          ? { transcriptionUrl: entry.transcriptionUrl }
+          : {}),
         ...(typeof entry.model === "string" ? { model: entry.model } : {}),
         ...(typeof entry.voice === "string" ? { voice: entry.voice } : {}),
         ...(resolvedKey !== undefined ? { apiKey: resolvedKey } : {}),

@@ -773,7 +773,7 @@ export function createVoiceRealtimeEndpoint(
               return;
             }
             // The daemon's own speech plays even while the voice model's reply is withheld.
-            if (event.type === "audio_out" && daemonSpeaking > 0) {
+            if (event.type === "audio_out" && event.verbatim === true) {
               deliverReplyEvent(event);
               return;
             }

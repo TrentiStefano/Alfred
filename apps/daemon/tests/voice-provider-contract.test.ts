@@ -260,7 +260,7 @@ const TARGETS: ContractTarget[] = [
         label: "OpenAI Realtime (Local)",
         kind: "openai-realtime",
         endpointUrl: engine.url,
-        model: "sophon-realtime",
+        model: "synthetic-realtime",
         voice: "alloy",
         apiKey: "host-secret-oa-123",
       });
@@ -278,7 +278,7 @@ const TARGETS: ContractTarget[] = [
         label: "Local PCM Realtime",
         kind: "local-pcm",
         endpointUrl: engine.url,
-        model: "sophon-realtime-flash-4b",
+        model: "synthetic-realtime-large",
         voice: "alfred-warm",
         apiKey: "host-secret-pcm-456",
       });
@@ -542,7 +542,7 @@ describe("voice provider policy & error normalization", () => {
       label: "Sophon-like",
       kind: "openai-realtime",
       endpointUrl: engine.url,
-      model: "sophon-realtime-flash",
+      model: "synthetic-realtime",
     });
     const session = await adapter.openSession({
       sessionId: "sophon-handshake",
