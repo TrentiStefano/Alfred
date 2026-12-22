@@ -2,6 +2,8 @@
 
 Research snapshot as of 18 December 2026, measured for [#219](https://github.com/TrentiStefano/Alfred/issues/219), the feasibility gate of the full-duplex Voice mode spec [#218](https://github.com/TrentiStefano/Alfred/issues/218).
 
+> **Update, 22 December 2026 ([#232](https://github.com/TrentiStefano/Alfred/issues/232)):** this evaluation missed that Sophon never transcribes what the caller says, which Alfred requires. Sophon works in Alfred only together with a separate recognizer. The [voice support matrix](../voice-support-matrix.md) has the requirements and the measurements through Alfred itself.
+
 ## Decision
 
 **Sophon-Realtime-4B-Flash is a go for the Owner's hosted-Agent setup, in Italian and English.** It runs the whole speech stack (listening, turn-taking and speaking) on one 16 GB RTX 4080. Over 30 minutes of continuous conversation it had no failures and no degradation. Median first audio was 647 ms, median barge-in detection 143 ms and peak GPU memory 15,253 MiB.

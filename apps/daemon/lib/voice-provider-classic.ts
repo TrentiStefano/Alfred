@@ -1,4 +1,3 @@
-import { WebSocket } from "ws";
 import type {
   NormalizedVoiceEvent,
   VoiceProviderCapabilities,
@@ -17,6 +16,8 @@ import {
   type VoiceProviderSession,
   type VoiceSessionStartOptions,
 } from "./voice-provider.ts";
+import { openRecognizer } from "./voice-recognizer.ts";
+import { speakExactly } from "./voice-exact-speech.ts";
 import { synthesizeWav } from "./voice-reply.ts";
 
 /**
@@ -72,65 +73,33 @@ export function createClassicAsrTtsVoiceAdapter(config: VoiceProviderConfig): Vo
         throw new Error(reason ?? `${config.label} is unavailable.`);
       }
       const synthesisUrl = synthesis.url;
-      const ws = new WebSocket(recognition.url, { handshakeTimeout: 5000, maxPayload: 64 * 1024 });
       const listeners = new Set<(event: NormalizedVoiceEvent) => void>();
       const emit = (event: NormalizedVoiceEvent) => {
         for (const listener of listeners) listener(event);
       };
       let closed = false;
-
-      await new Promise<void>((resolve, reject) => {
-        let settled = false;
-        const fail = (msg: string) => {
-          if (settled) return;
-          settled = true;
-          reject(new Error(msg));
-        };
-        ws.on("error", () => {
-          fail(`${config.label} recognizer is unavailable.`);
-        });
-        ws.on("close", () => {
-          fail(`${config.label} recognizer closed during handshake.`);
-        });
-        ws.on("message", (raw) => {
-          const text = Array.isArray(raw)
-            ? Buffer.concat(raw).toString("utf8")
-            : Buffer.isBuffer(raw)
-              ? raw.toString("utf8")
-              : Buffer.from(raw).toString("utf8");
-          let payload: Record<string, unknown>;
-          try {
-            payload = JSON.parse(text) as Record<string, unknown>;
-          } catch {
-            return;
-          }
-          if (payload.type === "session.created") {
-            ws.send(
-              JSON.stringify({
-                type: "session.update",
-                session: {
-                  input_audio_transcription: { language: options.language, sample_rate: 16_000 },
-                },
-              }),
-            );
-          } else if (payload.type === "session.updated") {
-            if (!settled) {
-              settled = true;
-              emit({ type: "ready", providerId: config.id, capabilities: caps });
-              resolve();
-            }
-          } else if (
-            payload.type === "conversation.item.input_audio_transcription.delta" &&
-            typeof payload.transcript === "string"
-          ) {
-            emit({ type: "transcript_partial", text: payload.transcript });
-          } else if (
-            payload.type === "conversation.item.input_audio_transcription.completed" &&
-            typeof payload.transcript === "string"
-          ) {
-            emit({ type: "transcript_final", text: payload.transcript.trim() });
-          }
-        });
+      const speech = new AbortController();
+      const recognizer = await openRecognizer({
+        url: recognition.url,
+        label: config.label,
+        language: options.language,
+        endsTurns: true,
+        onPartial: (text) => {
+          emit({ type: "transcript_partial", text });
+        },
+        onFinal: (text) => {
+          emit({ type: "transcript_final", text });
+        },
+        onLost: () => {
+          closed = true;
+          speech.abort();
+          emit({
+            type: "error",
+            code: "session_closed",
+            message: `${config.label} recognizer closed unexpectedly.`,
+            retryable: true,
+          });
+        },
       });
 
       return {
@@ -139,15 +108,11 @@ export function createClassicAsrTtsVoiceAdapter(config: VoiceProviderConfig): Vo
           return caps;
         },
         sendAudio(pcm16: Buffer) {
-          if (closed || ws.readyState !== WebSocket.OPEN) {
-            throw new Error(`${config.label} session is closed.`);
-          }
-          ws.send(normalizePcm16Chunk(pcm16), { binary: true });
+          if (closed) throw new Error(`${config.label} session is closed.`);
+          recognizer.sendAudio(normalizePcm16Chunk(pcm16));
         },
         commitInput() {
-          if (!closed && ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: "input_audio_buffer.commit" }));
-          }
+          recognizer.commit();
         },
         interrupt() {
           const explanation = capabilityExplanation(caps, "bargeIn");
@@ -171,10 +136,9 @@ export function createClassicAsrTtsVoiceAdapter(config: VoiceProviderConfig): Vo
           });
           return Promise.reject(new UnsupportedCapabilityError("contextRefresh", explanation));
         },
-        async speakVerbatim(text, language = "en") {
-          const ac = new AbortController();
-          const { wav, durationMs } = await synthesizeWav(synthesisUrl, text, language, ac.signal);
-          return { text, audioBase64: wav.toString("base64"), durationMs };
+        speakVerbatim(text, language = "en") {
+          if (closed) return Promise.reject(new Error(`${config.label} session is closed.`));
+          return speakExactly(synthesisUrl, text, language, speech.signal, emit);
         },
         onEvent(listener) {
           listeners.add(listener);
@@ -183,7 +147,8 @@ export function createClassicAsrTtsVoiceAdapter(config: VoiceProviderConfig): Vo
         close(closeReason = "closed") {
           if (closed) return Promise.resolve();
           closed = true;
-          ws.close(1000, closeReason.slice(0, 60));
+          speech.abort();
+          recognizer.close(closeReason);
           return Promise.resolve();
         },
       };

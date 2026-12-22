@@ -1,4 +1,5 @@
 import { once } from "node:events";
+import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocketServer, type RawData } from "ws";
@@ -11,6 +12,7 @@ import {
   wavDurationMs,
   type VoiceProviderAdapter,
   type VoiceProviderConfig,
+  pcm16ToWav,
 } from "../index.ts";
 
 function rawBytes(data: RawData): Buffer {
@@ -32,7 +34,14 @@ interface FakeEngineHandle {
 }
 
 async function startFakeOpenAiRealtimeServer(
-  options: { dropAfterReady?: boolean } = {},
+  options: {
+    dropAfterReady?: boolean;
+    /**
+     * Sophon-Realtime's handshake: `session.created` only answers the client's first message, and
+     * a `session.update` that names a model is refused.
+     */
+    sophonHandshake?: boolean;
+  } = {},
 ): Promise<FakeEngineHandle> {
   const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   await once(wss, "listening");
@@ -57,12 +66,35 @@ async function startFakeOpenAiRealtimeServer(
   wss.on("connection", (ws, req) => {
     const auth = req.headers.authorization;
     if (typeof auth === "string") handle.receivedAuthHeaders.push(auth);
-    ws.send(JSON.stringify({ type: "session.created", session: { id: "oa-1" } }));
+    let created = false;
+    if (options.sophonHandshake !== true) {
+      created = true;
+      ws.send(JSON.stringify({ type: "session.created", session: { id: "oa-1" } }));
+    }
 
     ws.on("message", (raw) => {
       const msg = JSON.parse(rawBytes(raw).toString("utf8")) as Record<string, unknown>;
+      if (!created) {
+        created = true;
+        ws.send(JSON.stringify({ type: "session.created", session: { id: "oa-1" } }));
+      }
       switch (msg.type) {
         case "session.update":
+          if (
+            options.sophonHandshake === true &&
+            (msg.session as { model?: unknown } | undefined)?.model !== undefined
+          ) {
+            ws.send(
+              JSON.stringify({
+                type: "error",
+                error: {
+                  code: "model_update_unsupported",
+                  message: "session.update cannot change model for an open session",
+                },
+              }),
+            );
+            break;
+          }
           ws.send(JSON.stringify({ type: "session.updated" }));
           if (
             typeof (msg.session as { instructions?: unknown } | undefined)?.instructions ===
@@ -228,7 +260,7 @@ const TARGETS: ContractTarget[] = [
         label: "OpenAI Realtime (Local)",
         kind: "openai-realtime",
         endpointUrl: engine.url,
-        model: "sophon-realtime",
+        model: "synthetic-realtime",
         voice: "alloy",
         apiKey: "host-secret-oa-123",
       });
@@ -246,7 +278,7 @@ const TARGETS: ContractTarget[] = [
         label: "Local PCM Realtime",
         kind: "local-pcm",
         endpointUrl: engine.url,
-        model: "sophon-realtime-flash-4b",
+        model: "synthetic-realtime-large",
         voice: "alfred-warm",
         apiKey: "host-secret-pcm-456",
       });
@@ -314,6 +346,11 @@ describe.each(TARGETS)("voice provider common contract: $name", (target) => {
     const spoken = await session.speakVerbatim("Approve deleting note?", "en");
     expect(spoken.text).toBe("Approve deleting note?");
     expect(spoken.durationMs).toBeGreaterThan(0);
+    // The daemon tells its own words from the engine's reply by this mark, and plays only them
+    // while a reply is withheld.
+    expect(events.some((event) => event.type === "audio_out" && event.verbatim === true)).toBe(
+      true,
+    );
     if (target.expectedPlaybackAlignment) {
       expect(events).toContainEqual(
         expect.objectContaining({ type: "playback_mark", offsetMs: 42 }),
@@ -362,6 +399,52 @@ describe("voice provider policy & error normalization", () => {
       expect(adapter.availability().available).toBe(false);
       expect(adapter.availability().reason).toMatch(/loopback/i);
     }
+  });
+
+  it("plays the classic engine's synthesized speech into the call", async () => {
+    const engine = await startFakeOpenAiRealtimeServer();
+    closers.push(() => engine.close());
+    const pcm = Buffer.alloc(22_050 * 2 * 0.5, 7);
+    const tts = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "audio/wav" });
+      res.end(pcm16ToWav(pcm, 22_050));
+    });
+    tts.listen(0, "127.0.0.1");
+    await once(tts, "listening");
+    closers.push(
+      () =>
+        new Promise<void>((resolve) => {
+          tts.close(() => {
+            resolve();
+          });
+        }),
+    );
+    const classic = createClassicAsrTtsVoiceAdapter({
+      id: "classic-asr-tts",
+      label: "Classic ASR + TTS",
+      kind: "classic-asr-tts",
+      endpointUrl: engine.url,
+      synthesisUrl: `http://127.0.0.1:${String((tts.address() as AddressInfo).port)}/v1/audio/speech`,
+    });
+    const session = await classic.openSession({
+      sessionId: "classic-speech",
+      language: "en",
+      agentId: "main",
+      agentName: "Alfred",
+    });
+    const events: NormalizedVoiceEvent[] = [];
+    session.onEvent((event) => events.push(event));
+
+    const spoken = await session.speakVerbatim("I've asked Alfred.", "en");
+
+    const audio = events.flatMap((event) => (event.type === "audio_out" ? [event] : []));
+    expect(audio.length).toBeGreaterThan(0);
+    expect(audio.every((event) => event.sampleRateHz === 22_050)).toBe(true);
+    expect(
+      Buffer.concat(audio.map((event) => Buffer.from(event.pcm16Base64, "base64"))).equals(pcm),
+    ).toBe(true);
+    expect(spoken.durationMs).toBe(500);
+    await session.close("done");
   });
 
   it("explains unsupported capabilities and refuses invoking them explicitly", async () => {
@@ -454,5 +537,29 @@ describe("voice provider policy & error normalization", () => {
     expect(() => {
       session.sendAudio(Buffer.from([1, 2]));
     }).toThrow(/closed/i);
+  });
+
+  it("opens a call on an engine that waits for the client to speak first and fixes its model at connection", async () => {
+    const engine = await startFakeOpenAiRealtimeServer({ sophonHandshake: true });
+    closers.push(() => engine.close());
+    const adapter = createOpenAiRealtimeVoiceAdapter({
+      id: "sophon-like",
+      label: "Sophon-like",
+      kind: "openai-realtime",
+      endpointUrl: engine.url,
+      model: "synthetic-realtime",
+    });
+    const session = await adapter.openSession({
+      sessionId: "sophon-handshake",
+      language: "it",
+      agentId: "main",
+      agentName: "Alfred",
+    });
+    const events: NormalizedVoiceEvent[] = [];
+    session.onEvent((event) => events.push(event));
+    session.sendAudio(Buffer.from([1, 2, 3, 4]));
+    await expect.poll(() => engine.receivedBinaryPcm.length).toBe(1);
+    expect(events.filter((event) => event.type === "error")).toEqual([]);
+    await session.close("done");
   });
 });

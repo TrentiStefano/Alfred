@@ -1,9 +1,11 @@
-// Voice-stack benchmark (#219). Runs the same synthetic Italian and English dialogue against a
+// Voice-stack benchmark (#219, #232). Runs the same synthetic Italian and English dialogue against a
 // local voice candidate on the reference GPU and writes sanitized evidence with a go/no-go.
 //
 //   node tools/e2e/run-voice-bench.ts prepare --prompts <dir> [--tts <url>]
-//   node tools/e2e/run-voice-bench.ts run --candidate sophon|cascade --prompts <dir> --out <file.json>
-//        [--soak-minutes 30] [--competing-url http://127.0.0.1:9931/v1 --competing-model <id>]
+//   node tools/e2e/run-voice-bench.ts run --candidate sophon|cascade|alfred --prompts <dir> --out <file.json>
+//        [--provider openai-realtime|classic-asr-tts]  (alfred: through the daemon's /voice/realtime)
+//        [--soak-minutes 30] [--soak-language en|it]  (default: an English call with prompts in both)
+//        [--competing-url http://127.0.0.1:9931/v1 --competing-model <id>]
 
 import { execFileSync } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -11,7 +13,9 @@ import { cpus, hostname, totalmem, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 import { MIC_RATE, readWav, resample, type Pcm } from "./lib/voice-bench/audio.ts";
+import { alfredCandidate, alfredFramesSeen } from "./lib/voice-bench/alfred-candidate.ts";
 import { cascadeCandidate } from "./lib/voice-bench/cascade-candidate.ts";
+import { makeTempDir, spawnE2eDaemon, type SpawnedDaemon } from "./lib/harness.ts";
 import { DIALOGUE, INSTRUCTIONS, replyLanguage } from "./lib/voice-bench/dialogue.ts";
 import { protocolSeen, realtimeCandidate } from "./lib/voice-bench/realtime-candidate.ts";
 import { competingInference, sampleGpuMemory } from "./lib/voice-bench/resources.ts";
@@ -36,8 +40,12 @@ const { positionals, values } = parseArgs({
     "competing-url": { type: "string" },
     "competing-model": { type: "string", default: "alfred-local" },
     "soak-minutes": { type: "string", default: "30" },
+    "soak-language": { type: "string" },
     "endpointing-ms": { type: "string", default: "300" },
     "turn-language": { type: "string" },
+    provider: { type: "string", default: "openai-realtime" },
+    "realtime-model": { type: "string", default: "sophon-realtime-flash" },
+    "realtime-voice": { type: "string", default: "chelsie" },
     note: { type: "string", multiple: true, default: [] },
   },
 });
@@ -98,7 +106,53 @@ async function loadPrompts(dir: string, language: Language): Promise<Prompts> {
   };
 }
 
+/** What the test Agent answers: the engines are measured, not an Agent. */
+const AGENT_REPLY: Record<Language, string> = {
+  en: "Here is what I found for you. It should take about ten minutes, and you have everything you need.",
+  it: "Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve.",
+};
+
+/** The test daemons the alfred candidate talks to, one per language, with the engines set. */
+const daemons = new Map<Language, SpawnedDaemon>();
+
+async function testDaemon(language: Language) {
+  const daemon = daemons.get(language) ?? (await startTestDaemon(language));
+  return {
+    origin: `http://127.0.0.1:${String(daemon.port)}`,
+    username: "fixture-owner",
+    password: "synthetic-password",
+  };
+}
+
+async function startTestDaemon(language: Language): Promise<SpawnedDaemon> {
+  const daemon = await spawnE2eDaemon({
+    ALFRED_E2E_AUTO_REPLY: AGENT_REPLY[language],
+    ALFRED_E2E_DATA_DIR: makeTempDir("alfred-voice-bench-"),
+    ALFRED_OPENAI_REALTIME_VOICE_URL: values.realtime,
+    ALFRED_OPENAI_REALTIME_VOICE_MODEL: values["realtime-model"],
+    ALFRED_OPENAI_REALTIME_VOICE_VOICE: values["realtime-voice"],
+    ALFRED_OPENAI_REALTIME_VOICE_TRANSCRIPTION_URL: values.asr,
+    ALFRED_OPENAI_REALTIME_VOICE_SYNTHESIS_URL: values.tts,
+    ALFRED_SPEECH_RECOGNITION_URL: values.asr,
+    ALFRED_SPEECH_SYNTHESIS_URL: values.tts,
+  });
+  daemons.set(language, daemon);
+  return daemon;
+}
+
 function candidateFor(name: string): Candidate {
+  if (name === "alfred") {
+    return alfredCandidate({
+      id: `alfred-${values.provider}`,
+      providerId: values.provider,
+      daemon: testDaemon,
+      settings: {
+        protocol: "Alfred /voice/realtime, pcm16 16 kHz in",
+        engineUrl: values.provider === "openai-realtime" ? values.realtime : values.asr,
+        agent: "the test daemon's scripted Agent, which answers at once",
+      },
+    });
+  }
   if (name === "sophon") {
     return realtimeCandidate({
       id: "sophon-realtime-4b-flash",
@@ -124,7 +178,7 @@ function candidateFor(name: string): Candidate {
       settings: { protocol: "NeMo realtime ASR WebSocket + OpenAI chat stream + sentence TTS" },
     });
   }
-  throw new Error(`Unknown candidate ${name}; use sophon or cascade.`);
+  throw new Error(`Unknown candidate ${name}; use sophon, cascade or alfred.`);
 }
 
 function gpuInfo(): Record<string, string> {
@@ -174,12 +228,22 @@ async function run(): Promise<void> {
     }
     const soakMinutes = Number(values["soak-minutes"]);
     console.log(`soak: ${String(soakMinutes)} minutes`);
-    const soak = await runSoak(candidate, soakMinutes, prompts, (done, record) => {
-      if (done % 10 === 0)
-        console.log(
-          `  soak turn ${String(done)}: ${record.outcome} ${String(record.firstAudioMs ?? "-")} ms`,
-        );
-    });
+    const soakLanguage = values["soak-language"];
+    if (soakLanguage !== undefined && soakLanguage !== "en" && soakLanguage !== "it") {
+      throw new Error("--soak-language is en or it.");
+    }
+    const soak = await runSoak(
+      candidate,
+      soakMinutes,
+      prompts,
+      (done, record) => {
+        if (done % 10 === 0)
+          console.log(
+            `  soak turn ${String(done)}: ${record.outcome} ${String(record.firstAudioMs ?? "-")} ms`,
+          );
+      },
+      soakLanguage === undefined ? ["en", "it"] : [soakLanguage],
+    );
     const firstAudioMs = [
       ...languages.flatMap((result) =>
         result.turns.flatMap((t) => (t.firstAudioMs === undefined ? [] : [t.firstAudioMs])),
@@ -190,7 +254,7 @@ async function run(): Promise<void> {
     const peakVramMiB = gpu.peakMiB();
     const drift = soakDrift(soak.turns);
     const measured = {
-      ticket: 219,
+      ticket: name === "alfred" ? 232 : 219,
       startedAt,
       finishedAt: new Date().toISOString(),
       candidate: {
@@ -218,7 +282,12 @@ async function run(): Promise<void> {
       languages,
       soak: {
         ...drift,
-        failures: soak.failures,
+        callLanguage: soakLanguage ?? "en",
+        promptLanguages: soakLanguage === undefined ? ["en", "it"] : [soakLanguage],
+        failures: soak.failedTurns.length,
+        failedTurns: soak.failedTurns,
+        interruptions: soak.interruptions,
+        missedInterruptions: soak.missedInterruptions,
         reconnects: soak.reconnects,
         turns: soak.turns.length,
         firstAudio: summarize(soak.turns.map((t) => t.firstAudioMs)),
@@ -234,6 +303,9 @@ async function run(): Promise<void> {
         ]),
       },
       protocolEventsSeen: Object.fromEntries(protocolSeen),
+      ...(alfredFramesSeen.size > 0
+        ? { alfredFramesSeen: Object.fromEntries(alfredFramesSeen) }
+        : {}),
     };
     const decisions = decideStored(measured, PROFILES);
     await writeEvidence(out, { ...measured, decisions });
@@ -241,6 +313,7 @@ async function run(): Promise<void> {
   } finally {
     gpu.stop();
     await competing?.stop();
+    for (const daemon of daemons.values()) await daemon.stopGracefully();
   }
 }
 

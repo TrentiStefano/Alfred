@@ -24,20 +24,24 @@ Alfred's Desktop app and iPhone Home Screen app capture and play audio. The daem
 Instead of relying on a single speech pipeline, the daemon can expose multiple loopback voice engines to the **Owner** under **Settings → Voice engine** while keeping all endpoints and API keys strictly on the host:
 
 ```dotenv
-# Optional local OpenAI-Realtime-compatible endpoint
-ALFRED_OPENAI_REALTIME_VOICE_URL=ws://127.0.0.1:8081/v1/realtime
-ALFRED_OPENAI_REALTIME_VOICE_MODEL=local-realtime
-ALFRED_OPENAI_REALTIME_VOICE_VOICE=alloy
-ALFRED_OPENAI_REALTIME_VOICE_API_KEY=optional-host-secret
+# Optional local OpenAI-Realtime-compatible endpoint; this example is Sophon with NeMo (see below)
+ALFRED_OPENAI_REALTIME_VOICE_URL=ws://127.0.0.1:8000/v1/realtime
+ALFRED_OPENAI_REALTIME_VOICE_MODEL=sophon-realtime-flash
+ALFRED_OPENAI_REALTIME_VOICE_VOICE=chelsie
+ALFRED_OPENAI_REALTIME_VOICE_TRANSCRIPTION_URL=ws://127.0.0.1:8080/v1/audio/transcriptions/realtime
+ALFRED_OPENAI_REALTIME_VOICE_SYNTHESIS_URL=http://127.0.0.1:8080/v1/audio/speech
+# ALFRED_OPENAI_REALTIME_VOICE_API_KEY=optional-host-secret
 
-# Optional local duplex PCM + NDJSON WebSocket endpoint (e.g. Sophon-Realtime runner)
-ALFRED_LOCAL_PCM_VOICE_URL=ws://127.0.0.1:8082/voice/pcm
-ALFRED_LOCAL_PCM_VOICE_MODEL=sophon-realtime-flash-4b
-ALFRED_LOCAL_PCM_VOICE_VOICE=alfred
+# Optional local duplex PCM + NDJSON WebSocket endpoint
+# ALFRED_LOCAL_PCM_VOICE_URL=ws://127.0.0.1:8082/voice/pcm
+# ALFRED_LOCAL_PCM_VOICE_MODEL=local-duplex
+# ALFRED_LOCAL_PCM_VOICE_VOICE=alfred
 
-# Optional initial selection or full JSON list of host providers
+# Optional initial selection or full JSON list of host providers (ALFRED_VOICE_PROVIDERS)
 ALFRED_DEFAULT_VOICE_PROVIDER=openai-realtime
 ```
+
+The [voice support matrix](voice-support-matrix.md) says which engines were tested on real hardware, with their latency, memory and limits. A protocol without a row there has only automated tests against fake endpoints.
 
 - All URLs must resolve to literal loopback (`127.0.0.1` or `[::1]`) with no embedded query strings or credentials.
 - In **Settings → Voice engine**, the **Owner** can inspect normalized capabilities and unsupported-feature notes, click **Test exchange** to hear a short synthesized verification reply, switch engines for the next call (ongoing calls remain pinned until they finish), **Roll back** to the previous selection, or explicitly select the **Classic ASR + TTS** fallback when a realtime endpoint is unset or unavailable.
@@ -76,7 +80,33 @@ Local versus durable state:
 
 A device's view is never written to the **Thread** or a **Surface**, so it cannot overwrite another device's view. It ends with the call. Everything displayed (labels, cells) is data from the **Agent** or a **Connector**: control markup is stripped and it is quoted, never obeyed. See [ADR 0014](adr/0014-spoken-references-resolve-against-the-visible-surface.md).
 
-> Live hardware swap validation with real GPU realtime engines is tracked against `#219`; current automated suites exercise two selectable local protocols (`openai-realtime` and `local-pcm`) plus classic fallback over local fake endpoints.
+### Sophon with NeMo
+
+[Sophon-Realtime-4B-Flash](research/local-voice-stacks-16gb.md) listens, takes turns, hears interruptions and answers small talk on the GPU. It never says what it heard, so it cannot be used alone: Alfred needs the Profile's words to route a turn, decide an **Approval** and write the **Thread**. The daemon therefore sends the same microphone audio to the NeMo speech server from [Start the speech models](#start-the-speech-models), which also says everything that must be word for word.
+
+1. Install Sophon in WSL2 as described under [Installation on 16 GB](research/local-voice-stacks-16gb.md#installation-on-16-gb). With it loaded, the whole GPU peaks at 14.7 GiB of 16, so close games and local models first.
+2. Start NeMo, then Sophon. Sophon's first start compiles for about 10 minutes, later ones take 5 to 8.
+
+   ```bash
+   CONFIG=sophon_realtime_flash_4b_16g_fp8.yaml GPU=0 PORT=8000 bash start.sh
+   ```
+
+3. Set the `ALFRED_OPENAI_REALTIME_VOICE_*` entries shown above and the two `ALFRED_SPEECH_*` entries, which keep the classic engine as the backup. Restart Alfred.
+4. In **Settings → Voice engine**, choose the engine and click **Test exchange**.
+
+Alfred recognizes Sophon by the word `sophon` in its model name. Without `..._TRANSCRIPTION_URL` the engine is listed as unavailable and says why. Without `..._SYNTHESIS_URL` it cannot speak exact words, so **Approvals** are decided by touch.
+
+### Voice engine troubleshooting
+
+| Symptom                                                    | First check                                                                                                                                    |
+| ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| The engine is listed as unavailable                        | Read the reason under **Settings → Voice engine**. Check that every URL is a literal loopback address and that Sophon has a transcription URL. |
+| "Local endpoint is unavailable" when a call starts         | Sophon is still starting or has stopped. Wait for `READY` in its output. Use the backup engine meanwhile.                                      |
+| "The voice engine stopped" during a call                   | Sophon or NeMo exited. Restart it, then start Voice mode again. Requests already admitted stay in the **Thread**.                              |
+| Sophon exits while starting                                | Another program is using the GPU. Check `nvidia-smi`: before Sophon starts, no more than about 1.4 GiB should be in use.                       |
+| Alfred misunderstands you, or stays silent after you spoke | NeMo misheard or heard nothing, which is more common in Italian. Check the caption and say it again.                                           |
+
+**Rollback:** choose **Roll back** or **Classic ASR + TTS** in **Settings → Voice engine**. It applies to the next call. To remove Sophon, delete the `ALFRED_OPENAI_REALTIME_VOICE_*` entries, restart Alfred and stop Sophon with `PORT=8000 bash stop.sh`. **Threads**, **Approvals** and **Dictation** are unaffected.
 
 ## Adding a voice provider adapter
 

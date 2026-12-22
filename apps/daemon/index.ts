@@ -123,6 +123,7 @@ export {
 export { createOpenAiRealtimeVoiceAdapter } from "./lib/voice-provider-openai.ts";
 export { createLocalPcmVoiceAdapter } from "./lib/voice-provider-local-pcm.ts";
 export { createClassicAsrTtsVoiceAdapter } from "./lib/voice-provider-classic.ts";
+export { createTurnTranscript } from "./lib/voice-turn-transcript.ts";
 export {
   VoiceProviderStateError,
   createVoiceProviderRegistry,

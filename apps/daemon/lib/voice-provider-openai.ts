@@ -23,16 +23,32 @@ import {
   type VoiceProviderSession,
   type VoiceSessionStartOptions,
 } from "./voice-provider.ts";
+import { resamplePcm16Mono } from "./voice-duplex-stream.ts";
+import { speakExactly } from "./voice-exact-speech.ts";
+import { ROUTED_CANCEL_REASON } from "./voice-reply-gate.ts";
+import {
+  RECOGNIZER_RATE_HZ,
+  openRecognizer,
+  rawToBuffer,
+  type Recognizer,
+} from "./voice-recognizer.ts";
+import { createTurnTranscript } from "./voice-turn-transcript.ts";
 
 const HANDSHAKE_TIMEOUT_MS = 5000;
+/**
+ * Sophon may answer in any short pause and then start over in the same response when the Profile
+ * goes on. Outlasting its speech detector (0.5 s) keeps one reply to one turn.
+ */
+const SOPHON_MIN_PAUSE_S = 0.65;
+/** How long a call that ended waits for Sophon to free its place. */
+const SOPHON_CLOSE_TIMEOUT_MS = 2000;
+const SOPHON_INPUT_RATE_HZ = 16_000;
+const REPLY_RATE_HZ = 24_000;
+/** Answers to a cancel that came after the reply had ended: what was asked is already so. */
+const NOTHING_TO_CANCEL = new Set(["response_not_active", "response_cancel_not_active"]);
 
 function parseRawJson(data: RawData): Record<string, unknown> | undefined {
-  const bytes = Array.isArray(data)
-    ? Buffer.concat(data)
-    : Buffer.isBuffer(data)
-      ? data
-      : Buffer.from(data);
-  const parsed: unknown = JSON.parse(bytes.toString("utf8"));
+  const parsed: unknown = JSON.parse(rawToBuffer(data).toString("utf8"));
   return typeof parsed === "object" && parsed !== null
     ? (parsed as Record<string, unknown>)
     : undefined;
@@ -62,11 +78,31 @@ export function createOpenAiRealtimeVoiceAdapter(
   config: VoiceProviderConfig,
 ): VoiceProviderAdapter {
   const endpoint = resolveLoopbackEndpoint(config.endpointUrl, "ws:", config.label);
+  const transcription =
+    config.transcriptionUrl === undefined
+      ? undefined
+      : resolveLoopbackEndpoint(config.transcriptionUrl, "ws:", `${config.label} transcription`);
+  const synthesis =
+    config.synthesisUrl === undefined
+      ? undefined
+      : resolveLoopbackEndpoint(config.synthesisUrl, "http:", `${config.label} synthesis`);
+  // Sophon-Realtime speaks this protocol with its own session settings and never transcribes.
+  const sophon = config.model?.toLowerCase().includes("sophon") === true;
+  const unavailableReason =
+    endpoint.reason ??
+    transcription?.reason ??
+    synthesis?.reason ??
+    (sophon && transcription === undefined
+      ? `${config.label} does not transcribe speech: set its transcription URL.`
+      : null);
+  const available = endpoint.available && unavailableReason === null;
   const caps: VoiceProviderCapabilities = buildCapabilities(
     {
       pcmFormat: {
         encoding: "pcm16",
-        sampleRateHz: config.capabilities?.pcmFormat?.sampleRateHz ?? 24_000,
+        sampleRateHz:
+          config.capabilities?.pcmFormat?.sampleRateHz ??
+          (sophon ? SOPHON_INPUT_RATE_HZ : REPLY_RATE_HZ),
         channels: 1,
         frameMs: config.capabilities?.pcmFormat?.frameMs ?? 20,
       },
@@ -75,7 +111,8 @@ export function createOpenAiRealtimeVoiceAdapter(
       partialTranscripts: config.capabilities?.partialTranscripts ?? true,
       playbackAlignment: config.capabilities?.playbackAlignment ?? true,
       contextRefresh: config.capabilities?.contextRefresh ?? true,
-      verbatimDelivery: config.capabilities?.verbatimDelivery ?? true,
+      verbatimDelivery:
+        config.capabilities?.verbatimDelivery ?? (!sophon || synthesis !== undefined),
       languages: config.capabilities?.languages ?? ["auto", "en", "it"],
     },
     config.unsupportedExplanations,
@@ -90,7 +127,7 @@ export function createOpenAiRealtimeVoiceAdapter(
     configured: endpoint.configured,
     isFallback: config.isFallback ?? false,
     availability() {
-      return { available: endpoint.available, reason: endpoint.reason };
+      return { available, reason: unavailableReason };
     },
     capabilities() {
       return caps;
@@ -99,15 +136,19 @@ export function createOpenAiRealtimeVoiceAdapter(
       if (!endpoint.configured || endpoint.url === undefined) {
         throw new Error(endpoint.reason ?? `${config.label} endpoint is unset.`);
       }
-      if (!endpoint.available) {
-        throw new Error(endpoint.reason ?? `${config.label} is unavailable.`);
+      if (!available) {
+        throw new Error(unavailableReason ?? `${config.label} is unavailable.`);
       }
 
       const headers =
         config.apiKey && config.apiKey.trim().length > 0
           ? { authorization: `Bearer ${config.apiKey.trim()}` }
           : undefined;
-      const ws = new WebSocket(endpoint.url, {
+      // Loopback endpoints carry no query of their own (`voice-provider.ts`), so the model can go here.
+      const url = config.model
+        ? `${String(endpoint.url)}?model=${encodeURIComponent(config.model)}`
+        : endpoint.url;
+      const ws = new WebSocket(url, {
         handshakeTimeout: HANDSHAKE_TIMEOUT_MS,
         maxPayload: 2 * 1024 * 1024,
         ...(headers === undefined ? {} : { headers }),
@@ -119,6 +160,23 @@ export function createOpenAiRealtimeVoiceAdapter(
       };
 
       let closed = false;
+      let speech = new AbortController();
+      let recognizer: Recognizer | undefined;
+      const turnTranscript =
+        transcription === undefined
+          ? undefined
+          : createTurnTranscript({
+              commit: () => recognizer?.commit(),
+              onPartial: (text) => {
+                emit({ type: "transcript_partial", text });
+              },
+              onFinal: (text) => {
+                emit({ type: "transcript_final", text });
+              },
+              onStuck: () => {
+                endUnexpectedly(`${config.label} recognizer stopped answering.`);
+              },
+            });
       let interimInput = "";
       let activeResponseText: string[] = [];
       let pendingVerbatim: PendingVerbatim | undefined;
@@ -131,11 +189,61 @@ export function createOpenAiRealtimeVoiceAdapter(
         active.reject(new Error(message));
       };
 
+      const endCancelled = (payload: Record<string, unknown>) => {
+        const cancelledText = activeResponseText.join("");
+        activeResponseText = [];
+        if (pendingVerbatim === undefined) {
+          emit({
+            type: "response_done",
+            text: cancelledText,
+            completed: false,
+            ...(typeof payload.item_id === "string" ? { turnId: payload.item_id } : {}),
+          });
+        }
+        emit({
+          type: "interrupted",
+          ...(typeof payload.reason === "string" ? { reason: payload.reason } : {}),
+          ...(typeof payload.item_id === "string" ? { turnId: payload.item_id } : {}),
+        });
+        rejectPending("Speech was interrupted.");
+      };
+
       const sessionInstructions =
         options.instructions ??
         `You are ${options.agentName}. Speak clearly and preserve Alfred Thread and Approval state.`;
 
-      await new Promise<void>((resolve, reject) => {
+      const hangUp = (reason: string) => {
+        const close = () => {
+          ws.close(1000, reason.slice(0, 60));
+        };
+        if (!sophon || ws.readyState !== WebSocket.OPEN) {
+          close();
+          return;
+        }
+        // Sophon keeps a call's place, one of two, until it has handled `session.close`; then it
+        // closes the connection. If that is gone while it still sends a reply, the place is lost.
+        ws.send(JSON.stringify({ type: "session.close" }));
+        const timer = setTimeout(close, SOPHON_CLOSE_TIMEOUT_MS);
+        timer.unref();
+        ws.once("close", () => {
+          clearTimeout(timer);
+        });
+      };
+
+      let lostBecause: string | undefined;
+      const endUnexpectedly = (message: string) => {
+        if (closed) return;
+        closed = true;
+        lostBecause = message;
+        speech.abort();
+        turnTranscript?.close();
+        recognizer?.close("engine_lost");
+        hangUp("engine_lost");
+        emit({ type: "error", code: "session_closed", message, retryable: true });
+        rejectPending(message);
+      };
+
+      const engineReady = new Promise<void>((resolve, reject) => {
         let settled = false;
         const timer = setTimeout(() => {
           if (settled) return;
@@ -152,6 +260,46 @@ export function createOpenAiRealtimeVoiceAdapter(
           reject(new Error(message));
         };
 
+        // The session is configured as soon as the socket opens: some engines (Sophon-Realtime)
+        // announce `session.created` only after the client's first message. The model is fixed
+        // by the connection, as in the OpenAI protocol, and is not sent in `session.update`.
+        let configured = false;
+        const configure = () => {
+          if (configured) return;
+          configured = true;
+          ws.send(
+            JSON.stringify({
+              type: "session.update",
+              session: {
+                ...(config.voice ? { voice: config.voice } : {}),
+                input_audio_format: "pcm16",
+                output_audio_format: "pcm16",
+                input_audio_transcription: {
+                  language: options.language,
+                  sample_rate: caps.pcmFormat.sampleRateHz,
+                },
+                // The device never ends a turn itself: the engine detects it. OpenAI defaults to
+                // this, but some engines (Sophon-Realtime) only listen until it is asked for.
+                turn_detection: { type: "server_vad" },
+                instructions: sessionInstructions,
+                ...(sophon
+                  ? {
+                      extra_body: {
+                        auto_response: true,
+                        // The language of its turn check, not of the call: it judges Italian
+                        // turns poorly and then answers seconds late (#219).
+                        language: "en",
+                        min_release_s: SOPHON_MIN_PAUSE_S,
+                        min_release_after_s: 0,
+                      },
+                    }
+                  : {}),
+              },
+            }),
+          );
+        };
+        ws.on("open", configure);
+
         ws.on("error", () => {
           const reason = `${config.label} local endpoint is unavailable.`;
           if (!settled) failEarly(reason);
@@ -164,16 +312,7 @@ export function createOpenAiRealtimeVoiceAdapter(
         ws.on("close", () => {
           const wasSettled = settled;
           if (!wasSettled) failEarly(`${config.label} closed before becoming ready.`);
-          else if (!closed) {
-            closed = true;
-            emit({
-              type: "error",
-              code: "session_closed",
-              message: `${config.label} connection closed unexpectedly.`,
-              retryable: true,
-            });
-            rejectPending(`${config.label} closed before completing speech.`);
-          }
+          else endUnexpectedly(`${config.label} connection closed unexpectedly.`);
         });
 
         ws.on("message", (raw) => {
@@ -193,22 +332,7 @@ export function createOpenAiRealtimeVoiceAdapter(
           const type = typeof payload.type === "string" ? payload.type : "";
           switch (type) {
             case "session.created":
-              ws.send(
-                JSON.stringify({
-                  type: "session.update",
-                  session: {
-                    ...(config.model ? { model: config.model } : {}),
-                    ...(config.voice ? { voice: config.voice } : {}),
-                    input_audio_format: "pcm16",
-                    output_audio_format: "pcm16",
-                    input_audio_transcription: {
-                      language: options.language,
-                      sample_rate: caps.pcmFormat.sampleRateHz,
-                    },
-                    instructions: sessionInstructions,
-                  },
-                }),
-              );
+              configure();
               break;
             case "session.updated":
               if (!settled) {
@@ -240,16 +364,31 @@ export function createOpenAiRealtimeVoiceAdapter(
               });
               break;
             }
+            case "input_audio_buffer.speech_started":
+              turnTranscript?.speechStarted();
+              break;
+            case "input_audio_buffer.speech_stopped":
+              turnTranscript?.speechStopped();
+              break;
+            case "response.created":
+              turnTranscript?.replyStarted();
+              break;
+            case "response.output_audio.delta":
             case "response.audio.delta": {
               if (typeof payload.delta !== "string" || payload.delta.length === 0) break;
               const rate =
                 typeof payload.sample_rate === "number"
                   ? payload.sample_rate
-                  : caps.pcmFormat.sampleRateHz;
+                  : typeof payload.sample_rate_hz === "number"
+                    ? payload.sample_rate_hz
+                    : sophon
+                      ? REPLY_RATE_HZ
+                      : caps.pcmFormat.sampleRateHz;
               emit({
                 type: "audio_out",
                 pcm16Base64: payload.delta,
                 sampleRateHz: rate,
+                ...(pendingVerbatim === undefined ? {} : { verbatim: true }),
               });
               if (pendingVerbatim !== undefined) {
                 pendingVerbatim.sampleRateHz = rate;
@@ -257,8 +396,9 @@ export function createOpenAiRealtimeVoiceAdapter(
               }
               break;
             }
+            case "response.output_audio_transcript.delta":
             case "response.audio_transcript.delta": {
-              if (typeof payload.delta === "string") {
+              if (typeof payload.delta === "string" && payload.delta.length > 0) {
                 if (pendingVerbatim !== undefined) {
                   pendingVerbatim.transcriptParts.push(payload.delta);
                 } else {
@@ -288,26 +428,16 @@ export function createOpenAiRealtimeVoiceAdapter(
               break;
             }
             case "response.cancelled": {
-              const cancelledText = activeResponseText.join("");
-              activeResponseText = [];
-              if (pendingVerbatim === undefined) {
-                emit({
-                  type: "response_done",
-                  text: cancelledText,
-                  completed: false,
-                  ...(typeof payload.item_id === "string" ? { turnId: payload.item_id } : {}),
-                });
-              }
-              emit({
-                type: "interrupted",
-                ...(typeof payload.reason === "string" ? { reason: payload.reason } : {}),
-                ...(typeof payload.item_id === "string" ? { turnId: payload.item_id } : {}),
-              });
-              rejectPending("Speech was interrupted.");
+              endCancelled(payload);
               break;
             }
             case "response.audio.done":
             case "response.done": {
+              const response = payload.response as { status?: unknown } | undefined;
+              if (type === "response.done" && response?.status === "cancelled") {
+                endCancelled(payload);
+                break;
+              }
               if (pendingVerbatim !== undefined) {
                 const active = pendingVerbatim;
                 pendingVerbatim = undefined;
@@ -341,6 +471,7 @@ export function createOpenAiRealtimeVoiceAdapter(
                 typeof payload.error === "object" && payload.error !== null
                   ? (payload.error as Record<string, unknown>)
                   : payload;
+              if (typeof errObj.code === "string" && NOTHING_TO_CANCEL.has(errObj.code)) break;
               const message =
                 typeof errObj.message === "string" && errObj.message.trim().length > 0
                   ? errObj.message
@@ -352,6 +483,39 @@ export function createOpenAiRealtimeVoiceAdapter(
           }
         });
       });
+      const recognizerReady =
+        transcription?.url === undefined
+          ? undefined
+          : openRecognizer({
+              url: transcription.url,
+              label: config.label,
+              language: options.language,
+              endsTurns: false,
+              onPartial: (text) => turnTranscript?.partial(text),
+              onFinal: (text) => turnTranscript?.heard(text),
+              onCommitted: () => turnTranscript?.committed(),
+              onLost: () => {
+                endUnexpectedly(`${config.label} recognizer closed unexpectedly.`);
+              },
+            });
+      const [engineResult, recognizerResult] = await Promise.allSettled([
+        engineReady,
+        recognizerReady,
+      ]);
+      if (recognizerResult.status === "fulfilled") recognizer = recognizerResult.value;
+      for (const result of [engineResult, recognizerResult]) {
+        if (result.status === "fulfilled") continue;
+        closed = true;
+        recognizer?.close("engine_unavailable");
+        hangUp("unavailable");
+        throw result.reason;
+      }
+      // Lost while the other half was still starting, before anyone could listen for it.
+      const lost = (() => lostBecause)();
+      if (lost !== undefined) {
+        recognizer?.close("engine_lost");
+        throw new Error(lost);
+      }
 
       const ensureOpen = () => {
         if (closed || ws.readyState !== WebSocket.OPEN) {
@@ -392,6 +556,9 @@ export function createOpenAiRealtimeVoiceAdapter(
               audio: normalized.toString("base64"),
             }),
           );
+          recognizer?.sendAudio(
+            resamplePcm16Mono(normalized, caps.pcmFormat.sampleRateHz, RECOGNIZER_RATE_HZ),
+          );
         },
         commitInput() {
           ensureOpen();
@@ -401,6 +568,11 @@ export function createOpenAiRealtimeVoiceAdapter(
           return promiseCall(() => {
             ensureOpen();
             requireCapability("bargeIn");
+            // Withholding the engine's reply to a routed turn leaves Alfred's own words playing.
+            if (reason !== ROUTED_CANCEL_REASON) {
+              speech.abort();
+              speech = new AbortController();
+            }
             ws.send(JSON.stringify({ type: "response.cancel", ...(reason ? { reason } : {}) }));
             emit({ type: "interrupted", ...(reason ? { reason } : {}) });
           });
@@ -419,16 +591,19 @@ export function createOpenAiRealtimeVoiceAdapter(
               ...(context.threadSummary ? [`Thread context: ${context.threadSummary}`] : []),
               ...(context.surfaceSummary ? [`Visible Surface: ${context.surfaceSummary}`] : []),
             ];
-            ws.send(
-              JSON.stringify({
-                type: "conversation.item.create",
-                item: {
-                  type: "message",
-                  role: "system",
-                  content: [{ type: "input_text", text: parts.join(" ") }],
-                },
-              }),
-            );
+            // Sophon takes context from its instructions alone.
+            if (!sophon) {
+              ws.send(
+                JSON.stringify({
+                  type: "conversation.item.create",
+                  item: {
+                    type: "message",
+                    role: "system",
+                    content: [{ type: "input_text", text: parts.join(" ") }],
+                  },
+                }),
+              );
+            }
             ws.send(
               JSON.stringify({
                 type: "session.update",
@@ -442,6 +617,9 @@ export function createOpenAiRealtimeVoiceAdapter(
           requireCapability("verbatimDelivery");
           const trimmed = text.trim();
           if (!trimmed) return { text: "", audioBase64: null, durationMs: 0 };
+          if (synthesis?.url !== undefined) {
+            return speakExactly(synthesis.url, trimmed, language ?? "en", speech.signal, emit);
+          }
           return new Promise<{ text: string; audioBase64: string | null; durationMs: number }>(
             (resolve, reject) => {
               rejectPending("Superseded by a newer verbatim utterance.");
@@ -482,6 +660,9 @@ export function createOpenAiRealtimeVoiceAdapter(
         async close(reason = "closed") {
           if (closed) return;
           closed = true;
+          speech.abort();
+          turnTranscript?.close();
+          recognizer?.close(reason);
           rejectPending(`${config.label} session closed (${reason}).`);
           await new Promise<void>((resolve) => {
             if (ws.readyState === WebSocket.CLOSED) {
@@ -491,7 +672,7 @@ export function createOpenAiRealtimeVoiceAdapter(
             ws.once("close", () => {
               resolve();
             });
-            ws.close(1000, reason.slice(0, 60));
+            hangUp(reason);
           });
         },
       };

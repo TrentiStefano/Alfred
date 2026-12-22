@@ -227,6 +227,8 @@ export const NormalizedVoiceEventSchema = z.discriminatedUnion("type", [
     pcm16Base64: z.string().min(1),
     sampleRateHz: z.number().int().min(8000).max(48000),
     text: z.string().exactOptional(),
+    /** Exact text Alfred asked for (`speakVerbatim`), not the voice model's own reply. */
+    verbatim: z.boolean().exactOptional(),
     turnId: z.string().min(1).max(200).exactOptional(),
     playbackEpoch: z.number().int().nonnegative().exactOptional(),
     sequence: z.number().int().nonnegative().exactOptional(),

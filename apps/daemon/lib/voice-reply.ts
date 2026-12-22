@@ -81,6 +81,30 @@ export function wavDurationMs(wav: Uint8Array): number | undefined {
   return undefined;
 }
 
+/** The samples of a mono PCM16 WAV file and their rate, or undefined when it is not one. */
+export function wavPcm16(wav: Buffer): { pcm: Buffer; sampleRateHz: number } | undefined {
+  const tag = (offset: number) => wav.toString("latin1", offset, offset + 4);
+  if (wav.byteLength < 12 || tag(0) !== "RIFF" || tag(8) !== "WAVE") return undefined;
+  let format: { channels: number; sampleRateHz: number; bits: number } | undefined;
+  let offset = 12;
+  while (offset + 8 <= wav.byteLength) {
+    const size = wav.readUInt32LE(offset + 4);
+    if (tag(offset) === "fmt " && offset + 24 <= wav.byteLength) {
+      format = {
+        channels: wav.readUInt16LE(offset + 10),
+        sampleRateHz: wav.readUInt32LE(offset + 12),
+        bits: wav.readUInt16LE(offset + 22),
+      };
+    } else if (tag(offset) === "data") {
+      if (format?.channels !== 1 || format.bits !== 16) return undefined;
+      const end = Math.min(offset + 8 + size, wav.byteLength);
+      return { pcm: wav.subarray(offset + 8, end), sampleRateHz: format.sampleRateHz };
+    }
+    offset += 8 + size + (size % 2);
+  }
+  return undefined;
+}
+
 function letters(text: string): number {
   return (text.match(/\p{L}/gu) ?? []).length;
 }

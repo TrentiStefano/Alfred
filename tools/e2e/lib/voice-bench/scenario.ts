@@ -233,18 +233,27 @@ export async function runLanguage(
 
 export interface SoakResult {
   turns: (SoakTurn & { language: Language; reply: string })[];
-  failures: number;
+  /** Turns that got no whole reply. */
+  failedTurns: Pick<TurnRecord, "language" | "prompt" | "outcome">[];
+  interruptions: number;
+  /** Interruptions the engine never signalled; all of them when it cannot be interrupted. */
+  missedInterruptions: number;
   reconnects: number;
 }
 
-/** One continuous call cycling Italian and English prompts, with an interruption every fifth turn. */
+/**
+ * One continuous call in the first of `languages`, cycling prompts in all of them, with an
+ * interruption every fifth turn.
+ */
 export async function runSoak(
   candidate: Candidate,
   minutes: number,
   prompts: Record<Language, Prompts>,
   onTurn: (done: number, record: TurnRecord) => void,
+  languages: readonly [Language, ...Language[]] = ["en", "it"],
 ): Promise<SoakResult> {
-  const cycle = (["en", "it"] as const).flatMap((language) =>
+  const callLanguage = languages[0];
+  const cycle = languages.flatMap((language) =>
     prompts[language].turns.map((audio, index) => ({
       language,
       audio,
@@ -253,16 +262,19 @@ export async function runSoak(
   );
   const origin = now();
   const turns: SoakResult["turns"] = [];
-  let failures = 0;
+  const failedTurns: SoakResult["failedTurns"] = [];
+  let interruptions = 0;
+  let missedInterruptions = 0;
   let reconnects = 0;
-  let call = new Call(await candidate.open("en"));
+  let call = new Call(await candidate.open(callLanguage));
   let index = 0;
   try {
     await sleep(1500);
     while (now() - origin < minutes * 60_000) {
       if (index % 5 === 4) {
-        const result = await interruption(call, prompts.en);
-        if (result === undefined) failures += 1;
+        const result = await interruption(call, prompts[callLanguage]);
+        interruptions += 1;
+        if (result === undefined) missedInterruptions += 1;
       }
       const next = cycle[index % cycle.length];
       index += 1;
@@ -271,12 +283,16 @@ export async function runSoak(
       const record = await turn(call, next.language, next.text, next.audio);
       onTurn(index, record);
       if (record.firstAudioMs === undefined || record.outcome === "error") {
-        failures += 1;
+        failedTurns.push({
+          language: record.language,
+          prompt: record.prompt,
+          outcome: record.outcome,
+        });
         if (
           call.events.some((event) => event.kind === "error" && event.message.includes("closed"))
         ) {
           await call.close().catch(() => undefined);
-          call = new Call(await candidate.open("en"));
+          call = new Call(await candidate.open(callLanguage));
           reconnects += 1;
           await sleep(1500);
         }
@@ -292,5 +308,5 @@ export async function runSoak(
   } finally {
     await call.close();
   }
-  return { turns, failures, reconnects };
+  return { turns, failedTurns, interruptions, missedInterruptions, reconnects };
 }

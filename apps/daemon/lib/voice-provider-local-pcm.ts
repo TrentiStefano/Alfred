@@ -1,4 +1,4 @@
-import { WebSocket, type RawData } from "ws";
+import { WebSocket } from "ws";
 import type {
   NormalizedVoiceEvent,
   VoiceProviderCapabilities,
@@ -23,16 +23,9 @@ import {
   type VoiceProviderSession,
   type VoiceSessionStartOptions,
 } from "./voice-provider.ts";
+import { rawToBuffer } from "./voice-recognizer.ts";
 
 const HANDSHAKE_TIMEOUT_MS = 5000;
-
-function rawToBuffer(data: RawData): Buffer {
-  return Array.isArray(data)
-    ? Buffer.concat(data)
-    : Buffer.isBuffer(data)
-      ? data
-      : Buffer.from(data);
-}
 
 interface PendingSpeech {
   text: string;
@@ -184,6 +177,7 @@ export function createLocalPcmVoiceAdapter(config: VoiceProviderConfig): VoicePr
               type: "audio_out",
               pcm16Base64: pcmBase64,
               sampleRateHz: caps.pcmFormat.sampleRateHz,
+              ...(pendingSpeech === undefined ? {} : { verbatim: true }),
             });
             if (pendingSpeech !== undefined) {
               pendingSpeech.pcmChunks.push(pcm);
@@ -252,6 +246,7 @@ export function createLocalPcmVoiceAdapter(config: VoiceProviderConfig): VoicePr
                 type: "audio_out",
                 pcm16Base64: payload.pcm16Base64,
                 sampleRateHz: rate,
+                ...(pendingSpeech === undefined ? {} : { verbatim: true }),
                 ...(typeof payload.text === "string" ? { text: payload.text } : {}),
                 ...(typeof payload.turnId === "string" ? { turnId: payload.turnId } : {}),
               });
