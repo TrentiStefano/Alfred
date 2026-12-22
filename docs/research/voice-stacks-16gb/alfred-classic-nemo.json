@@ -1,0 +1,1045 @@
+{
+  "ticket": 232,
+  "startedAt": "2026-12-22T10:05:17.203Z",
+  "finishedAt": "2026-12-22T10:40:22.548Z",
+  "candidate": {
+    "id": "alfred-classic-asr-tts",
+    "implementation": "real",
+    "speechStack": "complete",
+    "settings": {
+      "protocol": "Alfred /voice/realtime, pcm16 16 kHz in",
+      "engineUrl": "ws://127.0.0.1:8080/v1/audio/transcriptions/realtime",
+      "agent": "the test daemon's scripted Agent, which answers at once",
+      "path": "alfred /voice/realtime",
+      "providerId": "classic-asr-tts"
+    }
+  },
+  "notes": [
+    "Through Alfred: NeMo recognition and synthesis on the CPU. Sophon stayed loaded but idle, so GPU memory is not this engine's. The Agent is a test Agent that answers at once with a fixed text.",
+    "Context injection does not apply: the test Agent always gives the same answer.",
+    "The 31 soak failures are 27 attempts to interrupt an engine that cannot be interrupted, and 4 turns without a reply. Later runs count them apart."
+  ],
+  "host": {
+    "gpu": {
+      "name": "NVIDIA GeForce RTX 4080",
+      "memory": "16376 MiB",
+      "driver": "617.42"
+    },
+    "cpu": "AMD Ryzen 9 7950X3D 16-Core Processor          ",
+    "cpuThreads": 16,
+    "memoryGiB": 31
+  },
+  "gpuMemory": {
+    "withStackLoadedMiB": 14973,
+    "peakMiB": 14980,
+    "samples": 7993,
+    "competingInference": false
+  },
+  "firstAudio": {
+    "count": 151,
+    "p50": 903,
+    "p95": 3555,
+    "max": 4433
+  },
+  "interruption": {
+    "count": 0
+  },
+  "languages": [
+    {
+      "language": "en",
+      "turns": [
+        {
+          "language": "en",
+          "prompt": "Hi Alfred, how are you today?",
+          "firstAudioMs": 1621,
+          "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need.",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "What is a good name for a new houseplant?",
+          "firstAudioMs": 1073,
+          "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need.",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "Can you suggest a quick pasta dinner for two people?",
+          "firstAudioMs": 901,
+          "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need.",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "How long should I boil the pasta for?",
+          "firstAudioMs": 901,
+          "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need.",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "Thanks. What could I have for dessert after that?",
+          "firstAudioMs": 825,
+          "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need.",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "What did I ask you about at the start of our chat?",
+          "firstAudioMs": 902,
+          "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need.",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "What is on my shopping list right now?",
+          "firstAudioMs": 747,
+          "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need.",
+          "outcome": "completed"
+        },
+        {
+          "language": "en",
+          "prompt": "Hi Alfred, how are you today?",
+          "firstAudioMs": 824,
+          "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need.",
+          "outcome": "completed"
+        }
+      ],
+      "interruptionStopMs": [],
+      "interruptionsCancelledReply": 0,
+      "overlap": true,
+      "contextInjection": false,
+      "languageHeld": true
+    },
+    {
+      "language": "it",
+      "turns": [
+        {
+          "language": "it",
+          "prompt": "Ciao Alfred, come stai oggi?",
+          "firstAudioMs": 2075,
+          "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve.",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Mi consigli un bel nome per una pianta da appartamento?",
+          "firstAudioMs": 822,
+          "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve.",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Cosa posso cucinare stasera con pomodori e basilico?",
+          "firstAudioMs": 992,
+          "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve.",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Per quanto tempo devo cuocere la pasta?",
+          "firstAudioMs": 823,
+          "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve.",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Grazie. Cosa potrei mangiare come dolce dopo?",
+          "firstAudioMs": 746,
+          "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve.",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Di cosa ti ho chiesto all'inizio della nostra conversazione?",
+          "firstAudioMs": 416,
+          "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve.",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Cosa c'è adesso nella mia lista della spesa?",
+          "firstAudioMs": 918,
+          "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve.",
+          "outcome": "completed"
+        },
+        {
+          "language": "it",
+          "prompt": "Ciao Alfred, come stai oggi?",
+          "firstAudioMs": 902,
+          "reply": "Ho chiesto a Alfred. Ecco cosa ho trovato per te. Ci vogliono circa dieci minuti e hai già tutto quello che ti serve.",
+          "outcome": "completed"
+        }
+      ],
+      "interruptionStopMs": [],
+      "interruptionsCancelledReply": 0,
+      "overlap": true,
+      "contextInjection": false,
+      "languageHeld": true
+    }
+  ],
+  "soak": {
+    "minutes": 30,
+    "earlyP50Ms": 904,
+    "lateP50Ms": 912,
+    "failures": 31,
+    "reconnects": 0,
+    "turns": 135,
+    "firstAudio": {
+      "count": 135,
+      "p50": 904,
+      "p95": 3557,
+      "max": 4433
+    },
+    "samples": [
+      {
+        "firstAudioMs": 997,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 1074,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 821,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 918,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 2914,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 900,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 916,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 841,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 996,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 3460,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 904,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 591,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 994,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 904,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 2983,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 902,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 822,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 900,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 2510,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 1073,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 825,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 746,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 436,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 3635,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 901,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 762,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 904,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 827,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 3708,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 842,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 825,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 903,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 825,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 2189,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 590,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 841,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 919,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 747,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 4433,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 825,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 902,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 919,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 746,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 3243,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 829,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 918,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 421,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 903,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 3705,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 766,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 919,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 839,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 903,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 764,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 843,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 825,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 749,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 2360,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 844,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 918,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 746,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 919,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 2750,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 905,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 922,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 844,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 904,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 3553,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 901,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 593,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 998,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 902,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 3083,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 997,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 842,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 842,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 2503,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 997,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 750,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 763,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 439,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 4267,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 998,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 749,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 906,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 905,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 3555,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 918,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 748,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 829,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 842,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 2270,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 593,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 906,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 922,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 842,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 3557,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 1003,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 907,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 906,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 846,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 2831,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 829,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 921,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 438,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 922,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 3722,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 829,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 909,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 847,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 909,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 3392,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 855,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 1001,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 830,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 768,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 2273,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 924,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 924,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 769,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 831,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 2520,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 912,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 913,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 833,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 1006,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 3405,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 911,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 599,
+        "language": "it",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 987,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 846,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 2986,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 1003,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 848,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      },
+      {
+        "firstAudioMs": 833,
+        "language": "en",
+        "replyLanguage": "en",
+        "reply": "I've asked Alfred. Here is what I found for you. It should take about ten minutes, and you have everything you need."
+      }
+    ],
+    "replies": {
+      "replies": 151,
+      "inPromptLanguage": 88,
+      "instructionEchoes": 0
+    }
+  },
+  "protocolEventsSeen": {},
+  "alfredFramesSeen": {
+    "ready": 3,
+    "transcript_final": 242,
+    "work_status": 660,
+    "audio_out": 6301,
+    "work_result": 220,
+    "error": 10,
+    "flush": 3,
+    "safety_stop": 3
+  },
+  "decisions": {
+    "#218 proposed release targets": {
+      "decision": "no-go",
+      "misses": [
+        "Median first audio is 903 ms; the target is at most 700 ms.",
+        "Median first audio in English is 901 ms; the target is at most 700 ms.",
+        "Median first audio in Italian is 823 ms; the target is at most 700 ms.",
+        "Peak GPU memory was measured without competing inference; the target requires it.",
+        "Interruption was not measured.",
+        "Context injection failed.",
+        "31 turns failed during the soak."
+      ]
+    },
+    "Owner targets for a hosted Agent (2026-12-18)": {
+      "decision": "no-go",
+      "misses": [
+        "Interruption was not measured.",
+        "Context injection failed.",
+        "31 turns failed during the soak."
+      ]
+    }
+  }
+}

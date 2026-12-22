@@ -233,7 +233,11 @@ export async function runLanguage(
 
 export interface SoakResult {
   turns: (SoakTurn & { language: Language; reply: string })[];
-  failures: number;
+  /** Turns that got no whole reply. */
+  failedTurns: Pick<TurnRecord, "language" | "prompt" | "outcome">[];
+  interruptions: number;
+  /** Interruptions the engine never signalled; all of them when it cannot be interrupted. */
+  missedInterruptions: number;
   reconnects: number;
 }
 
@@ -253,7 +257,9 @@ export async function runSoak(
   );
   const origin = now();
   const turns: SoakResult["turns"] = [];
-  let failures = 0;
+  const failedTurns: SoakResult["failedTurns"] = [];
+  let interruptions = 0;
+  let missedInterruptions = 0;
   let reconnects = 0;
   let call = new Call(await candidate.open("en"));
   let index = 0;
@@ -262,7 +268,8 @@ export async function runSoak(
     while (now() - origin < minutes * 60_000) {
       if (index % 5 === 4) {
         const result = await interruption(call, prompts.en);
-        if (result === undefined) failures += 1;
+        interruptions += 1;
+        if (result === undefined) missedInterruptions += 1;
       }
       const next = cycle[index % cycle.length];
       index += 1;
@@ -271,7 +278,11 @@ export async function runSoak(
       const record = await turn(call, next.language, next.text, next.audio);
       onTurn(index, record);
       if (record.firstAudioMs === undefined || record.outcome === "error") {
-        failures += 1;
+        failedTurns.push({
+          language: record.language,
+          prompt: record.prompt,
+          outcome: record.outcome,
+        });
         if (
           call.events.some((event) => event.kind === "error" && event.message.includes("closed"))
         ) {
@@ -292,5 +303,5 @@ export async function runSoak(
   } finally {
     await call.close();
   }
-  return { turns, failures, reconnects };
+  return { turns, failedTurns, interruptions, missedInterruptions, reconnects };
 }

@@ -1,0 +1,154 @@
+{
+  "ticket": 232,
+  "date": "2026-12-22",
+  "notes": [
+    "Real daemon, NeMo and Sophon; simulated microphone and playback on the host. NeMo and Sophon processes were killed, the daemon was killed with SIGKILL."
+  ],
+  "checks": [
+    {
+      "check": "switch during a call leaves that call alone",
+      "ok": true,
+      "detail": "immediate=false turn ok=true"
+    },
+    {
+      "check": "next call uses the new engine",
+      "ok": true,
+      "detail": "classic-asr-tts"
+    },
+    {
+      "check": "classic call answers",
+      "ok": true,
+      "detail": "What is a good name for a new houseplant"
+    },
+    {
+      "check": "rollback returns to the previous engine",
+      "ok": true,
+      "detail": "openai-realtime"
+    },
+    {
+      "check": "muted speech does nothing",
+      "ok": true,
+      "detail": "finals 0, work 0, audio 0"
+    },
+    {
+      "check": "speech works again after unmute",
+      "ok": true,
+      "detail": "Can you suggest a quick pasta dinner for two people"
+    },
+    {
+      "check": "talking over a reply stops it",
+      "ok": true,
+      "detail": "reply playing true, stopped after 31 ms, old audio after stop 0, heard \"Wait, stop for a second. Let's talk about something else\""
+    },
+    {
+      "check": "safety stop silences and deafens (openai-realtime)",
+      "ok": true,
+      "detail": "audio 0, finals 0"
+    },
+    {
+      "check": "resume works (openai-realtime)",
+      "ok": true,
+      "detail": "How long should I boil the pasta for"
+    },
+    {
+      "check": "safety stop silences and deafens (classic-asr-tts)",
+      "ok": true,
+      "detail": "audio 0, finals 0"
+    },
+    {
+      "check": "resume works (classic-asr-tts)",
+      "ok": true,
+      "detail": "How long should I boil the pasta for"
+    },
+    {
+      "check": "lost device connections free the engine",
+      "ok": true,
+      "detail": "4/4 opened, then turn ok=true What is a good name for a new houseplant"
+    },
+    {
+      "check": "losing Sophon mid-reply ends the call with a reason",
+      "ok": true,
+      "detail": "1 ms: The voice engine stopped. Start Voice mode again when you are ready.; closed=true"
+    },
+    {
+      "check": "a new Sophon call says why it cannot start",
+      "ok": true,
+      "detail": "{\"code\":\"unavailable\",\"message\":\"OpenAI Realtime (Local) local endpoint is unavailable.\",\"fb\":\"classic-asr-tts\"}"
+    },
+    {
+      "check": "engine test reports the failure and the fallback",
+      "ok": true,
+      "detail": "OpenAI Realtime (Local) local endpoint is unavailable. fallback=classic-asr-tts"
+    },
+    {
+      "check": "the fallback engine works meanwhile",
+      "ok": true,
+      "detail": "What is a good name for a new houseplant"
+    },
+    {
+      "check": "Sophon works again once it is back",
+      "ok": true,
+      "detail": "What is a good name for a new houseplant"
+    },
+    {
+      "check": "killing NeMo ends the Sophon call with a reason",
+      "ok": true,
+      "detail": "20 ms: The voice engine stopped. Start Voice mode again when you are ready."
+    },
+    {
+      "check": "killing NeMo ends the classic call with a reason",
+      "ok": true,
+      "detail": "21 ms: The voice engine stopped. Start Voice mode again when you are ready."
+    },
+    {
+      "check": "no NeMo: openai-realtime says why it cannot start",
+      "ok": true,
+      "detail": "OpenAI Realtime (Local) recognizer is unavailable."
+    },
+    {
+      "check": "no NeMo: classic-asr-tts says why it cannot start",
+      "ok": true,
+      "detail": "Classic ASR + TTS (Turn-based) recognizer is unavailable."
+    },
+    {
+      "check": "openai-realtime works after NeMo restarts",
+      "ok": true,
+      "detail": "NeMo back in 3085 ms; What is a good name for a new houseplant"
+    },
+    {
+      "check": "classic-asr-tts works after NeMo restarts",
+      "ok": true,
+      "detail": "NeMo back in 3085 ms; What is a good name for a new houseplant"
+    },
+    {
+      "check": "a daemon crash ends the call; voice works after restart",
+      "ok": true,
+      "detail": "closed=true Can you suggest a quick pasta dinner for two people"
+    },
+    {
+      "check": "the engine choice survives a daemon crash",
+      "ok": true,
+      "detail": "classic-asr-tts"
+    },
+    {
+      "check": "a real Sophon crash ends the call with a reason",
+      "ok": true,
+      "detail": "401 ms: The voice engine stopped. Start Voice mode again when you are ready."
+    },
+    {
+      "check": "after the crash a new Sophon call says why it cannot start",
+      "ok": true,
+      "detail": "OpenAI Realtime (Local) local endpoint is unavailable."
+    },
+    {
+      "check": "the backup engine works while Sophon is down",
+      "ok": true,
+      "detail": "What is a good name for a new houseplant"
+    },
+    {
+      "check": "Sophon works after a real restart",
+      "ok": true,
+      "detail": "What is a good name for a new houseplant"
+    }
+  ]
+}

@@ -86,7 +86,7 @@ The daemon loads a local `.env` from the repository root when present. For a loc
 | `ALFRED_WEB_ROOT`                          | Serve a web build from a different directory                  |
 
 - [Connector setup](docs/connectors-setup.md) covers MCP servers, credentials and Tool access. Start from the [Compose example](compose.example.yaml) and [Connector example](connectors.example.yaml). Configure only the services you use.
-- [Voice setup](docs/voice-setup.md) covers local recognition, synthesis and interruption on Windows.
+- [Voice setup](docs/voice-setup.md) covers local recognition, synthesis and interruption on Windows. The [support matrix](docs/voice-support-matrix.md) lists what was tested on real hardware.
 - [Release process](docs/releases.md) explains build targets, signed manifests and platform signing limits. [Windows host updates](docs/windows-host-install.md#upgrade-on-the-host) cover backups and rollback.
 - For a source update, stop the daemon, back up state and local configuration privately, fast-forward your checkout, reinstall dependencies and rebuild the web client. Restart with the same state path.
 

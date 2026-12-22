@@ -35,6 +35,8 @@ const HANDSHAKE_TIMEOUT_MS = 5000;
  * goes on. Outlasting its speech detector (0.5 s) keeps one reply to one turn.
  */
 const SOPHON_MIN_PAUSE_S = 0.65;
+/** How long a call that ended waits for Sophon to free its place. */
+const SOPHON_CLOSE_TIMEOUT_MS = 2000;
 const SOPHON_INPUT_RATE_HZ = 16_000;
 const REPLY_RATE_HZ = 24_000;
 /** Answers to a cancel that came after the reply had ended: what was asked is already so. */
@@ -208,11 +210,21 @@ export function createOpenAiRealtimeVoiceAdapter(
         `You are ${options.agentName}. Speak clearly and preserve Alfred Thread and Approval state.`;
 
       const hangUp = (reason: string) => {
-        // Sophon keeps a call's place, one of two, until it is told the call is over.
-        if (sophon && ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: "session.close" }));
+        const close = () => {
+          ws.close(1000, reason.slice(0, 60));
+        };
+        if (!sophon || ws.readyState !== WebSocket.OPEN) {
+          close();
+          return;
         }
-        ws.close(1000, reason.slice(0, 60));
+        // Sophon keeps a call's place, one of two, until it has handled `session.close`; then it
+        // closes the connection. If that is gone while it still sends a reply, the place is lost.
+        ws.send(JSON.stringify({ type: "session.close" }));
+        const timer = setTimeout(close, SOPHON_CLOSE_TIMEOUT_MS);
+        timer.unref();
+        ws.once("close", () => {
+          clearTimeout(timer);
+        });
       };
 
       const endUnexpectedly = (message: string) => {

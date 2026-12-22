@@ -270,7 +270,10 @@ async function run(): Promise<void> {
       languages,
       soak: {
         ...drift,
-        failures: soak.failures,
+        failures: soak.failedTurns.length,
+        failedTurns: soak.failedTurns,
+        interruptions: soak.interruptions,
+        missedInterruptions: soak.missedInterruptions,
         reconnects: soak.reconnects,
         turns: soak.turns.length,
         firstAudio: summarize(soak.turns.map((t) => t.firstAudioMs)),

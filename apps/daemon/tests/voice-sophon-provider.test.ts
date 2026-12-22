@@ -44,6 +44,7 @@ function readJson(raw: unknown): Record<string, unknown> {
 async function startSophon() {
   let socket: WebSocket | undefined;
   const received: Record<string, unknown>[] = [];
+  const freed: boolean[] = [];
   const emit = (event: object) => socket?.send(JSON.stringify(event));
   const url = await startSocketServer((ws) => {
     socket = ws;
@@ -54,6 +55,14 @@ async function startSophon() {
       if (!created) emit({ type: "session.created" });
       created = true;
       if (message.type === "session.update") emit({ type: "session.updated" });
+      if (message.type === "session.close") {
+        // It handles this a little later; a caller that has hung up by then keeps its place.
+        ws.once("pong", () => {
+          freed.push(ws.readyState === ws.OPEN);
+          ws.close();
+        });
+        ws.ping();
+      }
       if (message.type === "response.cancel") {
         emit({
           type: "error",
@@ -65,6 +74,8 @@ async function startSophon() {
   return {
     url,
     received,
+    /** For each `session.close`, whether the caller was still there when Sophon handled it. */
+    freed,
     emit,
     reply(text: string, pcm: Buffer, status = "completed") {
       emit({ type: "response.created" });
@@ -301,6 +312,12 @@ describe("a Sophon engine with a separate recognizer", () => {
         expect.objectContaining({ type: "error", code: "session_closed", retryable: true }),
       );
     await expect.poll(() => engine.received.at(-1)).toEqual({ type: "session.close" });
+  });
+
+  it("stays connected until the engine has freed the call's place", async () => {
+    const { engine, session } = await openCall([]);
+    await session.close("device_gone");
+    expect(engine.freed).toEqual([true]);
   });
 
   it("does not open a call without its recognizer", async () => {
